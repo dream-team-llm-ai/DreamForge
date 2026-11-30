@@ -1,0 +1,27 @@
+name: Задача
+description: Рабочая задача
+labels: ["type:task"]
+body:
+  - type: dropdown
+    id: role
+    attributes:
+      label: Роль
+      options: [backend, frontend, ai, design, analytics]
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Описание
+    validations:
+      required: true
+  - type: input
+    id: artifact
+    attributes:
+      label: Ожидаемый артефакт (путь к файлу)
+  - type: textarea
+    id: done
+    attributes:
+      label: Критерии готовности
+    validations:
+      required: true

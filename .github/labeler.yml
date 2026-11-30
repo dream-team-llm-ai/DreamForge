@@ -1,0 +1,24 @@
+"area:backend":
+  - changed-files:
+      - any-glob-to-any-file: 'backend/**'
+"area:frontend":
+  - changed-files:
+      - any-glob-to-any-file: 'frontend/**'
+"area:ai":
+  - changed-files:
+      - any-glob-to-any-file: 'ai/**'
+"area:design":
+  - changed-files:
+      - any-glob-to-any-file: 'design/**'
+"area:analytics":
+  - changed-files:
+      - any-glob-to-any-file: 'docs/product/**'
+"area:contracts":
+  - changed-files:
+      - any-glob-to-any-file: 'contracts/**'
+"area:decisions":
+  - changed-files:
+      - any-glob-to-any-file: 'docs/decisions/**'
+"area:team":
+  - changed-files:
+      - any-glob-to-any-file: ['team/**', '.github/**', 'scripts/**', 'AGENTS.md']

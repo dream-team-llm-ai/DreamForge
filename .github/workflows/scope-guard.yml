@@ -1,0 +1,22 @@
+name: scope-guard
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ['dev/**']
+
+permissions:
+  contents: read
+
+jobs:
+  scope-guard:
+    name: scope-guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Проверка зоны роли
+        env:
+          ROLE_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: bash scripts/check-scope.sh origin/main

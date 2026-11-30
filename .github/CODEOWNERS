@@ -1,0 +1,14 @@
+# Владельцы кода: автоматически запрашивают ревью у нужной команды
+*                        @dream-team-llm-ai/maintainers
+/backend/                @dream-team-llm-ai/backend
+/frontend/               @dream-team-llm-ai/frontend
+/ai/                     @dream-team-llm-ai/ai
+/design/                 @dream-team-llm-ai/design
+/docs/product/           @dream-team-llm-ai/analytics
+/contracts/              @dream-team-llm-ai/backend @dream-team-llm-ai/frontend @dream-team-llm-ai/ai @dream-team-llm-ai/design
+/docs/decisions/         @dream-team-llm-ai/maintainers
+/team/status/backend.md   @dream-team-llm-ai/backend
+/team/status/frontend.md  @dream-team-llm-ai/frontend
+/team/status/ai.md        @dream-team-llm-ai/ai
+/team/status/design.md    @dream-team-llm-ai/design
+/team/status/analytics.md @dream-team-llm-ai/analytics
