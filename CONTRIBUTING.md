@@ -1,7 +1,7 @@
 # Как работать с git в DreamForge
 
 > [!NOTE]
-> Процесс для людей. ИИ-агент выполняет те же шаги по [AGENTS.md](AGENTS.md). Команды выполняются в Git Bash или PowerShell.
+> Процесс для людей. ИИ-агент выполняет те же шаги по [AGENTS.md](AGENTS.md). Команды выполняются в Git Bash. В Windows PowerShell команда `bash` может запускать WSL и не работать — используй Git Bash (`C:\Program Files\Git\bin\bash.exe`).
 
 ## Правила
 
