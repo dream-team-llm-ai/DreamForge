@@ -11,7 +11,7 @@
 
 | Роль | Ветка | Зона (можно менять) | GitHub |
 |---|---|---|---|
-| Backend | `dev/backend` | `backend/` | @denis (уточнить ник) |
+| Backend | `dev/backend` | `backend/` | @Gupkagrop |
 | Frontend | `dev/frontend` | `frontend/` | TBD |
 | AI-инженер | `dev/ai` | `ai/` | TBD |
 | Дизайнер | `dev/design` | `design/` | TBD |
