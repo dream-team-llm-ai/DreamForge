@@ -9,7 +9,7 @@ Closes #
 ## Роль и ветка
 
 - Роль: 
-- Ветка: `dev/`
+- Ветка: `dev/backend` / `dev/frontend` / `dev/docs`
 
 ## Затронутые зоны
 

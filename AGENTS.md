@@ -12,17 +12,17 @@
 |---|---|---|---|---|
 | backend | `dev/backend` | да | `backend/`, `contracts/`, `docs/decisions/`, `team/status/backend.md` | только чтение |
 | frontend | `dev/frontend` | да | `frontend/`, `contracts/`, `docs/decisions/`, `team/status/frontend.md` | только чтение |
-| ai | `dev/ai` | нет (документы/промпты) | `ai/`, `contracts/backend-ai.md`, `docs/decisions/`, `team/status/ai.md` | только чтение |
-| design | `dev/design` | нет (документы/макеты) | `design/`, `contracts/ui-sitemap.md`, `team/status/design.md` | только чтение |
-| analytics | `dev/analytics` | нет (документы) | `docs/product/`, `team/status/analytics.md` | только чтение |
+| ai | `dev/docs` (общая) | нет (документы/промпты) | `ai/`, `contracts/backend-ai.md`, `docs/decisions/`, `team/status/ai.md` | только чтение |
+| design | `dev/docs` (общая) | нет (документы/макеты) | `design/`, `contracts/ui-sitemap.md`, `team/status/design.md` | только чтение |
+| analytics | `dev/docs` (общая) | нет (документы) | `docs/product/`, `team/status/analytics.md` | только чтение |
 
-> Код пишется **только** в `dev/backend` и `dev/frontend`. Проверка `scope-guard` автоматически блокирует файлы кода в `dev/ai`, `dev/design`, `dev/analytics`, а также секретные файлы (`.env`, `*.key` и т.п.) и файлы больше 10 МБ во всех ветках `dev/*`.
+> Код пишется **только** в `dev/backend` и `dev/frontend`. Роли `ai`, `design` и `analytics` работают в общей ветке `dev/docs` (у каждой роли своя папка, чужие не трогай). Проверка `scope-guard` автоматически блокирует файлы кода в `dev/docs`, а также секретные файлы (`.env`, `*.key` и т.п.) и файлы больше 10 МБ во всех ветках `dev/*`.
 
 Источник истины для проверок — `team/scopes.conf`. Проверка: `bash scripts/check-scope.sh`.
 
-3. Если ты в `main` и нет изменений — переключись: `git switch dev/<роль>`.
+3. Если ты в `main` и нет изменений — переключись на ветку своей роли (`git switch dev/backend`, `dev/frontend` или `dev/docs` для `ai`/`design`/`analytics`).
 4. Если названная роль не совпадает с веткой — **остановись и спроси человека**.
-5. Никогда не переключайся в чужую ветку для правок. Чужую работу читай только так: `git show origin/dev/<роль>:<путь>`, `git diff origin/main...origin/dev/<роль>`.
+5. Никогда не переключайся в чужую ветку для правок. Чужую работу читай только так: `git show origin/<ветка>:<путь>`, `git diff origin/main...origin/<ветка>`.
 
 > Скрипты запускай через Git Bash. В Windows PowerShell `bash` может быть WSL без дистрибутива — тогда вызывай `& 'C:\Program Files\Git\bin\bash.exe' scripts/<имя>.sh`.
 
@@ -74,8 +74,8 @@
 - Дальше:
 ```
 
-3. Коммит, затем `git push origin dev/<роль>`.
-4. Результат задачи готов — открой PR `dev/<роль>` → `main` по шаблону, с `Closes #N`.
+3. Коммит, затем `git push origin <ветка>` (`dev/backend`, `dev/frontend` или `dev/docs`).
+4. Результат задачи готов — открой PR `<ветка>` → `main` по шаблону, с `Closes #N`.
 
 ## 6. Структура репозитория
 
