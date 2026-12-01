@@ -20,7 +20,7 @@ for r in "${BRANCHES[@]}"; do
   git log --oneline --no-merges "origin/main..origin/$b" | head -n 15
   git diff --stat "origin/main...origin/$b" | tail -n 15
   if [ "$r" = "docs" ]; then
-    for role in ai design analytics; do
+    for role in ai design analytics teamlead; do
       echo "--- Последние записи team/status/$role.md (ветка $b) ---"
       git show "origin/$b:team/status/$role.md" 2>/dev/null | tail -n 20
       echo

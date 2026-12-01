@@ -6,7 +6,7 @@ body:
     id: role
     attributes:
       label: Роль
-      options: [backend, frontend, ai, design, analytics]
+      options: [backend, frontend, ai, design, analytics, teamlead]
     validations:
       required: true
   - type: textarea

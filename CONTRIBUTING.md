@@ -11,9 +11,9 @@
 
 ## Работа без ИИ-агента
 
-Не все работают с агентами и ветками — это нормально. Код пишется **только** в `dev/backend` и `dev/frontend`; в общей ветке `dev/docs` (для `ai`, `design`, `analytics`) разрешены только документы, промпты и дизайн-ассеты (`scope-guard` проверяет это автоматически, как и лимит 10 МБ и запрет секретных файлов).
+Не все работают с агентами и ветками — это нормально. Код пишется **только** в `dev/backend` и `dev/frontend`; в общей ветке `dev/docs` (для `ai`, `design`, `analytics`, `teamlead`) разрешены только документы, промпты и дизайн-ассеты (`scope-guard` проверяет это автоматически, как и лимит 10 МБ и запрет секретных файлов).
 
-**Самый простой способ (для аналитика, дизайнера, AI — вообще без git и веток):**
+**Самый простой способ (для аналитика, дизайнера, AI, тимлида — вообще без git и веток):**
 Просто пиши результат, текст, промпты или прикрепляй ссылки на Figma/документы в комментарии к своему Issue на GitHub. Разработчик или мейнтейнер перенесёт это в репозиторий.
 
 **Вариант A — сайт GitHub (документы, макеты, без установки git):**
@@ -21,12 +21,13 @@
    - AI: [`tree/dev/docs/ai`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/ai)
    - Дизайн: [`tree/dev/docs/design`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/design)
    - Аналитика: [`tree/dev/docs/docs/product`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/docs/product)
+   - Тимлид: [`tree/dev/docs/docs/management`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/docs/management)
    (Для `backend` и `frontend` — выбери ветку `dev/backend` или `dev/frontend` в переключателе веток.)
 2. Открой готовый шаблон и нажми карандаш (править) или «Add file» (создать/загрузить).
 3. При сохранении выбирай **«Commit directly to the `dev/docs` branch»** (или своей ветки). Не выбирай `main` и не создавай новую ветку (это заблокировано).
 4. Картинки и экспорты — «Add file → Upload files» в папку своей роли.
 
-**Вариант B — GitHub Desktop:** клонируй репозиторий → Current branch → `dev/docs` (или `dev/backend` / `dev/frontend`) → «Fetch origin» → Branch → «Update from main» → коммит → «Push origin». В `dev/docs` работают три роли, поэтому перед пушем делай «Fetch origin» / pull.
+**Вариант B — GitHub Desktop:** клонируй репозиторий → Current branch → `dev/docs` (или `dev/backend` / `dev/frontend`) → «Fetch origin» → Branch → «Update from main» → коммит → «Push origin». В `dev/docs` работают четыре роли, поэтому перед пушем делай «Fetch origin» / pull.
 
 **Вариант C — терминал:** ежедневный цикл ниже.
 
@@ -40,7 +41,7 @@
 ## Первичная настройка (один раз после `git clone`)
 
 ```powershell
-.\scripts\setup.ps1 <роль>    # Windows PowerShell (backend | frontend | ai | design | analytics)
+.\scripts\setup.ps1 <роль>    # Windows PowerShell (backend | frontend | ai | design | analytics | teamlead)
 # или в Git Bash / macOS / Linux:
 bash scripts/setup.sh <роль>
 ```
