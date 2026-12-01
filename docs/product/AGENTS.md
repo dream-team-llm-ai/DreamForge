@@ -8,7 +8,7 @@
 ## Как работать (два варианта)
 
 1. **Без ветки и git (проще всего):** пиши текст и выводы прямо в комментарии к своему Issue на GitHub — разработчик или мейнтейнер перенесёт в репозиторий.
-2. **Через общую ветку `dev/docs`:** на сайте GitHub (в ветке `dev/docs`) или с ИИ-агентом по [AGENTS.md](../../AGENTS.md). Правь только свою папку и `team/status/analytics.md`.
+2. **Через общую ветку `dev/docs`:** на сайте GitHub ([папка `docs/product/` в `dev/docs`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/docs/product)) или локально с ИИ-агентом после `.\scripts\setup.ps1 analytics` (скроет лишние папки `backend/` и `frontend/`). Правь только `docs/product/` и `team/status/analytics.md`.
 
 ## Задачи Sprint 0 (итог: «Анализ пользователей и требования»)
 

@@ -2,15 +2,30 @@
 # Первичная настройка локального репозитория для участника и его ИИ-агента.
 set -euo pipefail
 
-ROLE="${1:-}"
+ROLE=""
+SPARSE_MODE="docs"
+for arg in "$@"; do
+  case "$arg" in
+    --full) SPARSE_MODE="full" ;;
+    --only-me) SPARSE_MODE="only-me" ;;
+    -h|--help)
+      echo "Использование: $0 <backend|frontend|ai|design|analytics> [--only-me | --full]"
+      exit 0
+      ;;
+    *)
+      if [ -z "$ROLE" ]; then ROLE="$arg"; fi
+      ;;
+  esac
+done
+
 if [ -z "$ROLE" ]; then
   echo "Выбери роль: backend, frontend, ai, design, analytics"
   read -r -p "Роль: " ROLE
 fi
 
 case "$ROLE" in
-  backend) BRANCH="dev/backend" ;;
-  frontend) BRANCH="dev/frontend" ;;
+  backend) BRANCH="dev/backend"; SPARSE_MODE="full" ;;
+  frontend) BRANCH="dev/frontend"; SPARSE_MODE="full" ;;
   ai|design|analytics) BRANCH="dev/docs" ;;
   *)
     echo "Неизвестная роль: '$ROLE'. Допустимые: backend, frontend, ai, design, analytics."
@@ -29,7 +44,11 @@ fi
 git config core.hooksPath .githooks
 git config pull.rebase false
 git config core.autocrlf input
-chmod +x .githooks/pre-commit scripts/*.sh 2>/dev/null || true
+
+# Перед переключением убеждаемся, что индекс полный при выходе из sparse-режима
+if [ "$SPARSE_MODE" = "full" ]; then
+  git sparse-checkout disable 2>/dev/null || true
+fi
 
 git fetch --all --prune --quiet
 if git show-ref --verify --quiet "refs/heads/$BRANCH"; then
@@ -39,9 +58,28 @@ else
 fi
 
 git merge origin/main --no-edit
-if [ "$BRANCH" = "dev/docs" ]; then
+if [ "$BRANCH" = "dev/docs" ] && git rev-parse --verify --quiet origin/dev/docs >/dev/null; then
   git merge origin/dev/docs --no-edit
 fi
+
+if [ "$BRANCH" = "dev/docs" ] && [ "$SPARSE_MODE" != "full" ]; then
+  COMMON_DIRS=(contracts docs/decisions team scripts .githooks .cursor)
+  if [ "$SPARSE_MODE" = "only-me" ]; then
+    case "$ROLE" in
+      ai) ROLE_DIRS=(ai) ;;
+      design) ROLE_DIRS=(design) ;;
+      analytics) ROLE_DIRS=(docs/product) ;;
+    esac
+  else
+    ROLE_DIRS=(ai design docs/product)
+  fi
+  git sparse-checkout init --cone
+  git sparse-checkout set "${ROLE_DIRS[@]}" "${COMMON_DIRS[@]}"
+  echo "Включён упрощённый вид (sparse-checkout) для $BRANCH: скрыты backend/, frontend/, .github/, .vscode/."
+  echo "(Вернуть все папки: git sparse-checkout disable)"
+fi
+
+chmod +x .githooks/pre-commit scripts/*.sh 2>/dev/null || true
 
 echo
 echo "Готово! Роль: $ROLE, ветка: $BRANCH, локальный pre-commit хук включён (.githooks)."
