@@ -7,6 +7,12 @@
 
 Разработка ведётся командой из 5 человек. Код пишется только в `dev/backend` и `dev/frontend`; некодовые роли (`ai`, `design`, `analytics`) работают с документами и макетами — через комментарии к своим Issue или в общей ветке `dev/docs`.
 
+## Быстрые ссылки
+
+- [Доска задач (Project «DreamForge»)](https://github.com/orgs/dream-team-llm-ai/projects/1) — канбан по ролям и статусам
+- [Список задач (Issues)](https://github.com/dream-team-llm-ai/DreamForge/issues) — задачи Sprint 0
+- [План Sprint 0](team/sprints/sprint-0.md) · [Контракты](contracts/README.md) · [Решения (ADR)](docs/decisions/README.md) · [Безопасность](SECURITY.md)
+
 ## Команда и ветки
 
 | Роль | Тип | Ветка | Зона (можно менять) | GitHub |
@@ -17,20 +23,31 @@
 | Дизайнер | документы/макеты | `dev/docs` (общая, опц.) | `design/`, `contracts/ui-sitemap.md` | TBD |
 | Аналитик | документы | `dev/docs` (общая, опц.) | `docs/product/` | TBD |
 
-Совместные зоны: `contracts/` (договорённости между ролями), `docs/decisions/` (решения, ADR). Подробности: [team/roles.md](team/roles.md).
+Подробности: [team/roles.md](team/roles.md).
 
-## Как начать работу
+## Как начать работу (старт за 2 минуты)
+
+### Вариант 1: с ИИ-агентом (Codex, Antigravity, Claude Code, Cursor, Copilot)
 
 1. Прими приглашение в организацию `dream-team-llm-ai`.
-2. `git clone https://github.com/dream-team-llm-ai/DreamForge.git`
-3. `git switch <ветка>` (`dev/backend`, `dev/frontend` или `dev/docs` для `ai`/`design`/`analytics`).
-4. Открой ИИ-агента в корне репозитория и напиши: «Моя роль — <роль>. Прочитай AGENTS.md и начни по инструкции».
-5. Агент сам подтянет свежий `main`, посмотрит, что сделали другие, и будет работать только в твоей зоне.
+2. Клонируй репозиторий и выполни первичную настройку (один раз; включит локальный защитный хук `.githooks/pre-commit` и переключит на твою ветку):
+   ```powershell
+   git clone https://github.com/dream-team-llm-ai/DreamForge.git
+   cd DreamForge
+   .\scripts\setup.ps1 <твоя_роль>    # Windows PowerShell (например: frontend)
+   # bash scripts/setup.sh <твоя_роль> # macOS / Linux / Git Bash
+   ```
+3. Открой папку в своей IDE / агенте и напиши ему:
+   > `Моя роль — <роль>. Прочитай AGENTS.md и AGENTS.md моей зоны, выполни стартовую синхронизацию и покажи мои задачи на Sprint 0.`
 
-Без ИИ-агента? См. раздел «Работа без ИИ-агента» в [CONTRIBUTING.md](CONTRIBUTING.md).
+### Вариант 2: без ИИ-агента (через сайт GitHub или GitHub Desktop)
+
+- **Аналитик / Дизайнер / AI:** можно вообще без git — оставляй результат в комментариях к своему Issue или редактируй уже созданные заготовки в своей папке прямо на сайте GitHub (в ветке `dev/docs`).
+- Подробная пошаговая инструкция — в разделе «Работа без ИИ-агента» в [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Документы
 
 - [AGENTS.md](AGENTS.md) — правила для ИИ-агентов
 - [CONTRIBUTING.md](CONTRIBUTING.md) — git-процесс для людей
+- [SECURITY.md](SECURITY.md) — правила безопасности (ключи, данные, уязвимости)
 - [team/sprints/sprint-0.md](team/sprints/sprint-0.md) — задачи на начало

@@ -21,4 +21,4 @@
       - any-glob-to-any-file: 'docs/decisions/**'
 "area:team":
   - changed-files:
-      - any-glob-to-any-file: ['team/**', '.github/**', 'scripts/**', 'AGENTS.md']
+      - any-glob-to-any-file: ['team/**', '.github/**', '.githooks/**', '.cursor/**', '.vscode/**', 'scripts/**', 'AGENTS.md', 'SECURITY.md', 'README.md', 'CONTRIBUTING.md']

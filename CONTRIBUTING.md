@@ -1,7 +1,7 @@
 # Как работать с git в DreamForge
 
 > [!NOTE]
-> Процесс для людей. ИИ-агент выполняет те же шаги по [AGENTS.md](AGENTS.md). Команды выполняются в Git Bash. В Windows PowerShell команда `bash` может запускать WSL и не работать — используй Git Bash (`C:\Program Files\Git\bin\bash.exe`).
+> Процесс для людей. ИИ-агент выполняет те же шаги по [AGENTS.md](AGENTS.md). В Windows PowerShell используй готовые обёртки `.\scripts\setup.ps1`, `.\scripts\team-sync.ps1` и `.\scripts\check-scope.ps1` (они сами находят Git Bash и не натыкаются на WSL). На macOS/Linux и в Git Bash запускай `bash scripts/<имя>.sh`.
 
 ## Правила
 
@@ -33,19 +33,33 @@
 **Журнал:** в записи status пиши `Agent: нет (вручную)`.
 
 **PR:** на сайте «Contribute → Open pull request» из `dev/<роль>` в `main`, заполни шаблон.
+## Первичная настройка (один раз после `git clone`)
+
+```powershell
+.\scripts\setup.ps1 <роль>    # Windows PowerShell (backend | frontend | ai | design | analytics)
+# или в Git Bash / macOS / Linux:
+bash scripts/setup.sh <роль>
+```
+
+Скрипт переключит на нужную ветку, подключит локальный предохранитель `.githooks/pre-commit` (не даст случайно закоммитить `.env` или файл чужой зоны) и покажет статус команды.
+
 ## Ежедневный цикл
 
 ```bash
-git switch dev/<роль>
+git switch <твоя_ветка>          # dev/backend, dev/frontend или dev/docs
 git fetch --all --prune
 git merge origin/main            # подтянуть свежее из main
-bash scripts/team-sync.sh        # что сделали другие роли
+# (если ты в dev/docs — также: git merge origin/dev/docs --no-edit)
+.\scripts\team-sync.ps1          # или bash scripts/team-sync.sh
 # ... работа (сам или с агентом) ...
-bash scripts/check-scope.sh      # проверка: изменения только в твоей зоне
+.\scripts\check-scope.ps1        # проверка до коммита: зона, секреты, 10 МБ
 git add -A
 git commit -m "docs(<роль>): что сделано (#номер_issue)"
-git push origin dev/<роль>
+git push origin <твоя_ветка>
 ```
+
+> **Если `git push` отклонён (`non-fast-forward`, часто бывает в общей ветке `dev/docs`):** кто-то успел запушить раньше тебя. Подтяни его коммиты и повтори пуш:
+> `git pull --no-edit origin dev/docs && git push origin dev/docs` (при конфликте остановись и проверь файлы).
 
 ## Формат коммитов
 
@@ -57,4 +71,4 @@ Conventional Commits на русском, в скобках — роль, в к�
 
 ## Файлы мейнтейнера
 
-`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `README.md`, `CONTRIBUTING.md`, `.github/`, `scripts/`, `team/roles.md`, `team/scopes.conf`, `team/sprints/` меняет только мейнтейнер (Денис) из ветки `maint/<тема>` через PR. Остальным — предложение через Issue.
+`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `.github/`, `.githooks/`, `.cursor/`, `.vscode/`, `scripts/`, `team/roles.md`, `team/scopes.conf`, `team/sprints/` меняет только мейнтейнер (Денис) из ветки `maint/<тема>` через PR. Остальным — предложение через Issue.
