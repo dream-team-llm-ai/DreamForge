@@ -50,3 +50,7 @@
 ## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
 - Сделано: синхронизация после добавления роли teamlead (PR #26, команда GitHub, метки, поле в Project #1).
 - Дальше: ждём ники команды для добавления в организацию и приступаем к задачам backend #13–#17.
+
+## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано: отправлены приглашения в организацию/команды для @adoroannegare (frontend), @shtukaturka228 (design), @kwistren (analytics); обновлены README.md и team/roles.md (PR #27).
+- Дальше: ждём принятия приглашений и ники для ai и teamlead; задачи backend #13–#17.
