@@ -18,10 +18,10 @@
 | Роль | Тип | Ветка | Зона (можно менять) | GitHub |
 |---|---|---|---|---|
 | Backend | код | `dev/backend` | `backend/`, `contracts/`, `docs/decisions/` | @Gupkagrop |
-| Frontend | код | `dev/frontend` | `frontend/`, `contracts/`, `docs/decisions/` | TBD |
+| Frontend | код | `dev/frontend` | `frontend/`, `contracts/`, `docs/decisions/` | @adoroannegare |
 | AI-инженер | документы/промпты | `dev/docs` (общая, опц.) | `ai/`, `contracts/backend-ai.md`, `docs/decisions/` | TBD |
-| Дизайнер | документы/макеты | `dev/docs` (общая, опц.) | `design/`, `contracts/ui-sitemap.md` | TBD |
-| Аналитик | документы | `dev/docs` (общая, опц.) | `docs/product/` | TBD |
+| Дизайнер | документы/макеты | `dev/docs` (общая, опц.) | `design/`, `contracts/ui-sitemap.md` | @shtukaturka228 |
+| Аналитик | документы | `dev/docs` (общая, опц.) | `docs/product/` | @kwistren |
 | Тимлид | документы | `dev/docs` (общая, опц.) | `docs/management/`, `docs/decisions/` | TBD |
 
 Подробности: [team/roles.md](team/roles.md).
