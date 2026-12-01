@@ -11,4 +11,4 @@
 | design | документы | `dev/docs` (общая, опц.) | `design` | `design/`, `contracts/ui-sitemap.md` | TBD |
 | analytics | документы | `dev/docs` (общая, опц.) | `analytics` | `docs/product/` | TBD |
 
-Мейнтейнер: Денис (@Gupkagrop, команда `maintainers`). Если некодовый участник (`ai`, `design`, `analytics`) работает только через комментарии к Issue и не пользуется веткой, мейнтейнер может понизить его права на репозиторий с `push` до `triage`.
+Мейнтейнер: Денис (@Gupkagrop, команда `maintainers`). По умолчанию все команды ролей (`backend`, `frontend`, `ai`, `design`, `analytics`) имеют права `write` на репозиторий — это даёт доступ к `push` в свою ветку (`dev/backend`, `dev/frontend`, `dev/docs`), Issues и PR.
