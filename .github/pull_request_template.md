@@ -21,7 +21,7 @@ Closes #
 
 ## Чек-лист
 
-- [ ] `bash scripts/check-scope.sh` выдаёт OK
+- [ ] Проверка зоны пройдена (`scripts/check-scope.sh` или зелёный scope-guard в Actions)
 - [ ] `team/status/<роль>.md` обновлён
 - [ ] Нет секретов и ключей в коммитах
-- [ ] Агент: ___
+- [ ] Агент: ___ (или «нет, вручную»)

@@ -5,10 +5,10 @@
 
 | Роль | Ветка | Команда GitHub | Зона | Участник |
 |---|---|---|---|---|
-| backend | `dev/backend` | `backend` | `backend/` | Денис |
+| backend | `dev/backend` | `backend` | `backend/` | Денис (@Gupkagrop) |
 | frontend | `dev/frontend` | `frontend` | `frontend/` | TBD |
 | ai | `dev/ai` | `ai` | `ai/` | TBD |
 | design | `dev/design` | `design` | `design/` | TBD |
 | analytics | `dev/analytics` | `analytics` | `docs/product/` | TBD |
 
-Мейнтейнер: Денис (команда `maintainers`).
+Мейнтейнер: Денис (@Gupkagrop, команда `maintainers`).
