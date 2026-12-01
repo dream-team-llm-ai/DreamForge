@@ -42,3 +42,7 @@
 ## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
 - Сделано: зафиксированы правила работы агентов с gh CLI и fallback без gh в AGENTS.md, README.md, CONTRIBUTING.md и team-sync.sh.
 - Дальше: ждём ники команды для добавления в организацию и приступаем к задачам backend #13–#17.
+
+## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано: в team/roles.md зафиксировано, что ai, design и analytics по умолчанию имеют права write (push в dev/docs + Issues).
+- Дальше: ждём ники команды для добавления в организацию и приступаем к задачам backend #13–#17.
