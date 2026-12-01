@@ -15,12 +15,13 @@
 | ai | `dev/docs` (общая) | нет (документы/промпты) | `ai/`, `contracts/backend-ai.md`, `docs/decisions/`, `team/status/ai.md` | только чтение |
 | design | `dev/docs` (общая) | нет (документы/макеты) | `design/`, `contracts/ui-sitemap.md`, `team/status/design.md` | только чтение |
 | analytics | `dev/docs` (общая) | нет (документы) | `docs/product/`, `team/status/analytics.md` | только чтение |
+| teamlead | `dev/docs` (общая) | нет (документы) | `docs/management/`, `docs/decisions/`, `team/status/teamlead.md` | только чтение |
 
-> Код пишется **только** в `dev/backend` и `dev/frontend`. Роли `ai`, `design` и `analytics` работают в общей ветке `dev/docs` (у каждой роли своя папка, чужие не трогай). Проверка `scope-guard` автоматически блокирует файлы кода в `dev/docs`, а также секретные файлы (`.env`, `*.key` и т.п.) и файлы больше 10 МБ во всех ветках `dev/*`.
+> Код пишется **только** в `dev/backend` и `dev/frontend`. Роли `ai`, `design`, `analytics` и `teamlead` работают в общей ветке `dev/docs` (у каждой роли своя папка, чужие не трогай). Проверка `scope-guard` автоматически блокирует файлы кода в `dev/docs`, а также секретные файлы (`.env`, `*.key` и т.п.) и файлы больше 10 МБ во всех ветках `dev/*`.
 
 Источник истины для проверок — `team/scopes.conf`. Проверка: `bash scripts/check-scope.sh`.
 
-3. Если ты в `main` и нет изменений — переключись на ветку своей роли (`git switch dev/backend`, `dev/frontend` или `dev/docs` для `ai`/`design`/`analytics`).
+3. Если ты в `main` и нет изменений — переключись на ветку своей роли (`git switch dev/backend`, `dev/frontend` или `dev/docs` для `ai`/`design`/`analytics`/`teamlead`).
 4. Если названная роль не совпадает с веткой — **остановись и спроси человека**.
 5. Никогда не переключайся в чужую ветку для правок. Чужую работу читай только так: `git show origin/<ветка>:<путь>`, `git diff origin/main...origin/<ветка>`.
 
@@ -32,7 +33,7 @@
 2. `git merge origin/main --no-edit` (если ты в общей ветке `dev/docs`, выполни также `git merge origin/dev/docs --no-edit`; при конфликте вне твоей зоны — остановись и спроси человека).
 3. `.\scripts\team-sync.ps1` (Windows) или `bash scripts/team-sync.sh` — что сделали другие роли (в `main` и в их ветках), открытые PR/Issues.
 4. Прочитай последние записи `team/status/*.md`, файлы в `contracts/` и `docs/decisions/`.
-5. Прочитай `AGENTS.md` своей зоны (`backend/AGENTS.md`, `frontend/AGENTS.md`, `ai/AGENTS.md`, `design/AGENTS.md`, `docs/product/AGENTS.md`).
+5. Прочитай `AGENTS.md` своей зоны (`backend/AGENTS.md`, `frontend/AGENTS.md`, `ai/AGENTS.md`, `design/AGENTS.md`, `docs/product/AGENTS.md`, `docs/management/AGENTS.md`).
 6. Найди свои задачи: GitHub Issues с меткой `area:<роль>` и текущим milestone (если `gh` недоступен — смотри `team/sprints/sprint-0.md`).
 7. Кратко скажи человеку, что нового сделали другие и что влияет на его работу.
 
@@ -54,7 +55,7 @@
 - Коммиты: Conventional Commits на русском, в скобках роль: `docs(ai): сравнение моделей (#9)`. В конце сообщения строка `Agent: <codex|antigravity|claude|cursor|other>`.
 - Нужно что-то от другой роли: создай Issue с метками `area:<их роль>`, `needs:<твоя роль>` и `agent-generated` (если создаёт агент) и запиши в свой status раздел «Нужно от других».
 - Коммить небольшими частями и часто.
-- Часть участников работает без агента (через сайт GitHub или GitHub Desktop) — правила для них те же, см. CONTRIBUTING.md; их записи в status помечены `Agent: нет`. Некодовые роли (`ai`, `design`, `analytics`) могут работать и вообще без ветки — оставляя результаты в комментариях к своим Issue (мейнтейнер или разработчик переносит их в репозиторий). Учитывай всю эту работу так же, как работу агентов.
+- Часть участников работает без агента (через сайт GitHub или GitHub Desktop) — правила для них те же, см. CONTRIBUTING.md; их записи в status помечены `Agent: нет`. Некодовые роли (`ai`, `design`, `analytics`, `teamlead`) могут работать и вообще без ветки — оставляя результаты в комментариях к своим Issue (мейнтейнер или разработчик переносит их в репозиторий). Учитывай всю эту работу так же, как работу агентов.
 - Пока стек не выбран (см. раздел 8), код не пиши: Sprint 0 — исследование и документы.
 
 ## 4. Совместные документы
@@ -88,6 +89,7 @@ frontend/       зона frontend
 ai/             зона AI-инженера: промпты, модель, тесты диалогов
 design/         зона дизайнера: стиль, макеты, наброски
 docs/product/   зона аналитика: аудитория, конкуренты, требования
+docs/management/ зона тимлида: планы, встречи, риски
 docs/decisions/ решения (ADR)
 contracts/      договорённости между ролями
 team/           roles.md, scopes.conf, status/*, sprints/*

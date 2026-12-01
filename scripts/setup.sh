@@ -9,7 +9,7 @@ for arg in "$@"; do
     --full) SPARSE_MODE="full" ;;
     --only-me) SPARSE_MODE="only-me" ;;
     -h|--help)
-      echo "Использование: $0 <backend|frontend|ai|design|analytics> [--only-me | --full]"
+      echo "Использование: $0 <backend|frontend|ai|design|analytics|teamlead> [--only-me | --full]"
       exit 0
       ;;
     *)
@@ -19,16 +19,16 @@ for arg in "$@"; do
 done
 
 if [ -z "$ROLE" ]; then
-  echo "Выбери роль: backend, frontend, ai, design, analytics"
+  echo "Выбери роль: backend, frontend, ai, design, analytics, teamlead"
   read -r -p "Роль: " ROLE
 fi
 
 case "$ROLE" in
   backend) BRANCH="dev/backend"; SPARSE_MODE="full" ;;
   frontend) BRANCH="dev/frontend"; SPARSE_MODE="full" ;;
-  ai|design|analytics) BRANCH="dev/docs" ;;
+  ai|design|analytics|teamlead) BRANCH="dev/docs" ;;
   *)
-    echo "Неизвестная роль: '$ROLE'. Допустимые: backend, frontend, ai, design, analytics."
+    echo "Неизвестная роль: '$ROLE'. Допустимые: backend, frontend, ai, design, analytics, teamlead."
     exit 1
     ;;
 esac
@@ -69,9 +69,10 @@ if [ "$BRANCH" = "dev/docs" ] && [ "$SPARSE_MODE" != "full" ]; then
       ai) ROLE_DIRS=(ai) ;;
       design) ROLE_DIRS=(design) ;;
       analytics) ROLE_DIRS=(docs/product) ;;
+      teamlead) ROLE_DIRS=(docs/management) ;;
     esac
   else
-    ROLE_DIRS=(ai design docs/product)
+    ROLE_DIRS=(ai design docs/product docs/management)
   fi
   git sparse-checkout init --cone
   git sparse-checkout set "${ROLE_DIRS[@]}" "${COMMON_DIRS[@]}"

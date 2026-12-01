@@ -5,7 +5,7 @@
 
 - **Статус:** предложено / принято / отклонено / заменено
 - **Дата:** ГГГГ-ММ-ДД
-- **Затронутые роли:** backend, frontend, ai, design, analytics
+- **Затронутые роли:** backend, frontend, ai, design, analytics, teamlead
 
 ## Контекст
 
