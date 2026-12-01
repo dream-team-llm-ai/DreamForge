@@ -26,3 +26,7 @@
 ## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
 - Сделано: ветки ai, design и analytics объединены в общую ветку dev/docs; обновлены scope-guard и team-sync.
 - Дальше: приступить к задачам backend из Sprint 0 (backend/docs/plan.md).
+
+## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано: усилена безопасность репозитория и организации (SECURITY.md, Dependabot, Secret Scanning, Push Protection, SHA-pinning в Actions, расширенная проверка секретов в check-scope.sh).
+- Дальше: приступить к задачам backend из Sprint 0 (backend/docs/plan.md).
