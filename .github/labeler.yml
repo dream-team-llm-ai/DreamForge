@@ -13,6 +13,9 @@
 "area:analytics":
   - changed-files:
       - any-glob-to-any-file: 'docs/product/**'
+"area:teamlead":
+  - changed-files:
+      - any-glob-to-any-file: 'docs/management/**'
 "area:contracts":
   - changed-files:
       - any-glob-to-any-file: 'contracts/**'

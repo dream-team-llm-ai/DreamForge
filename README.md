@@ -5,7 +5,7 @@
 
 **DreamForge** — AI-native PDLC тренер (проект УНЦ ИИ 5, УрФУ, ИРИТ-РТФ). ИИ-наставник, который обучает студентов агентной разработке и сопровождает команду от поиска идеи продукта и исследования потребностей до целей по SMARTER, Canvas, User Story Map, бэклога, планирования спринтов и командных встреч (Daily, Demo, Retro).
 
-Разработка ведётся командой из 5 человек. Код пишется только в `dev/backend` и `dev/frontend`; некодовые роли (`ai`, `design`, `analytics`) работают с документами и макетами — через комментарии к своим Issue или в общей ветке `dev/docs`.
+Разработка ведётся командой из 6 человек. Код пишется только в `dev/backend` и `dev/frontend`; некодовые роли (`ai`, `design`, `analytics`, `teamlead`) работают с документами и макетами — через комментарии к своим Issue или в общей ветке `dev/docs`.
 
 ## Быстрые ссылки
 
@@ -22,6 +22,7 @@
 | AI-инженер | документы/промпты | `dev/docs` (общая, опц.) | `ai/`, `contracts/backend-ai.md`, `docs/decisions/` | TBD |
 | Дизайнер | документы/макеты | `dev/docs` (общая, опц.) | `design/`, `contracts/ui-sitemap.md` | TBD |
 | Аналитик | документы | `dev/docs` (общая, опц.) | `docs/product/` | TBD |
+| Тимлид | документы | `dev/docs` (общая, опц.) | `docs/management/`, `docs/decisions/` | TBD |
 
 Подробности: [team/roles.md](team/roles.md).
 
@@ -30,7 +31,7 @@
 ### Вариант 1: с ИИ-агентом (Codex, Antigravity, Claude Code, Cursor, Copilot)
 
 1. Прими приглашение в организацию `dream-team-llm-ai`.
-2. Клонируй репозиторий и выполни первичную настройку (один раз; включит защитный хук `.githooks/pre-commit`, переключит на твою ветку, а для ролей `ai`/`design`/`analytics` скроет лишние папки `backend/` и `frontend/`):
+2. Клонируй репозиторий и выполни первичную настройку (один раз; включит защитный хук `.githooks/pre-commit`, переключит на твою ветку, а для ролей `ai`/`design`/`analytics`/`teamlead` скроет лишние папки `backend/` и `frontend/`):
    ```powershell
    git clone https://github.com/dream-team-llm-ai/DreamForge.git
    cd DreamForge
@@ -44,10 +45,11 @@
 
 ### Вариант 2: без ИИ-агента (через сайт GitHub или GitHub Desktop)
 
-- **Аналитик / Дизайнер / AI:** можно вообще без git — оставляй результат в комментариях к своему Issue или открывай сразу свою папку в ветке `dev/docs` на сайте GitHub:
+- **Аналитик / Дизайнер / AI / Тимлид:** можно вообще без git — оставляй результат в комментариях к своему Issue или открывай сразу свою папку в ветке `dev/docs` на сайте GitHub:
   - Аналитик: [`dev/docs/docs/product/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/docs/product)
   - Дизайнер: [`dev/docs/design/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/design)
   - AI-инженер: [`dev/docs/ai/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/ai)
+  - Тимлид: [`dev/docs/docs/management/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/docs/management)
 - Подробная пошаговая инструкция — в разделе «Работа без ИИ-агента» в [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Документы
