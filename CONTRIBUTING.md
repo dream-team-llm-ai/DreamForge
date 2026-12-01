@@ -17,8 +17,12 @@
 Просто пиши результат, текст, промпты или прикрепляй ссылки на Figma/документы в комментарии к своему Issue на GitHub. Разработчик или мейнтейнер перенесёт это в репозиторий.
 
 **Вариант A — сайт GitHub (документы, макеты, без установки git):**
-1. Открой репозиторий → переключатель веток → выбери `dev/docs` (для `ai`, `design`, `analytics`) или `dev/backend` / `dev/frontend`.
-2. Зайди в папку своей роли (`ai/`, `design/`, `docs/product/` и т.д.) → «Add file» (создать/загрузить файл) или карандаш (править).
+1. Открой сразу свою папку в ветке `dev/docs` (для некодовых ролей — без лишних папок кода):
+   - AI: [`tree/dev/docs/ai`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/ai)
+   - Дизайн: [`tree/dev/docs/design`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/design)
+   - Аналитика: [`tree/dev/docs/docs/product`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/docs/product)
+   (Для `backend` и `frontend` — выбери ветку `dev/backend` или `dev/frontend` в переключателе веток.)
+2. Открой готовый шаблон и нажми карандаш (править) или «Add file» (создать/загрузить).
 3. При сохранении выбирай **«Commit directly to the `dev/docs` branch»** (или своей ветки). Не выбирай `main` и не создавай новую ветку (это заблокировано).
 4. Картинки и экспорты — «Add file → Upload files» в папку своей роли.
 
@@ -41,7 +45,7 @@
 bash scripts/setup.sh <роль>
 ```
 
-Скрипт переключит на нужную ветку, подключит локальный предохранитель `.githooks/pre-commit` (не даст случайно закоммитить `.env` или файл чужой зоны) и покажет статус команды.
+Скрипт переключит на нужную ветку, подключит локальный предохранитель `.githooks/pre-commit` (не даст случайно закоммитить `.env` или файл чужой зоны), для ролей `dev/docs` скроет локально папки программистов (`backend/`, `frontend/`, `.github/`, `.vscode/` через `git sparse-checkout`) и покажет статус команды. Оставить только папку своей роли: `.\scripts\setup.ps1 <роль> --only-me`; вернуть все папки: `--full`.
 
 ## Ежедневный цикл
 
