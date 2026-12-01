@@ -18,3 +18,7 @@
 ## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
 - Сделано: настроены организация, команды, защита веток, 18 Issues Sprint 0, доска Project, правила для работы с агентами и без них.
 - Дальше: приступить к задачам backend из Sprint 0 (backend/docs/plan.md).
+
+## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано: упрощены некодовые роли (ai, design, analytics) и усилен scope-guard (запрет кода в некодовых ветках, секретов и файлов >10 МБ).
+- Дальше: приступить к задачам backend из Sprint 0 (backend/docs/plan.md).
