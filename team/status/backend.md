@@ -30,3 +30,7 @@
 ## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
 - Сделано: усилена безопасность репозитория и организации (SECURITY.md, Dependabot, Secret Scanning, Push Protection, SHA-pinning в Actions, расширенная проверка секретов в check-scope.sh).
 - Дальше: приступить к задачам backend из Sprint 0 (backend/docs/plan.md).
+
+## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано: отполирован процесс DX/AX — добавлены скрипты setup/обёртки для Windows (.ps1), локальный хук pre-commit, проверка незакоммиченных файлов в check-scope.sh, правила для Copilot и Cursor, стартовые шаблоны Sprint 0 и заполнена доска Project.
+- Дальше: приступить к задачам backend из Sprint 0 (#13–#17 в backend/docs/plan.md).
