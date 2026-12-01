@@ -22,3 +22,7 @@
 ## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
 - Сделано: упрощены некодовые роли (ai, design, analytics) и усилен scope-guard (запрет кода в некодовых ветках, секретов и файлов >10 МБ).
 - Дальше: приступить к задачам backend из Sprint 0 (backend/docs/plan.md).
+
+## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано: ветки ai, design и analytics объединены в общую ветку dev/docs; обновлены scope-guard и team-sync.
+- Дальше: приступить к задачам backend из Sprint 0 (backend/docs/plan.md).
