@@ -1,9 +1,29 @@
 #!/usr/bin/env bash
-# Проверяет зону роли (team/scopes.conf), запрет секретов, лимит размера (10 МБ) и запрет кода в некодовых ветках.
+# Проверяет зону роли (team/scopes.conf), запрет секретов, лимит размера (10 МБ) и запрет кода в dev/docs.
+# Режимы:
+#   --staged          только проиндексированные файлы (для .githooks/pre-commit)
+#   --committed [BASE] только коммиты ветки относительно BASE (по умолчанию origin/main; так работает в CI)
+#   по умолчанию      в CI=true — как --committed; локально — коммиты ветки + staged + unstaged + untracked
 set -euo pipefail
-BASE="${1:-origin/main}"
-BRANCH="${ROLE_BRANCH:-${GITHUB_HEAD_REF:-$(git branch --show-current)}}"
+
+MODE="auto"
+BASE="origin/main"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --staged) MODE="staged"; shift ;;
+    --committed) MODE="committed"; shift ;;
+    -h|--help)
+      echo "Использование: $0 [--staged | --committed] [BASE_REF]"
+      exit 0
+      ;;
+    *) BASE="$1"; shift ;;
+  esac
+done
+
 ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+BRANCH="${ROLE_BRANCH:-${GITHUB_HEAD_REF:-$(git branch --show-current)}}"
 CONF="$ROOT/team/scopes.conf"
 
 case "$BRANCH" in
@@ -15,25 +35,79 @@ LINE="$(grep -E "^${ROLE}:" "$CONF" || true)"
 if [ -z "$LINE" ]; then echo "scope-guard: роль '$ROLE' не найдена в team/scopes.conf"; exit 1; fi
 read -r -a PREFIXES <<< "${LINE#*:}"
 
-mapfile -t FILES < <(git diff --name-only "$BASE"...HEAD)
+if [ "$MODE" = "auto" ]; then
+  if [ "${CI:-false}" = "true" ]; then
+    MODE="committed"
+  else
+    MODE="local"
+  fi
+fi
+
+TMP_LIST="$(mktemp)"
+trap 'rm -f "$TMP_LIST"' EXIT
+
+case "$MODE" in
+  staged)
+    git diff --cached --name-only >> "$TMP_LIST"
+    ;;
+  committed)
+    git diff --name-only "$BASE"...HEAD >> "$TMP_LIST"
+    ;;
+  local)
+    git diff --name-only "$BASE"...HEAD >> "$TMP_LIST"
+    git diff --cached --name-only >> "$TMP_LIST"
+    git diff --name-only >> "$TMP_LIST"
+    git ls-files --others --exclude-standard >> "$TMP_LIST"
+    ;;
+esac
+
+mapfile -t FILES < <(grep -v '^$' "$TMP_LIST" | sort -u || true)
+
 VIOLATIONS=()
 SECRET_VIOLATIONS=()
 CODE_VIOLATIONS=()
 SIZE_VIOLATIONS=()
 MAX_BYTES=10485760
 
+file_size_bytes() {
+  local f="$1"
+  case "$MODE" in
+    staged)
+      git cat-file -e ":0:$f" 2>/dev/null || return 1
+      git cat-file -s ":0:$f"
+      ;;
+    committed)
+      git cat-file -e "HEAD:$f" 2>/dev/null || return 1
+      git cat-file -s "HEAD:$f"
+      ;;
+    local)
+      if [ -f "$f" ]; then
+        wc -c < "$f" | tr -d '[:space:]'
+      elif git cat-file -e ":0:$f" 2>/dev/null; then
+        git cat-file -s ":0:$f"
+      elif git cat-file -e "HEAD:$f" 2>/dev/null; then
+        git cat-file -s "HEAD:$f"
+      else
+        return 1
+      fi
+      ;;
+  esac
+}
+
 for f in "${FILES[@]}"; do
   [ -z "$f" ] && continue
 
-  # 1. Проверка зоны
+  # 1. Проверка зоны (включая удаления)
   ok=0
   for p in "${PREFIXES[@]}"; do
     case "$f" in "$p"*) ok=1; break ;; esac
   done
   if [ "$ok" -eq 0 ]; then VIOLATIONS+=("$f"); fi
 
-  # Проверки содержимого только для файлов, присутствующих в HEAD (удаление не блокируем)
-  if ! git cat-file -e "HEAD:$f" 2>/dev/null; then continue; fi
+  # Проверки содержимого только если файл не удалён
+  if ! sz="$(file_size_bytes "$f")"; then
+    continue
+  fi
 
   # 2. Запрет секретных и локальных файлов во всех dev/*
   base="$(basename "$f")"
@@ -61,7 +135,6 @@ for f in "${FILES[@]}"; do
   esac
 
   # 4. Лимит размера одного файла (10 МБ)
-  sz="$(git cat-file -s "HEAD:$f")"
   if [ "$sz" -gt "$MAX_BYTES" ]; then
     SIZE_VIOLATIONS+=("$f ($sz байт)")
   fi

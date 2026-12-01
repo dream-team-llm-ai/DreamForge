@@ -15,9 +15,11 @@ credentials*.json
 .DS_Store
 Thumbs.db
 .idea/
-.vscode/
+.vscode/*
+!.vscode/extensions.json
 .claude/
-.cursor/
+.cursor/*
+!.cursor/rules/
 node_modules/
 __pycache__/
 .venv/

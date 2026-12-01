@@ -24,13 +24,13 @@
 4. Если названная роль не совпадает с веткой — **остановись и спроси человека**.
 5. Никогда не переключайся в чужую ветку для правок. Чужую работу читай только так: `git show origin/<ветка>:<путь>`, `git diff origin/main...origin/<ветка>`.
 
-> Скрипты запускай через Git Bash. В Windows PowerShell `bash` может быть WSL без дистрибутива — тогда вызывай `& 'C:\Program Files\Git\bin\bash.exe' scripts/<имя>.sh`.
+> На Windows PowerShell запускай удобные обёртки `.\scripts\team-sync.ps1` и `.\scripts\check-scope.ps1` (они сами находят Git Bash, чтобы не запускался сломанный WSL). На macOS/Linux или в Git Bash — `bash scripts/<имя>.sh`.
 
 ## 1. Старт сессии (обязательно)
 
 1. `git fetch --all --prune`
-2. `git merge origin/main --no-edit` (конфликт в файлах вне твоей зоны — остановись и спроси человека).
-3. `bash scripts/team-sync.sh` — что сделали другие роли (в `main` и в их ветках).
+2. `git merge origin/main --no-edit` (если ты в общей ветке `dev/docs`, выполни также `git merge origin/dev/docs --no-edit`; при конфликте вне твоей зоны — остановись и спроси человека).
+3. `.\scripts\team-sync.ps1` (Windows) или `bash scripts/team-sync.sh` — что сделали другие роли (в `main` и в их ветках), открытые PR/Issues.
 4. Прочитай последние записи `team/status/*.md`, файлы в `contracts/` и `docs/decisions/`.
 5. Прочитай `AGENTS.md` своей зоны (`backend/AGENTS.md`, `frontend/AGENTS.md`, `ai/AGENTS.md`, `design/AGENTS.md`, `docs/product/AGENTS.md`).
 6. Найди свои задачи: GitHub Issues с меткой `area:<роль>` и текущим milestone; план — `team/sprints/sprint-0.md`.
@@ -42,7 +42,7 @@
 - `git push --force`, `rebase`/`reset` уже отправленной истории.
 - Создавать другие ветки (кроме `maint/<тема>` по явной просьбе мейнтейнера).
 - Менять файлы вне своей зоны (кроме собственного `team/status/<роль>.md`).
-- Менять файлы мейнтейнера: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `.github/`, `scripts/`, `team/roles.md`, `team/scopes.conf`, `team/sprints/`. Нужна правка — создай Issue.
+- Менять файлы мейнтейнера: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `.github/`, `.githooks/`, `.cursor/`, `.vscode/`, `scripts/`, `team/roles.md`, `team/scopes.conf`, `team/sprints/`. Нужна правка — создай Issue.
 - Коммитить секреты, ключи (`.env`, токены ИИ-провайдеров, `*.key`, `credentials*.json`, локальные БД `*.sqlite`) и персональные данные респондентов. Репозиторий публичный — при случайном попадании ключа немедленно отзови его (см. `SECURITY.md`). Только `.env.example`.
 - Выдумывать ответы респондентов и данные исследований: используй только реальные данные, которые дал человек.
 - Удалять или ослаблять чужие документы и тесты.
@@ -63,7 +63,7 @@
 
 ## 5. Конец сессии
 
-1. `bash scripts/check-scope.sh` должен вывести `OK`.
+1. Запусти `.\scripts\check-scope.ps1` (или `bash scripts/check-scope.sh`) — скрипт проверяет и текущие правки, и коммиты ветки; должен вывести `OK`.
 2. Допиши запись **в конец** `team/status/<роль>.md`:
 
 ```
@@ -74,14 +74,14 @@
 - Дальше:
 ```
 
-3. Коммит, затем `git push origin <ветка>` (`dev/backend`, `dev/frontend` или `dev/docs`).
+3. Коммит (`git commit`), затем `git push origin <ветка>` (`dev/backend`, `dev/frontend` или `dev/docs`; в `dev/docs` при необходимости сначала сделай `git pull --no-edit origin dev/docs`).
 4. Результат задачи готов — открой PR `<ветка>` → `main` по шаблону, с `Closes #N`.
 
 ## 6. Структура репозитория
 
 ```
-AGENTS.md CLAUDE.md GEMINI.md   правила для агентов
-README.md CONTRIBUTING.md       для людей
+AGENTS.md CLAUDE.md GEMINI.md   правила для агентов (+ .cursor/, .github/copilot-instructions.md)
+README.md CONTRIBUTING.md       для людей (плюс SECURITY.md)
 backend/        зона backend
 frontend/       зона frontend
 ai/             зона AI-инженера: промпты, модель, тесты диалогов
@@ -90,8 +90,9 @@ docs/product/   зона аналитика: аудитория, конкуре�
 docs/decisions/ решения (ADR)
 contracts/      договорённости между ролями
 team/           roles.md, scopes.conf, status/*, sprints/*
-scripts/        check-scope.sh, team-sync.sh
-.github/        CODEOWNERS, шаблоны, workflows
+scripts/        setup.*, check-scope.*, team-sync.*
+.githooks/      локальный pre-commit предохранитель
+.github/        CODEOWNERS, шаблоны, workflows, dependabot
 ```
 
 ## 7. Глоссарий
