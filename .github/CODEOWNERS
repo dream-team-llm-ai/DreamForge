@@ -1,5 +1,7 @@
 # Владельцы кода: автоматически запрашивают ревью у нужной команды
 *                        @dream-team-llm-ai/maintainers
+/SECURITY.md             @dream-team-llm-ai/maintainers
+/.github/dependabot.yml  @dream-team-llm-ai/maintainers
 /backend/                @dream-team-llm-ai/backend
 /frontend/               @dream-team-llm-ai/frontend
 /ai/                     @dream-team-llm-ai/ai
