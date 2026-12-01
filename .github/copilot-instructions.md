@@ -1,6 +1,6 @@
 # Инструкции для GitHub Copilot в DreamForge
 
-Перед любой задачей обязательно прочитай [AGENTS.md](../AGENTS.md) и `AGENTS.md` своей зоны (`backend/`, `frontend/`, `ai/`, `design/`, `docs/product/`).
+Перед любой задачей обязательно прочитай [AGENTS.md](../AGENTS.md) и `AGENTS.md` своей зоны (`backend/`, `frontend/`, `ai/`, `design/`, `docs/product/`, `docs/management/`).
 
 Главные правила:
 - Определи роль человека и проверь текущую ветку (`dev/backend`, `dev/frontend` или `dev/docs`). На `main` ничего не коммить.
