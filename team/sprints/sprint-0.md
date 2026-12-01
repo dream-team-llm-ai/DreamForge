@@ -16,7 +16,7 @@
 ### Дизайнер (итог: первые макеты в Figma)
 - Стиль продукта → `design/style.md`
 - Структура страниц и разделы меню → `contracts/ui-sitemap.md`
-- Вид продукта → `docs/decisions/0001-product-form.md` (совместно)
+- Вид продукта → `docs/decisions/0001-product-form.md` (оформляет `frontend` или мейнтейнер, согласуют `analytics` и `design`)
 - Первые наброски (можно позже) → `design/figma-links.md`, `design/sketches/`
 
 ### AI-инженер (итог: выбранная модель и первый промпт)

@@ -35,11 +35,11 @@ for f in "${FILES[@]}"; do
   # Проверки содержимого только для файлов, присутствующих в HEAD (удаление не блокируем)
   if ! git cat-file -e "HEAD:$f" 2>/dev/null; then continue; fi
 
-  # 2. Запрет секретных файлов во всех dev/*
+  # 2. Запрет секретных и локальных файлов во всех dev/*
   base="$(basename "$f")"
   case "$base" in
     .env.example) ;;
-    .env|.env.*|*.key|*.pem|*.p12|*.pfx|id_rsa*)
+    .env|.env.*|*.key|*.pem|*.p12|*.pfx|id_rsa*|secrets.*|credentials*.json|.npmrc|.pypirc|*.sqlite|*.db)
       SECRET_VIOLATIONS+=("$f")
       ;;
   esac
