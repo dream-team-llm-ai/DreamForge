@@ -46,3 +46,7 @@
 ## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
 - Сделано: в team/roles.md зафиксировано, что ai, design и analytics по умолчанию имеют права write (push в dev/docs + Issues).
 - Дальше: ждём ники команды для добавления в организацию и приступаем к задачам backend #13–#17.
+
+## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано: синхронизация после добавления роли teamlead (PR #26, команда GitHub, метки, поле в Project #1).
+- Дальше: ждём ники команды для добавления в организацию и приступаем к задачам backend #13–#17.
