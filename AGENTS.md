@@ -8,13 +8,15 @@
 1. Человек называет роль («Моя роль — backend»). Проверь ветку: `git branch --show-current`.
 2. Роль, ветка и зона:
 
-| Роль | Ветка | Можно менять | Остальное |
-|---|---|---|---|
-| backend | `dev/backend` | `backend/`, `contracts/`, `docs/decisions/`, `team/status/backend.md` | только чтение |
-| frontend | `dev/frontend` | `frontend/`, `contracts/`, `docs/decisions/`, `team/status/frontend.md` | только чтение |
-| ai | `dev/ai` | `ai/`, `contracts/`, `docs/decisions/`, `team/status/ai.md` | только чтение |
-| design | `dev/design` | `design/`, `contracts/`, `docs/decisions/`, `team/status/design.md` | только чтение |
-| analytics | `dev/analytics` | `docs/product/`, `docs/decisions/`, `team/status/analytics.md` | только чтение |
+| Роль | Ветка | Код? | Можно менять | Остальное |
+|---|---|---|---|---|
+| backend | `dev/backend` | да | `backend/`, `contracts/`, `docs/decisions/`, `team/status/backend.md` | только чтение |
+| frontend | `dev/frontend` | да | `frontend/`, `contracts/`, `docs/decisions/`, `team/status/frontend.md` | только чтение |
+| ai | `dev/ai` | нет (документы/промпты) | `ai/`, `contracts/backend-ai.md`, `docs/decisions/`, `team/status/ai.md` | только чтение |
+| design | `dev/design` | нет (документы/макеты) | `design/`, `contracts/ui-sitemap.md`, `team/status/design.md` | только чтение |
+| analytics | `dev/analytics` | нет (документы) | `docs/product/`, `team/status/analytics.md` | только чтение |
+
+> Код пишется **только** в `dev/backend` и `dev/frontend`. Проверка `scope-guard` автоматически блокирует файлы кода в `dev/ai`, `dev/design`, `dev/analytics`, а также секретные файлы (`.env`, `*.key` и т.п.) и файлы больше 10 МБ во всех ветках `dev/*`.
 
 Источник истины для проверок — `team/scopes.conf`. Проверка: `bash scripts/check-scope.sh`.
 
@@ -51,7 +53,7 @@
 - Коммиты: Conventional Commits на русском, в скобках роль: `docs(ai): сравнение моделей (#9)`. В конце сообщения строка `Agent: <codex|antigravity|claude|cursor|other>`.
 - Нужно что-то от другой роли: создай Issue с метками `area:<их роль>` и `needs:<твоя роль>` и запиши в свой status раздел «Нужно от других».
 - Коммить небольшими частями и часто.
-- Часть участников работает без агента (через сайт GitHub или GitHub Desktop) — правила для них те же, см. CONTRIBUTING.md; их записи в status помечены `Agent: нет`. Учитывай их работу так же, как работу агентов.
+- Часть участников работает без агента (через сайт GitHub или GitHub Desktop) — правила для них те же, см. CONTRIBUTING.md; их записи в status помечены `Agent: нет`. Некодовые роли (`ai`, `design`, `analytics`) могут работать и вообще без ветки — оставляя результаты в комментариях к своим Issue (мейнтейнер или разработчик переносит их в репозиторий). Учитывай всю эту работу так же, как работу агентов.
 - Пока стек не выбран (см. раздел 8), код не пиши: Sprint 0 — исследование и документы.
 
 ## 4. Совместные документы
