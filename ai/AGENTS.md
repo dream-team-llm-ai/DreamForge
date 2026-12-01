@@ -1,9 +1,9 @@
 # Зона ai (`ai/`)
 
 > [!NOTE]
-> Упрощённая некодовая роль (модели, промпты, сценарии тренера). Ветка `dev/docs` общая для AI, дизайна и аналитики (опциональна).
+> Упрощённая некодовая роль (модели, промпты, сценарии тренера). Ветка `dev/docs` общая для AI, дизайна, аналитики и тимлида (опциональна).
 
-Можно менять: `ai/`, `contracts/backend-ai.md`, `docs/decisions/`, `team/status/ai.md`. Чужие папки (`design/`, `docs/product/`, `backend/`, `frontend/`) и код в ветке `dev/docs` запрещены (`scope-guard`).
+Можно менять: `ai/`, `contracts/backend-ai.md`, `docs/decisions/`, `team/status/ai.md`. Чужие папки (`design/`, `docs/product/`, `docs/management/`, `backend/`, `frontend/`) и код в ветке `dev/docs` запрещены (`scope-guard`).
 
 ## Как работать (два варианта)
 
