@@ -15,3 +15,6 @@
 ## 2026-11-30 — dev/backend — Agent: antigravity (оператор: @denis)
 - Сделано: ветка создана, Sprint 0 начат.
 - Дальше: задачи из team/sprints/sprint-0.md.
+## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано: настроены организация, команды, защита веток, 18 Issues Sprint 0, доска Project, правила для работы с агентами и без них.
+- Дальше: приступить к задачам backend из Sprint 0 (backend/docs/plan.md).
