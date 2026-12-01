@@ -30,19 +30,23 @@
 ### Вариант 1: с ИИ-агентом (Codex, Antigravity, Claude Code, Cursor, Copilot)
 
 1. Прими приглашение в организацию `dream-team-llm-ai`.
-2. Клонируй репозиторий и выполни первичную настройку (один раз; включит локальный защитный хук `.githooks/pre-commit` и переключит на твою ветку):
+2. Клонируй репозиторий и выполни первичную настройку (один раз; включит защитный хук `.githooks/pre-commit`, переключит на твою ветку, а для ролей `ai`/`design`/`analytics` скроет лишние папки `backend/` и `frontend/`):
    ```powershell
    git clone https://github.com/dream-team-llm-ai/DreamForge.git
    cd DreamForge
    .\scripts\setup.ps1 <твоя_роль>    # Windows PowerShell (например: frontend)
    # bash scripts/setup.sh <твоя_роль> # macOS / Linux / Git Bash
    ```
+   *(Для некодовых ролей можно сузить локальную папку только до своей роли флагом `--only-me`, или вернуть весь репозиторий через `git sparse-checkout disable`.)*
 3. Открой папку в своей IDE / агенте и напиши ему:
    > `Моя роль — <роль>. Прочитай AGENTS.md и AGENTS.md моей зоны, выполни стартовую синхронизацию и покажи мои задачи на Sprint 0.`
 
 ### Вариант 2: без ИИ-агента (через сайт GitHub или GitHub Desktop)
 
-- **Аналитик / Дизайнер / AI:** можно вообще без git — оставляй результат в комментариях к своему Issue или редактируй уже созданные заготовки в своей папке прямо на сайте GitHub (в ветке `dev/docs`).
+- **Аналитик / Дизайнер / AI:** можно вообще без git — оставляй результат в комментариях к своему Issue или открывай сразу свою папку в ветке `dev/docs` на сайте GitHub:
+  - Аналитик: [`dev/docs/docs/product/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/docs/product)
+  - Дизайнер: [`dev/docs/design/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/design)
+  - AI-инженер: [`dev/docs/ai/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/ai)
 - Подробная пошаговая инструкция — в разделе «Работа без ИИ-агента» в [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Документы

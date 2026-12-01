@@ -8,7 +8,7 @@
 ## Как работать (два варианта)
 
 1. **Без ветки и git (проще всего):** прикрепляй ссылки на Figma, картинки и описание разделов прямо в комментарии к своему Issue на GitHub — разработчик или мейнтейнер перенесёт в репозиторий.
-2. **Через общую ветку `dev/docs`:** на сайте GitHub (в ветке `dev/docs`) или с ИИ-агентом по [AGENTS.md](../AGENTS.md). Правь только свою папку и `team/status/design.md`.
+2. **Через общую ветку `dev/docs`:** на сайте GitHub ([папка `design/` в `dev/docs`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/design)) или локально с ИИ-агентом после `.\scripts\setup.ps1 design` (скроет лишние папки `backend/` и `frontend/`). Правь только `design/`, `contracts/ui-sitemap.md` и `team/status/design.md`.
 
 ## Задачи Sprint 0 (итог: «Первые макеты в Figma»)
 
