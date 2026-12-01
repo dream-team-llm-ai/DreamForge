@@ -33,6 +33,10 @@
 - Принципы и инструменты веб-интерфейса (ADR 0003) → `frontend/docs/tools.md`
 - Структура страниц, облик продукта → `frontend/docs/plan.md`
 
+### Тимлид (итог: план спринта, ритм встреч и трекинг рисков)
+- План Sprint 0, сроки и ритм встреч (Daily, Demo, Retro) → `docs/management/sprint-plan.md`, `docs/management/meetings.md` (#29)
+- Реестр рисков, блокеров и зависимостей ролей → `docs/management/risks.md` (#30)
+
 ## Совместные задачи
 
 | Задача | Роли |
