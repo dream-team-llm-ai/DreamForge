@@ -44,9 +44,9 @@ for f in "${FILES[@]}"; do
       ;;
   esac
 
-  # 3. Запрет кода в некодовых ветках (ai, design, analytics)
+  # 3. Запрет кода в некодовой ветке (dev/docs)
   case "$ROLE" in
-    ai|design|analytics)
+    docs)
       ext="${base##*.}"
       ext_lower="${ext,,}"
       if [ "$base" = "$ext" ]; then
@@ -80,7 +80,7 @@ if [ "${#SECRET_VIOLATIONS[@]}" -gt 0 ]; then
   FAIL=1
 fi
 if [ "${#CODE_VIOLATIONS[@]}" -gt 0 ]; then
-  echo "scope-guard: В ветке dev/$ROLE запрещён код — разрешены только документы, промпты и макеты; код пишется только в dev/backend и dev/frontend."
+  echo "scope-guard: В ветке dev/docs запрещён код — разрешены только документы, промпты и макеты; код пишется только в dev/backend и dev/frontend."
   printf '  - %s\n' "${CODE_VIOLATIONS[@]}"
   FAIL=1
 fi
