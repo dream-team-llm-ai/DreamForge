@@ -34,3 +34,7 @@
 ## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
 - Сделано: отполирован процесс DX/AX — добавлены скрипты setup/обёртки для Windows (.ps1), локальный хук pre-commit, проверка незакоммиченных файлов в check-scope.sh, правила для Copilot и Cursor, стартовые шаблоны Sprint 0 и заполнена доска Project.
 - Дальше: приступить к задачам backend из Sprint 0 (#13–#17 в backend/docs/plan.md).
+
+## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано: упрощена рабочая зона dev/docs для некодовых ролей через sparse-checkout в setup.sh (с флагами --only-me / --full) и добавлены прямые веб-ссылки на папки в dev/docs.
+- Дальше: Sprint 0 — задачи backend #13–#17 (backend/docs/plan.md).
