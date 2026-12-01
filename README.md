@@ -5,17 +5,17 @@
 
 **DreamForge** — AI-native PDLC тренер (проект УНЦ ИИ 5, УрФУ, ИРИТ-РТФ). ИИ-наставник, который обучает студентов агентной разработке и сопровождает команду от поиска идеи продукта и исследования потребностей до целей по SMARTER, Canvas, User Story Map, бэклога, планирования спринтов и командных встреч (Daily, Demo, Retro).
 
-Разработка ведётся командой из 5 человек, каждый работает со своим ИИ-агентом в **своей ветке**.
+Разработка ведётся командой из 5 человек. Код пишется только в `dev/backend` и `dev/frontend`; некодовые роли (`ai`, `design`, `analytics`) работают с документами и макетами — через комментарии к своим Issue или в упрощённых ветках `dev/<роль>`.
 
 ## Команда и ветки
 
-| Роль | Ветка | Зона (можно менять) | GitHub |
-|---|---|---|---|
-| Backend | `dev/backend` | `backend/` | @Gupkagrop |
-| Frontend | `dev/frontend` | `frontend/` | TBD |
-| AI-инженер | `dev/ai` | `ai/` | TBD |
-| Дизайнер | `dev/design` | `design/` | TBD |
-| Аналитик | `dev/analytics` | `docs/product/` | TBD |
+| Роль | Тип | Ветка | Зона (можно менять) | GitHub |
+|---|---|---|---|---|
+| Backend | код | `dev/backend` | `backend/`, `contracts/`, `docs/decisions/` | @Gupkagrop |
+| Frontend | код | `dev/frontend` | `frontend/`, `contracts/`, `docs/decisions/` | TBD |
+| AI-инженер | документы/промпты | `dev/ai` (опц.) | `ai/`, `contracts/backend-ai.md`, `docs/decisions/` | TBD |
+| Дизайнер | документы/макеты | `dev/design` (опц.) | `design/`, `contracts/ui-sitemap.md` | TBD |
+| Аналитик | документы | `dev/analytics` (опц.) | `docs/product/` | TBD |
 
 Совместные зоны: `contracts/` (договорённости между ролями), `docs/decisions/` (решения, ADR). Подробности: [team/roles.md](team/roles.md).
 

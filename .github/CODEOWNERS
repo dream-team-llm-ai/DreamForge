@@ -5,7 +5,10 @@
 /ai/                     @dream-team-llm-ai/ai
 /design/                 @dream-team-llm-ai/design
 /docs/product/           @dream-team-llm-ai/analytics
-/contracts/              @dream-team-llm-ai/backend @dream-team-llm-ai/frontend @dream-team-llm-ai/ai @dream-team-llm-ai/design
+/contracts/README.md     @dream-team-llm-ai/maintainers
+/contracts/backend-ai.md @dream-team-llm-ai/backend @dream-team-llm-ai/ai
+/contracts/ui-sitemap.md @dream-team-llm-ai/design @dream-team-llm-ai/frontend
+/contracts/              @dream-team-llm-ai/backend @dream-team-llm-ai/frontend
 /docs/decisions/         @dream-team-llm-ai/maintainers
 /team/status/backend.md   @dream-team-llm-ai/backend
 /team/status/frontend.md  @dream-team-llm-ai/frontend
