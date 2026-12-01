@@ -36,11 +36,15 @@ echo "=== Контракты (contracts/) и решения (docs/decisions/) в
 git ls-tree --name-only origin/main contracts/ 2>/dev/null || true
 git ls-tree --name-only origin/main docs/decisions/ 2>/dev/null | grep -vE '^docs/decisions/(README|0000-template)\.md$' || echo "(пока нет принятых ADR)"
 
-if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-  echo
-  echo "=== Открытые PR ==="
+echo
+echo "=== GitHub CLI (gh): открытые PR и Issues ==="
+if ! command -v gh >/dev/null 2>&1; then
+  echo "(gh не установлен — задачи смотри в team/sprints/sprint-0.md; для работы агента с Issues/PR установи gh и выполни: gh auth login -h github.com -s repo, см. CONTRIBUTING.md)"
+elif ! gh auth status >/dev/null 2>&1; then
+  echo "(gh не авторизован — для доступа к Issues/PR выполни: gh auth login -h github.com -s repo; пока смотри team/sprints/sprint-0.md)"
+else
+  echo "--- Открытые PR ---"
   gh pr list --limit 10 2>/dev/null || true
-  echo
-  echo "=== Актуальные Issues (до 15) ==="
+  echo "--- Актуальные Issues (до 15) ---"
   gh issue list --limit 15 2>/dev/null || true
 fi
