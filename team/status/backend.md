@@ -38,3 +38,7 @@
 ## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
 - Сделано: упрощена рабочая зона dev/docs для некодовых ролей через sparse-checkout в setup.sh (с флагами --only-me / --full) и добавлены прямые веб-ссылки на папки в dev/docs.
 - Дальше: Sprint 0 — задачи backend #13–#17 (backend/docs/plan.md).
+
+## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано: зафиксированы правила работы агентов с gh CLI и fallback без gh в AGENTS.md, README.md, CONTRIBUTING.md и team-sync.sh.
+- Дальше: ждём ники команды для добавления в организацию и приступаем к задачам backend #13–#17.
