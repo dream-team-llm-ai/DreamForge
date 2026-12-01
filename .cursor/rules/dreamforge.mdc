@@ -3,7 +3,7 @@ description: Главные правила командной разработк
 alwaysApply: true
 ---
 
-Перед работой обязательно прочитай корневой `AGENTS.md` и `AGENTS.md` своей роли (`backend/`, `frontend/`, `ai/`, `design/`, `docs/product/`).
+Перед работой обязательно прочитай корневой `AGENTS.md` и `AGENTS.md` своей роли (`backend/`, `frontend/`, `ai/`, `design/`, `docs/product/`, `docs/management/`).
 
 Инварианты:
 1. Определи роль человека и сверь с веткой (`dev/backend`, `dev/frontend` или `dev/docs`). Если не совпадает или ветка `main` — остановись и уточни у человека.

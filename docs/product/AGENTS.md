@@ -1,9 +1,9 @@
 # Зона analytics (`docs/product/`)
 
 > [!NOTE]
-> Упрощённая некодовая роль (документы и исследования). Ветка `dev/docs` общая для аналитики, дизайна и AI (опциональна).
+> Упрощённая некодовая роль (документы и исследования). Ветка `dev/docs` общая для аналитики, дизайна, AI и тимлида (опциональна).
 
-Можно менять: `docs/product/`, `team/status/analytics.md`. Чужие папки (`ai/`, `design/`, `backend/`, `frontend/`) и код в ветке `dev/docs` запрещены (`scope-guard`).
+Можно менять: `docs/product/`, `team/status/analytics.md`. Чужие папки (`ai/`, `design/`, `docs/management/`, `backend/`, `frontend/`) и код в ветке `dev/docs` запрещены (`scope-guard`).
 
 ## Как работать (два варианта)
 

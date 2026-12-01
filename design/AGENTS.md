@@ -1,9 +1,9 @@
 # Зона design (`design/`)
 
 > [!NOTE]
-> Упрощённая некодовая роль (стиль, макеты, структура интерфейса). Ветка `dev/docs` общая для дизайна, AI и аналитики (опциональна).
+> Упрощённая некодовая роль (стиль, макеты, структура интерфейса). Ветка `dev/docs` общая для дизайна, AI, аналитики и тимлида (опциональна).
 
-Можно менять: `design/`, `contracts/ui-sitemap.md`, `team/status/design.md`. Чужие папки (`ai/`, `docs/product/`, `backend/`, `frontend/`) и код в ветке `dev/docs` запрещены (`scope-guard`).
+Можно менять: `design/`, `contracts/ui-sitemap.md`, `team/status/design.md`. Чужие папки (`ai/`, `docs/product/`, `docs/management/`, `backend/`, `frontend/`) и код в ветке `dev/docs` запрещены (`scope-guard`).
 
 ## Как работать (два варианта)
 
