@@ -1,60 +1,64 @@
 # DreamForge
 
 > [!NOTE]
-> Витрина проекта для людей: что мы делаем, кто за что отвечает и как начать работу. Правила для ИИ-агентов — в [AGENTS.md](AGENTS.md).
+> Витрина проекта для команды: что мы делаем, где лежат задачи и как сдать результат без лишней сложности. Правила для ИИ-агентов — в [AGENTS.md](AGENTS.md).
 
 **DreamForge** — AI-native PDLC тренер (проект УНЦ ИИ 5, УрФУ, ИРИТ-РТФ). ИИ-наставник, который обучает студентов агентной разработке и сопровождает команду от поиска идеи продукта и исследования потребностей до целей по SMARTER, Canvas, User Story Map, бэклога, планирования спринтов и командных встреч (Daily, Demo, Retro).
 
-Разработка ведётся командой из 6 человек. Код пишется только в `dev/backend` и `dev/frontend`; некодовые роли (`ai`, `design`, `analytics`, `teamlead`) работают с документами и макетами — через комментарии к своим Issue или в общей ветке `dev/docs`.
+---
 
-## Быстрые ссылки
+## Работаешь без ИИ? Начни здесь (2 шага)
 
-- [Доска задач (Project «DreamForge»)](https://github.com/orgs/dream-team-llm-ai/projects/1) — канбан по ролям и статусам
-- [Список задач (Issues)](https://github.com/dream-team-llm-ai/DreamForge/issues) — задачи Sprint 0
-- [План Sprint 0](team/sprints/sprint-0.md) · [Контракты](contracts/README.md) · [Решения (ADR)](docs/decisions/README.md) · [Безопасность](SECURITY.md)
+Тебе **не нужен терминал и команды Git**, если ты делаешь документы, макеты, промпты или планирование.
 
-## Команда и ветки
+**Шаг 1 — открой только свои задачи:**
 
-| Роль | Тип | Ветка | Зона (можно менять) | GitHub |
-|---|---|---|---|---|
-| Backend | код | `dev/backend` | `backend/`, `contracts/`, `docs/decisions/` | @Gupkagrop |
-| Frontend | код | `dev/frontend` | `frontend/`, `contracts/`, `docs/decisions/` | @adoroannegare |
-| AI-инженер | документы/промпты | `dev/docs` (общая, опц.) | `ai/`, `contracts/backend-ai.md`, `docs/decisions/` | TBD |
-| Дизайнер | документы/макеты | `dev/docs` (общая, опц.) | `design/`, `contracts/ui-sitemap.md` | @shtukaturka228 |
-| Аналитик | документы | `dev/docs` (общая, опц.) | `docs/product/` | @kwistren |
-| Тимлид | документы | `dev/docs` (общая, опц.) | `docs/management/`, `docs/decisions/` | @kirillku-02 |
+| Твоя роль | Твои задачи (Issues) | Твоя папка на сайте (ветка `dev/docs`) | Участник |
+|---|---|---|---|
+| **Аналитик** | [Задачи аналитика](https://github.com/dream-team-llm-ai/DreamForge/issues?q=is%3Aopen+label%3Aarea%3Aanalytics) | [`docs/product/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/docs/product) | @kwistren |
+| **Дизайнер** | [Задачи дизайнера](https://github.com/dream-team-llm-ai/DreamForge/issues?q=is%3Aopen+label%3Aarea%3Adesign) | [`design/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/design) | @shtukaturka228 |
+| **AI-инженер** | [Задачи AI](https://github.com/dream-team-llm-ai/DreamForge/issues?q=is%3Aopen+label%3Aarea%3Aai) | [`ai/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/ai) | TBD |
+| **Тимлид** | [Задачи тимлида](https://github.com/dream-team-llm-ai/DreamForge/issues?q=is%3Aopen+label%3Aarea%3Ateamlead) | [`docs/management/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/docs/management) | @kirillku-02 |
+| **Frontend** | [Задачи frontend](https://github.com/dream-team-llm-ai/DreamForge/issues?q=is%3Aopen+label%3Aarea%3Afrontend) | Ветка `dev/frontend` (`frontend/`) | @adoroannegare |
+| **Backend** | [Задачи backend](https://github.com/dream-team-llm-ai/DreamForge/issues?q=is%3Aopen+label%3Aarea%3Abackend) | Ветка `dev/backend` (`backend/`) | @Gupkagrop |
 
 Наставник команды: Кирилл (@geekiot-hub, доступ `triage`). Подробности: [team/roles.md](team/roles.md).
 
-## Как начать работу (старт за 2 минуты)
+**Шаг 2 — сдай результат любым удобным способом:**
+1. **Самый простой (вообще без Git):** открой свой Issue из таблицы выше и напиши результат, текст, промпты или ссылку на Figma / Google Doc прямо в **комментарии**. Денис перенесёт их в репозиторий.
+2. **Через сайт GitHub (3 клика):** нажми на свою папку в таблице выше → открой нужный `.md`-файл и нажми карандаш (или «Add file → Upload files» для картинок/макетов) → нажми «Commit changes» (пиши по-русски, как удобно). PR открывать не обязательно — достаточно сохранить в `dev/docs` или через «Propose changes».
 
-### Вариант 1: с ИИ-агентом (Codex, Antigravity, Claude Code, Cursor, Copilot)
+*Важно: не прикрепляй пароли, API-ключи и файлы `.env` — репозиторий публичный.*
+
+---
+
+## Быстрые ссылки
+
+- [Доска задач (Project «DreamForge»)](https://github.com/orgs/dream-team-llm-ai/projects/1) — общий канбан по ролям
+- [Все открытые Issues](https://github.com/dream-team-llm-ai/DreamForge/issues) · [План Sprint 0](team/sprints/sprint-0.md)
+- [Контракты](contracts/README.md) · [Решения (ADR)](docs/decisions/README.md) · [Безопасность](SECURITY.md)
+
+---
+
+<details>
+<summary>Для разработчиков с ИИ-агентом или терминалом (нажмите, чтобы раскрыть)</summary>
 
 1. Прими приглашение в организацию `dream-team-llm-ai`.
-2. Клонируй репозиторий и выполни первичную настройку (один раз; включит защитный хук `.githooks/pre-commit`, переключит на твою ветку, а для ролей `ai`/`design`/`analytics`/`teamlead` скроет лишние папки `backend/` и `frontend/`):
+2. Клонируй репозиторий и выполни первичную настройку один раз (подключит `.githooks/pre-commit`, переключит на ветку роли):
    ```powershell
    git clone https://github.com/dream-team-llm-ai/DreamForge.git
    cd DreamForge
-   .\scripts\setup.ps1 <твоя_роль>    # Windows PowerShell (например: frontend)
+   .\scripts\setup.ps1 <твоя_роль>    # Windows PowerShell (backend | frontend | ai | design | analytics | teamlead)
    # bash scripts/setup.sh <твоя_роль> # macOS / Linux / Git Bash
    ```
-   *(Для некодовых ролей можно сузить локальную папку только до своей роли флагом `--only-me`, или вернуть весь репозиторий через `git sparse-checkout disable`.)*
-3. Открой папку в своей IDE / агенте и напиши ему:
+3. Открой папку в своей IDE / агенте (Antigravity, Codex, Claude Code, Cursor) и напиши:
    > `Моя роль — <роль>. Прочитай AGENTS.md и AGENTS.md моей зоны, выполни стартовую синхронизацию и покажи мои задачи на Sprint 0.`
-4. *(Опционально, но удобно для `backend` / `frontend`)*: чтобы агент сам видел Issues и открывал PR, установи `gh` CLI (`winget install --id GitHub.cli -e --source winget` на Windows, `brew install gh` на macOS — или попроси агента) и один раз войди в браузере: `gh auth login -h github.com -s repo`. Без `gh` агент тоже работает — просто выдаст готовый текст Issue/PR для вставки на сайте.
+4. *(Опционально)* Для автоматической работы агента с Issues/PR установи `gh` CLI (`winget install --id GitHub.cli -e --source winget` / `brew install gh`) и выполни `gh auth login -h github.com -s repo`.
 
-### Вариант 2: без ИИ-агента (через сайт GitHub или GitHub Desktop)
-
-- **Аналитик / Дизайнер / AI / Тимлид:** можно вообще без git — оставляй результат в комментариях к своему Issue или открывай сразу свою папку в ветке `dev/docs` на сайте GitHub:
-  - Аналитик: [`dev/docs/docs/product/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/docs/product)
-  - Дизайнер: [`dev/docs/design/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/design)
-  - AI-инженер: [`dev/docs/ai/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/ai)
-  - Тимлид: [`dev/docs/docs/management/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/docs/management)
-- Подробная пошаговая инструкция — в разделе «Работа без ИИ-агента» в [CONTRIBUTING.md](CONTRIBUTING.md).
+</details>
 
 ## Документы
 
+- [CONTRIBUTING.md](CONTRIBUTING.md) — краткая памятка по работе с репозиторием
 - [AGENTS.md](AGENTS.md) — правила для ИИ-агентов
-- [CONTRIBUTING.md](CONTRIBUTING.md) — git-процесс для людей
 - [SECURITY.md](SECURITY.md) — правила безопасности (ключи, данные, уязвимости)
-- [team/sprints/sprint-0.md](team/sprints/sprint-0.md) — задачи на начало

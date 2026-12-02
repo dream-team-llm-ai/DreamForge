@@ -26,14 +26,19 @@ cd "$ROOT"
 BRANCH="${ROLE_BRANCH:-${GITHUB_HEAD_REF:-$(git branch --show-current)}}"
 CONF="$ROOT/team/scopes.conf"
 
+ROLE=""
+PREFIXES=()
 case "$BRANCH" in
-  dev/*) ROLE="${BRANCH#dev/}" ;;
-  *) echo "scope-guard: ветка '$BRANCH' не является веткой роли (dev/<роль>) — проверка пропущена."; exit 0 ;;
+  dev/*)
+    ROLE="${BRANCH#dev/}"
+    LINE="$(grep -E "^${ROLE}:" "$CONF" || true)"
+    if [ -z "$LINE" ]; then echo "scope-guard: роль '$ROLE' не найдена в team/scopes.conf"; exit 1; fi
+    read -r -a PREFIXES <<< "${LINE#*:}"
+    ;;
+  *)
+    echo "scope-guard: ветка '$BRANCH' не является dev/<роль> — проверяем только секреты и лимит размера."
+    ;;
 esac
-
-LINE="$(grep -E "^${ROLE}:" "$CONF" || true)"
-if [ -z "$LINE" ]; then echo "scope-guard: роль '$ROLE' не найдена в team/scopes.conf"; exit 1; fi
-read -r -a PREFIXES <<< "${LINE#*:}"
 
 if [ "$MODE" = "auto" ]; then
   if [ "${CI:-false}" = "true" ]; then
@@ -97,12 +102,14 @@ file_size_bytes() {
 for f in "${FILES[@]}"; do
   [ -z "$f" ] && continue
 
-  # 1. Проверка зоны (включая удаления)
-  ok=0
-  for p in "${PREFIXES[@]}"; do
-    case "$f" in "$p"*) ok=1; break ;; esac
-  done
-  if [ "$ok" -eq 0 ]; then VIOLATIONS+=("$f"); fi
+  # 1. Проверка зоны (только для веток dev/<роль>, включая удаления)
+  if [ -n "$ROLE" ]; then
+    ok=0
+    for p in "${PREFIXES[@]}"; do
+      case "$f" in "$p"*) ok=1; break ;; esac
+    done
+    if [ "$ok" -eq 0 ]; then VIOLATIONS+=("$f"); fi
+  fi
 
   # Проверки содержимого только если файл не удалён
   if ! sz="$(file_size_bytes "$f")"; then
@@ -127,7 +134,7 @@ for f in "${FILES[@]}"; do
         CODE_VIOLATIONS+=("$f")
       else
         case "$ext_lower" in
-          md|txt|csv|json|yaml|yml|png|jpg|jpeg|webp|svg|pdf|fig|drawio|excalidraw) ;;
+          md|txt|csv|json|yaml|yml|png|jpg|jpeg|webp|svg|pdf|fig|drawio|excalidraw|docx|pptx|xlsx) ;;
           *) CODE_VIOLATIONS+=("$f") ;;
         esac
       fi
@@ -164,4 +171,5 @@ if [ "${#SIZE_VIOLATIONS[@]}" -gt 0 ]; then
 fi
 
 if [ "$FAIL" -ne 0 ]; then exit 1; fi
-echo "scope-guard: OK — ${#FILES[@]} файл(ов), все проверки для роли '$ROLE' пройдены."
+TARGET_LABEL="${ROLE:-$BRANCH}"
+echo "scope-guard: OK — ${#FILES[@]} файл(ов), все проверки для '$TARGET_LABEL' пройдены."
