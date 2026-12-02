@@ -1,7 +1,7 @@
 # AI-инженер (`ai/`)
 
 > [!NOTE]
-> Рабочая папка роли `ai` в ветке `dev/docs`. Правила для ИИ-агента — в [AGENTS.md](AGENTS.md).
+> Рабочая папка роли `ai` (@salkaroo) в ветке `dev/docs`. Правила для ИИ-агента — в [AGENTS.md](AGENTS.md).
 
 - **Твои задачи:** [Открытые Issues AI](https://github.com/dream-team-llm-ai/DreamForge/issues?q=is%3Aopen+label%3Aarea%3Aai)
 - **Файлы Sprint 0:** `models-comparison.md`, `trainer-concept.md`, `trainer-tasks.md`, папки `prompts/` и `tests/`.

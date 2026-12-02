@@ -7,7 +7,7 @@
 |---|---|---|---|---|---|
 | backend | код | `dev/backend` | `backend` | `backend/`, `contracts/`, `docs/decisions/` | Денис (@Gupkagrop) |
 | frontend | код | `dev/frontend` | `frontend` | `frontend/`, `contracts/`, `docs/decisions/` | @adoroannegare |
-| ai | документы | `dev/docs` (общая, опц.) | `ai` | `ai/`, `contracts/backend-ai.md`, `docs/decisions/` | TBD |
+| ai | документы | `dev/docs` (общая, опц.) | `ai` | `ai/`, `contracts/backend-ai.md`, `docs/decisions/` | @salkaroo |
 | design | документы | `dev/docs` (общая, опц.) | `design` | `design/`, `contracts/ui-sitemap.md` | @shtukaturka228 |
 | analytics | документы | `dev/docs` (общая, опц.) | `analytics` | `docs/product/` | @kwistren |
 | teamlead | документы | `dev/docs` (общая, опц.) | `teamlead` | `docs/management/`, `docs/decisions/` | @kirillku-02 |
