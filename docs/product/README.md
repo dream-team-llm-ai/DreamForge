@@ -3,7 +3,7 @@
 > [!NOTE]
 > Рабочая папка роли `analytics` (@kwistren) в ветке `dev/docs`. Правила для ИИ-агента — в [AGENTS.md](AGENTS.md).
 
-- **Задачи:** доска **Miro** (ссылка будет добавлена в корневой [README.md](../../README.md))
+- **Задачи:** [Доска Miro (задачи команды)](https://miro.com/app/board/uXjVEHRi8WA=/)
 - **Файлы Sprint 0:** `target-audience.md`, `competitors.md`, `value-proposition.md`, `mvp-scope.md`
 
 ## Как сдать результат
