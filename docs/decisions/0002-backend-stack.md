@@ -3,7 +3,7 @@
 > [!NOTE]
 > ADR по задаче #14 (`area:backend`, `area:decisions`). Затрагивает команды `backend`, `frontend` и `ai`.
 
-- **Статус:** предложено
+- **Статус:** принято
 - **Дата:** 2026-12-02
 - **Затронутые роли:** backend, frontend, ai
 
