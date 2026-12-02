@@ -22,9 +22,9 @@
 | AI-инженер | документы/промпты | `dev/docs` (общая, опц.) | `ai/`, `contracts/backend-ai.md`, `docs/decisions/` | TBD |
 | Дизайнер | документы/макеты | `dev/docs` (общая, опц.) | `design/`, `contracts/ui-sitemap.md` | @shtukaturka228 |
 | Аналитик | документы | `dev/docs` (общая, опц.) | `docs/product/` | @kwistren |
-| Тимлид | документы | `dev/docs` (общая, опц.) | `docs/management/`, `docs/decisions/` | TBD |
+| Тимлид | документы | `dev/docs` (общая, опц.) | `docs/management/`, `docs/decisions/` | @kirillku-02 |
 
-Подробности: [team/roles.md](team/roles.md).
+Наставник команды: Кирилл (@geekiot-hub, доступ `triage`). Подробности: [team/roles.md](team/roles.md).
 
 ## Как начать работу (старт за 2 минуты)
 
