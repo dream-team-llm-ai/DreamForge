@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Показывает, что нового сделали другие роли, что пришло в main, контракты, ADR и открытые задачи/PR.
+# Показывает, что нового сделали другие роли, что пришло в main, контракты, ADR и открытые PR (задачи — в Miro).
 set -u
 BRANCHES=(backend frontend docs)
 git fetch --all --prune --quiet || true
@@ -37,14 +37,12 @@ git ls-tree --name-only origin/main contracts/ 2>/dev/null || true
 git ls-tree --name-only origin/main docs/decisions/ 2>/dev/null | grep -vE '^docs/decisions/(README|0000-template)\.md$' || echo "(пока нет принятых ADR)"
 
 echo
-echo "=== GitHub CLI (gh): открытые PR и Issues ==="
+echo "=== GitHub CLI (gh): открытые PR (задачи и бэклог — в Miro) ==="
 if ! command -v gh >/dev/null 2>&1; then
-  echo "(gh не установлен — задачи смотри в team/sprints/sprint-0.md; для работы агента с Issues/PR установи gh и выполни: gh auth login -h github.com -s repo, см. CONTRIBUTING.md)"
+  echo "(gh не установлен — задачи в Miro и team/sprints/sprint-0.md; для работы агента с PR установи gh и выполни: gh auth login -h github.com -s repo, см. CONTRIBUTING.md)"
 elif ! gh auth status >/dev/null 2>&1; then
-  echo "(gh не авторизован — для доступа к Issues/PR выполни: gh auth login -h github.com -s repo; пока смотри team/sprints/sprint-0.md)"
+  echo "(gh не авторизован — для работы с PR выполни: gh auth login -h github.com -s repo; задачи смотри в Miro)"
 else
   echo "--- Открытые PR ---"
   gh pr list --limit 10 2>/dev/null || true
-  echo "--- Актуальные Issues (до 15) ---"
-  gh issue list --limit 15 2>/dev/null || true
 fi

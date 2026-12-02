@@ -12,4 +12,4 @@
 | analytics | документы | `dev/docs` (общая, опц.) | `analytics` | `docs/product/` | @kwistren |
 | teamlead | документы | `dev/docs` (общая, опц.) | `teamlead` | `docs/management/`, `docs/decisions/` | @kirillku-02 |
 
-Мейнтейнер: Денис (@Gupkagrop, команда `maintainers`). Наставник команды: Кирилл (@geekiot-hub, внешний коллаборатор с правами `triage`). По умолчанию все команды ролей (`backend`, `frontend`, `ai`, `design`, `analytics`, `teamlead`) имеют права `write` на репозиторий — это даёт доступ к `push` в свою ветку (`dev/backend`, `dev/frontend`, `dev/docs`), Issues и PR.
+Мейнтейнер: Денис (@Gupkagrop, команда `maintainers`). Наставник команды: Кирилл (@geekiot-hub, внешний коллаборатор с правами `triage`). По умолчанию все команды ролей (`backend`, `frontend`, `ai`, `design`, `analytics`, `teamlead`) имеют права `write` на репозиторий — это даёт доступ к `push` в свою ветку (`dev/backend`, `dev/frontend`, `dev/docs`) и PR (задачи ведутся в Miro).

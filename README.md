@@ -20,7 +20,7 @@
 | **Дизайнер** | [`design/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/design) (ветка `dev/docs`) | @shtukaturka228 |
 | **AI-инженер** | [`ai/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/ai) (ветка `dev/docs`) | @salkaroo |
 | **Тимлид** | [`docs/management/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/docs/management) (ветка `dev/docs`) | @kirillku-02 |
-| **Frontend** | [`frontend/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/dev/frontend/frontend) (ветка `dev/frontend`) | @adoroannegare |
+| **Frontend** | [`frontend/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/frontend/frontend) (ветка `dev/frontend`) | @adoroannegare |
 | **Backend** | [`backend/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/backend/backend) (ветка `dev/backend`) | @Gupkagrop |
 
 Наставник команды: Кирилл (@geekiot-hub, доступ `triage`). Подробности: [team/roles.md](team/roles.md).
@@ -28,6 +28,8 @@
 **Шаг 2 — сдай результат любым удобным способом:**
 1. **Через сайт GitHub (3 клика):** открой свою папку из таблицы выше → нажми на нужный `.md`-файл и карандаш (или «Add file → Upload files» для картинок/макетов до 10 МБ) → сохрани изменения с обычным русским описанием. PR открывать не обязательно — достаточно сохранить в `dev/docs` или через «Propose changes».
 2. **Через командный чат (вообще без GitHub):** скинь готовый текст, промпты или ссылку на Figma / Google Doc в чат команды — Денис перенесёт их в репозиторий.
+
+**Связка Miro ↔ GitHub:** взял задачу в Miro → сдал результат в GitHub (или чат) → прикрепил ссылку на файл/PR в карточке Miro и перенёс её в «Готово».
 
 *Важно: не прикрепляй пароли, API-ключи и файлы `.env` — репозиторий публичный.*
 
