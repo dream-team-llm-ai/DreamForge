@@ -54,3 +54,10 @@
 ## 2026-12-01 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
 - Сделано: отправлены приглашения в организацию/команды для @adoroannegare (frontend), @shtukaturka228 (design), @kwistren (analytics); обновлены README.md и team/roles.md (PR #27).
 - Дальше: ждём принятия приглашений и ники для ai и teamlead; задачи backend #13–#17.
+
+
+## 2026-12-02 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано: заполнен план backend в `backend/docs/plan.md` (#13, #14, #15, #16, #17), подготовлен ADR `docs/decisions/0002-backend-stack.md` (Python + FastAPI + Pydantic v2 + SQLAlchemy + SQLite WAL, JWT + SSE), оформлен черновик `contracts/backend-ai.md` (#17).
+- Изменены контракты/решения: `docs/decisions/0002-backend-stack.md` (предложено), `contracts/backend-ai.md` (черновик).
+- Нужно от других: @ai — согласовать `contracts/backend-ai.md` (#17); @frontend — учесть JWT (`Authorization: Bearer`) и чтение SSE через `fetch` + `ReadableStream` в `backend/docs/plan.md`.
+- Дальше: после принятия ADR `0002` — реализовать каркас и вертикальный срез backend к защите 05.12.
