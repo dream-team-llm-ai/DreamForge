@@ -7,7 +7,7 @@
 
 ## Как работать (два варианта)
 
-1. **Без ветки и git (проще всего):** ставь задачи через Issues и Project «DreamForge», а итоги встреч и планы фиксируй в комментариях к Issue — разработчик или мейнтейнер перенесёт их в репозиторий.
+1. **Без ветки и git (проще всего):** веди бэклог, статусы и спринт на доске **Miro**, а итоги встреч, планы и риски передавай в чат/Miro или сохраняй в `docs/management/` через сайт GitHub.
 2. **Через общую ветку `dev/docs`:** на сайте GitHub ([папка `docs/management/` в `dev/docs`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/docs/management)) или локально с ИИ-агентом после `.\scripts\setup.ps1 teamlead` (скроет лишние папки `backend/` и `frontend/`). Правь только `docs/management/`, `docs/decisions/` и `team/status/teamlead.md`.
 
 ## Задачи Sprint 0 (итог: план спринта, ритм встреч и трекинг рисков)
