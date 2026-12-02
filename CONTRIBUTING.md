@@ -1,14 +1,14 @@
 # Как работать в DreamForge
 
 > [!NOTE]
-> Короткая памятка для людей. Правила для ИИ-агентов — в [AGENTS.md](AGENTS.md).
+> Короткая памятка для людей. Задачи и бэклог команды ведутся в **Miro**; правила для ИИ-агентов — в [AGENTS.md](AGENTS.md).
 
 ## Вариант 1 — Без Git и ИИ (для аналитика, дизайнера, AI, тимлида)
 
-Тебе не нужно ставить Git, писать команды, оформлять Conventional Commits или вести `team/status/*.md`. Достаточно одного из двух способов:
+Тебе не нужно ставить Git, писать команды, оформлять Conventional Commits или вести `team/status/*.md`. Задачу бери с доски **Miro**, а результат сдай одним из двух способов:
 
-1. **Через Issue (проще всего):** открой свою задачу в [Issues](https://github.com/dream-team-llm-ai/DreamForge/issues) и напиши ответ или прикрепи ссылку на Figma / Google Doc прямо в комментарии.
-2. **Через сайт GitHub:** перейди по прямой ссылке на свою папку в [README.md](README.md) (ветка `dev/docs`) → нажми карандаш у файла или «Add file → Upload files» → сохрани изменения с обычным русским описанием. Если сайт предложит «Propose changes» и открыть Pull Request — смело нажимай, это нормально.
+1. **Через сайт GitHub:** перейди по прямой ссылке на свою папку в [README.md](README.md) (ветка `dev/docs`) → нажми карандаш у файла или «Add file → Upload files» → сохрани изменения с обычным русским описанием. Если сайт предложит «Propose changes» и открыть Pull Request — смело нажимай, это нормально.
+2. **Через чат команды (ещё проще):** скинь текст, промпты или ссылку на Figma / Google Doc в командный чат — Денис перенесёт их в нужную папку.
 
 **Единственное строгое правило:** не загружай в репозиторий `.env`, API-ключи, пароли, личные данные респондентов и файлы тяжелее 10 МБ — автоматическая проверка `scope-guard` заблокирует их.
 
@@ -36,11 +36,11 @@ git merge origin/main            # если dev/docs — также: git merge o
 # ... работа ...
 .\scripts\check-scope.ps1        # проверка перед коммитом (или bash scripts/check-scope.sh)
 git add -A
-git commit -m "feat(backend): что сделано (#номер_issue)"
+git commit -m "feat(backend): что сделано"
 git push origin <твоя_ветка>
 ```
 
 ### Pull Request и файлы мейнтейнера
 
-- Когда задача готова — открой PR в `main` (`Closes #номер`). Мерж — только обычным merge commit (без squash).
+- Когда задача из Miro готова — открой PR в `main` (мерж — обычным merge commit, без squash).
 - `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `.github/`, `.githooks/`, `scripts/`, `team/roles.md`, `team/scopes.conf`, `team/sprints/` меняет мейнтейнер (Денис) через ветку `maint/<тема>`.
