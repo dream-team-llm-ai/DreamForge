@@ -51,8 +51,13 @@
    .\scripts\setup.ps1 <твоя_роль>    # Windows PowerShell (backend | frontend | ai | design | analytics | teamlead)
    # bash scripts/setup.sh <твоя_роль> # macOS / Linux / Git Bash
    ```
-3. Открой папку в своей IDE / агенте (Antigravity, Codex, Claude Code, Cursor) и напиши:
-   > `Моя роль — <роль>. Прочитай AGENTS.md и AGENTS.md моей зоны, выполни стартовую синхронизацию и покажи мои задачи на Sprint 0.`
+3. Открой папку в своей IDE / агенте (Antigravity, Codex, Claude Code, Cursor) и используй готовые запросы:
+   - **Начать работу:**
+     > `Моя роль — <роль>. Прочитай AGENTS.md и AGENTS.md моей зоны, выполни стартовую синхронизацию и покажи мои задачи на Sprint 0.`
+   - **Узнать, что сделали другие:**
+     > `Запусти team-sync и кратко расскажи, что нового у команды и что влияет на мою роль.`
+   - **Сдать задачу и открыть PR:**
+     > `Проверь изменения через check-scope, обнови team/status/<роль>.md, закоммить, запушь и помоги открыть PR в main.`
 4. *(Опционально)* Для автоматической работы агента с Issues/PR установи `gh` CLI (`winget install --id GitHub.cli -e --source winget` / `brew install gh`) и выполни `gh auth login -h github.com -s repo`.
 
 </details>
