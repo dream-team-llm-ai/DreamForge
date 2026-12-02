@@ -3,7 +3,7 @@
 > [!NOTE]
 > Рабочая папка роли `frontend` (@adoroannegare) в ветке `dev/frontend`. Правила для ИИ-агента — в [AGENTS.md](AGENTS.md).
 
-- **Задачи:** доска **Miro** (ссылка будет добавлена в корневой [README.md](../README.md))
+- **Задачи:** [Доска Miro (задачи команды)](https://miro.com/app/board/uXjVEHRi8WA=/)
 - **Файлы Sprint 0:** `docs/tools.md`, `docs/plan.md` и ADR `0003` по выбору инструментов веб-интерфейса.
 - **Стык с backend:** стек backend уже принят в [ADR 0002](../docs/decisions/0002-backend-stack.md) (FastAPI, регистрация + JWT `Authorization: Bearer`, SSE через `fetch` + `ReadableStream`, Swagger `/docs`).
 

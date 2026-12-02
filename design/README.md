@@ -3,7 +3,7 @@
 > [!NOTE]
 > Рабочая папка роли `design` (@shtukaturka228) в ветке `dev/docs`. Правила для ИИ-агента — в [AGENTS.md](AGENTS.md).
 
-- **Задачи:** доска **Miro** (ссылка будет добавлена в корневой [README.md](../README.md))
+- **Задачи:** [Доска Miro (задачи команды)](https://miro.com/app/board/uXjVEHRi8WA=/)
 - **Файлы Sprint 0:** `style.md`, `figma-links.md`, папка `sketches/`, а также карта экранов [contracts/ui-sitemap.md](../contracts/ui-sitemap.md)
 
 ## Как сдать результат
