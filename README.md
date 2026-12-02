@@ -17,7 +17,7 @@
 |---|---|---|---|
 | **Аналитик** | [Задачи аналитика](https://github.com/dream-team-llm-ai/DreamForge/issues?q=is%3Aopen+label%3Aarea%3Aanalytics) | [`docs/product/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/docs/product) | @kwistren |
 | **Дизайнер** | [Задачи дизайнера](https://github.com/dream-team-llm-ai/DreamForge/issues?q=is%3Aopen+label%3Aarea%3Adesign) | [`design/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/design) | @shtukaturka228 |
-| **AI-инженер** | [Задачи AI](https://github.com/dream-team-llm-ai/DreamForge/issues?q=is%3Aopen+label%3Aarea%3Aai) | [`ai/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/ai) | TBD |
+| **AI-инженер** | [Задачи AI](https://github.com/dream-team-llm-ai/DreamForge/issues?q=is%3Aopen+label%3Aarea%3Aai) | [`ai/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/ai) | @salkaroo |
 | **Тимлид** | [Задачи тимлида](https://github.com/dream-team-llm-ai/DreamForge/issues?q=is%3Aopen+label%3Aarea%3Ateamlead) | [`docs/management/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/docs/management) | @kirillku-02 |
 | **Frontend** | [Задачи frontend](https://github.com/dream-team-llm-ai/DreamForge/issues?q=is%3Aopen+label%3Aarea%3Afrontend) | Ветка `dev/frontend` (`frontend/`) | @adoroannegare |
 | **Backend** | [Задачи backend](https://github.com/dream-team-llm-ai/DreamForge/issues?q=is%3Aopen+label%3Aarea%3Abackend) | Ветка `dev/backend` (`backend/`) | @Gupkagrop |
