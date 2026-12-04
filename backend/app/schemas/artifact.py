@@ -1,0 +1,192 @@
+"""Pydantic-схемы и валидация проектных артефактов (ИКР, План исследования, SMARTER)."""
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from app.core.errors import AppError
+
+ArtifactModule = Literal["ikr", "research_plan", "smarter"]
+
+
+class IkrFunnelItem(BaseModel):
+    """Элемент воронки ИКР."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    order: int = Field(ge=1)
+    text: str = ""
+
+
+class IkrData(BaseModel):
+    """Структура данных артефакта «Идеальный конечный результат»."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    level_1_self_service: str = ""
+    level_2_no_system: str = ""
+    level_3_no_need: str = ""
+    funnel_levels: list[IkrFunnelItem] = Field(default_factory=list)
+
+
+class HypothesisItem(BaseModel):
+    """Элемент списка гипотез плана исследования."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    statement: str
+    verification_method: str
+    success_criterion: str
+    status: Literal["unverified", "confirmed", "refuted"] | None = None
+
+
+class ActionPlanItem(BaseModel):
+    """Шаг плана проведения исследования."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: str
+    deadline: str
+    owner: str
+    method: str | None = None
+    status: Literal["plan", "in_progress", "done"] | None = None
+
+
+class ResearchPlanData(BaseModel):
+    """Структура данных артефакта «План исследования»."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    goals: list[str] = Field(default_factory=list)
+    research_questions: list[str] = Field(default_factory=list)
+    hypotheses: list[HypothesisItem] = Field(default_factory=list)
+    target_audience: str | dict[str, Any] = ""
+    action_plan: list[ActionPlanItem] = Field(default_factory=list)
+    expected_results: str = ""
+    methods: list[str] | None = None
+
+
+class SmarterData(BaseModel):
+    """Структура данных артефакта «SMARTER»."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    specific: str = ""
+    measurable: str = ""
+    achievable: str = ""
+    relevant: str = ""
+    time_bound: str = ""
+    evaluate: str = ""
+    reevaluate: str = ""
+    final_statement: str | None = None
+
+
+class ArtifactPutRequest(BaseModel):
+    """Запрос на сохранение артефакта с оптимистичной блокировкой по версии."""
+
+    expected_version: int = Field(ge=0)
+    data: dict[str, Any]
+
+
+class ArtifactOut(BaseModel):
+    """Единый формат ответа для чтения и сохранения артефакта."""
+
+    id: str | None
+    module_type: ArtifactModule
+    status: str
+    version: int
+    data: dict[str, Any]
+
+
+ARTIFACT_SCHEMA_MAP: dict[ArtifactModule, type[BaseModel]] = {
+    "ikr": IkrData,
+    "research_plan": ResearchPlanData,
+    "smarter": SmarterData,
+}
+
+ARTIFACT_TOP_LEVEL_KEYS: dict[ArtifactModule, frozenset[str]] = {
+    module: frozenset(model.model_fields.keys()) for module, model in ARTIFACT_SCHEMA_MAP.items()
+}
+
+
+def validate_artifact_data(module: ArtifactModule, data: dict[str, Any]) -> dict[str, Any]:
+    """Валидирует данные артефакта по схеме модуля и возвращает нормализованный словарь."""
+    schema_cls = ARTIFACT_SCHEMA_MAP.get(module)
+    if schema_cls is None:
+        raise AppError(
+            code="VALIDATION_ERROR",
+            message=f"Неизвестный модуль артефакта: {module}",
+            status_code=422,
+        )
+
+    try:
+        validated = schema_cls.model_validate(data)
+    except ValidationError as exc:
+        sanitized_errors: list[dict[str, Any]] = [
+            {key: value for key, value in err.items() if key not in {"input", "ctx"}}
+            for err in exc.errors()
+        ]
+        raise AppError(
+            code="VALIDATION_ERROR",
+            message="Ошибка валидации данных артефакта",
+            status_code=422,
+            details={"errors": sanitized_errors},
+        ) from exc
+
+    return validated.model_dump()
+
+
+def _has_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def compute_artifact_status(module: ArtifactModule, validated_data: dict[str, Any]) -> str:
+    """Вычисляет прогресс артефакта: not_started, in_progress или done."""
+    if module == "ikr":
+        core_fields = (
+            _has_text(validated_data.get("level_1_self_service")),
+            _has_text(validated_data.get("level_2_no_system")),
+            _has_text(validated_data.get("level_3_no_need")),
+        )
+        has_funnel = bool(validated_data.get("funnel_levels"))
+        if all(core_fields):
+            return "done"
+        if any(core_fields) or has_funnel:
+            return "in_progress"
+        return "not_started"
+
+    if module == "research_plan":
+        target_aud = validated_data.get("target_audience")
+        has_audience = _has_text(target_aud) or (isinstance(target_aud, dict) and bool(target_aud))
+        core_sections = (
+            bool(validated_data.get("goals")),
+            bool(validated_data.get("research_questions")),
+            bool(validated_data.get("hypotheses")),
+            has_audience,
+            bool(validated_data.get("action_plan")),
+            _has_text(validated_data.get("expected_results")),
+        )
+        has_methods = bool(validated_data.get("methods"))
+        if all(core_sections):
+            return "done"
+        if any(core_sections) or has_methods:
+            return "in_progress"
+        return "not_started"
+
+    # smarter
+    criteria = (
+        "specific",
+        "measurable",
+        "achievable",
+        "relevant",
+        "time_bound",
+        "evaluate",
+        "reevaluate",
+    )
+    filled = [_has_text(validated_data.get(field)) for field in criteria]
+    has_final = _has_text(validated_data.get("final_statement"))
+    if all(filled):
+        return "done"
+    if any(filled) or has_final:
+        return "in_progress"
+    return "not_started"
