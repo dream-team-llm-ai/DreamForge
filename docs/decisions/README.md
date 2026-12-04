@@ -11,3 +11,4 @@
 - 0002 — стек backend
 - 0003 — стек frontend
 - 0004 — ИИ-модель
+- 0005 — [контракт JSON-first для ИИ-агента и шлюз провайдеров](0005-llm-json-contract-and-providers.md) (предложено)

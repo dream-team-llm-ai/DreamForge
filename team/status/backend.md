@@ -108,3 +108,11 @@
 - Изменены контракты/решения: обновлены [contracts/backend-ai.md](../../contracts/backend-ai.md), [backend/docs/ai-engineer-package-v2.md](../../backend/docs/ai-engineer-package-v2.md) (+ `.docx`), [backend/docs/backend-architecture-and-plan.md](../../backend/docs/backend-architecture-and-plan.md) (+ `.docx`) и [docs/decisions/0005-llm-json-contract-and-providers.md](../../docs/decisions/0005-llm-json-contract-and-providers.md) (уточнены пороги eval: `3/3` в PR, `>= 9/10` при миграции на Cloud.ru).
 - Нужно от других: @salkaroo — `ADR 0004`, канонические промпты v2.1 в `ai/prompts/` на `dev/docs` и обновление схемы в `ai/trainer-concept.md`; @adoroannegare — `ADR 0003` (Vite SPA); @kirillku-02 — утвердить `ADR 0005`.
 - Дальше: ждём команды на старт кода `backend/app/`.
+
+## 2026-12-05 (детальный план бэкенда + чистка доков) — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано:
+  - удалены устаревший черновик `backend/docs/plan.md` и бинарные дубли `.docx` (`ai-engineer-package-v2.docx`, `backend-architecture-and-plan.docx`), обновлены ссылки в [backend/README.md](../../backend/README.md), [backend/AGENTS.md](../../backend/AGENTS.md) и [docs/decisions/README.md](../../docs/decisions/README.md);
+  - устранены противоречия (`propose_draft` убран — `draft` возвращается полем финального JSON; таймаут Caddy унифицирован до `>= 90s`; зафиксированы техграбли Python 3.14 / pin `sqlalchemy[asyncio]>=2.0.40,<2.2`, `BEGIN IMMEDIATE`, `run_in_threadpool` для `argon2`, `75s` reaper в `agent_runs`, `4` `ErrorResponse`-обработчика, JSON `/auth/login` + `404` для чужих проектов, экспорт `contracts/openapi.json`);
+  - в [backend/docs/backend-architecture-and-plan.md](../../backend/docs/backend-architecture-and-plan.md) детально расписаны этапы **Stage 1 («База к завтра / 16:00» на `mock` под фокус на мокапе Vite) → Sprint 1–3**; локальный скил `dreamforge-backend-api` синхронизирован.
+- Нужно от других: @salkaroo — `ADR 0004`, канонические промпты v2.1 + `E01–E10` на `dev/docs`; @adoroannegare — `ADR 0003` и подтверждение контракта `/openapi.json`; @kirillku-02 — утвердить `ADR 0005` и выбор `?`.
+- Дальше: старт реализации **Stage 1 («База»)** в `backend/app/`.
