@@ -36,7 +36,7 @@ def test_settings_factory(tmp_path: Path) -> Callable[..., Settings]:
     def _make_settings(
         *,
         db_name: str = "test.sqlite",
-        max_body_size_bytes: int = 1024,
+        max_body_size_bytes: int = 1_048_576,
         cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173",
     ) -> Settings:
         db_path = tmp_path / db_name
@@ -67,7 +67,7 @@ def app_client_factory(
         extra_routers: Sequence[APIRouter] = (),
         raise_app_exceptions: bool = True,
         db_name: str = "test.sqlite",
-        max_body_size_bytes: int = 1024,
+        max_body_size_bytes: int = 1_048_576,
     ) -> AsyncIterator[tuple[FastAPI, AsyncClient]]:
         resolved = settings or test_settings_factory(
             db_name=db_name,

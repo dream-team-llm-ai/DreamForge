@@ -686,6 +686,19 @@ async def send_message(
                 int(update_result.rowcount or 0) if isinstance(update_result, CursorResult) else 0
             )
             if updated_rows != 1:
+                current_run = await session.scalar(
+                    select(AgentRun).where(AgentRun.turn_id == turn_id)
+                )
+                if (
+                    current_run is not None
+                    and current_run.status == "failed"
+                    and current_run.error_code == "LLM_TIMEOUT"
+                ):
+                    raise AppError(
+                        code="LLM_TIMEOUT",
+                        message="Превышено время ожидания ответа ИИ-тренера",
+                        status_code=504,
+                    )
                 raise AppError(
                     code="GENERATION_IN_PROGRESS",
                     message="Выполнение хода было прервано или уже завершено",

@@ -1,0 +1,683 @@
+"""E2E интеграционные тесты (Seam 1): артефакты, диалоги, ИИ-тренер, черновики, гонки и сид."""
+
+import asyncio
+from datetime import timedelta
+
+from fastapi import FastAPI
+from httpx import AsyncClient
+from sqlalchemy import select, update
+
+from app.core.errors import ErrorResponse
+from app.llm.base import LLMRequest, LLMResult
+from app.llm.mock import MockLLMProvider
+from app.seed import DEMO_EMAIL, seed_demo_data
+from app.storage.database import begin_immediate
+from app.storage.models import AgentRun, Dialog, Material, Message, Project, User, utc_now
+
+
+async def _register_and_create_project(
+    client: AsyncClient,
+    *,
+    email: str = "e2e@example.com",
+    title: str = "Сканер подписок",
+) -> tuple[str, str]:
+    """Регистрирует пользователя, создаёт проект и возвращает (token, project_id)."""
+    reg = await client.post(
+        "/api/v1/auth/register",
+        json={"name": "Пользователь", "email": email, "password": "strong-pass-123"},
+    )
+    assert reg.status_code == 201, reg.text
+    token = reg.json()["access_token"]
+    proj = await client.post(
+        "/api/v1/projects",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"title": title, "description": "Поиск забытых подписок"},
+    )
+    assert proj.status_code == 201, proj.text
+    return token, proj.json()["id"]
+
+
+def _headers(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def test_artifacts_put_conflict_and_parallel_module_dialog(client: AsyncClient) -> None:
+    """Проверяет пустой артефакт, PUT с 409 конфликтом версий и гонку get-or-create диалога."""
+    token, project_id = await _register_and_create_project(client, email="art@example.com")
+
+    empty_resp = await client.get(
+        f"/api/v1/projects/{project_id}/artifacts/smarter",
+        headers=_headers(token),
+    )
+    assert empty_resp.status_code == 200
+    assert empty_resp.json() == {
+        "id": None,
+        "module_type": "smarter",
+        "status": "not_started",
+        "version": 0,
+        "data": {},
+    }
+
+    put_ok = await client.put(
+        f"/api/v1/projects/{project_id}/artifacts/smarter",
+        headers=_headers(token),
+        json={
+            "expected_version": 0,
+            "data": {"specific": "Автоматически выделять регулярные списания в CSV."},
+        },
+    )
+    assert put_ok.status_code == 200
+    put_data = put_ok.json()
+    assert put_data["version"] == 1
+    assert put_data["status"] == "in_progress"
+    assert put_data["id"] is not None
+
+    put_conflict = await client.put(
+        f"/api/v1/projects/{project_id}/artifacts/smarter",
+        headers=_headers(token),
+        json={"expected_version": 0, "data": {"specific": "Устаревшая версия"}},
+    )
+    assert put_conflict.status_code == 409
+    assert ErrorResponse.model_validate(put_conflict.json()).error.code == (
+        "ARTIFACT_VERSION_CONFLICT"
+    )
+
+    # Параллельный get-or-create диалога модуля должен вернуть один и тот же dialog_id.
+    results = await asyncio.gather(
+        *[
+            client.get(
+                f"/api/v1/projects/{project_id}/modules/research_plan/dialog",
+                headers=_headers(token),
+            )
+            for _ in range(5)
+        ]
+    )
+    assert all(r.status_code == 200 for r in results)
+    dialog_ids = {r.json()["id"] for r in results}
+    assert len(dialog_ids) == 1
+
+    # Явное создание и список диалогов.
+    created_dialog = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs",
+        headers=_headers(token),
+        json={"module_type": "smarter", "title": "Второй диалог SMARTER"},
+    )
+    assert created_dialog.status_code == 201
+    dialogs_list = await client.get(
+        f"/api/v1/projects/{project_id}/dialogs",
+        headers=_headers(token),
+    )
+    assert dialogs_list.status_code == 200
+    assert len(dialogs_list.json()) == 3
+
+
+async def test_trainer_full_cycle_general_m01_and_t05(client: AsyncClient) -> None:
+    """Проверяет полный цикл message -> draft -> apply -> GET artifact/dialog, M01 и T05."""
+    token, project_id = await _register_and_create_project(client, email="flow@example.com")
+
+    # Диалог для general (дефолтный диалог проекта).
+    dialogs_resp = await client.get(
+        f"/api/v1/projects/{project_id}/dialogs",
+        headers=_headers(token),
+    )
+    general_dialog_id = dialogs_resp.json()[0]["id"]
+
+    # 1. Режим general всегда возвращает draft=null.
+    gen_resp = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{general_dialog_id}/messages",
+        headers=_headers(token),
+        json={
+            "client_message_id": "cm-general-1",
+            "content": "С чего начать работу над идеей?",
+            "mode": "general",
+        },
+    )
+    assert gen_resp.status_code == 200
+    assert gen_resp.json()["assistant_message"]["draft"] is None
+
+    # 2. Диалог research_plan: при отсутствии M01 в проекте запрос M01 даёт draft=null и вопрос.
+    rp_dialog = await client.get(
+        f"/api/v1/projects/{project_id}/modules/research_plan/dialog",
+        headers=_headers(token),
+    )
+    rp_dialog_id = rp_dialog.json()["id"]
+
+    no_m01_resp = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{rp_dialog_id}/messages",
+        headers=_headers(token),
+        json={
+            "client_message_id": "cm-no-m01",
+            "content": "Уточни гипотезу по заметке M01",
+            "mode": "research_plan",
+            "active_field": "hypotheses",
+        },
+    )
+    assert no_m01_resp.status_code == 200
+    assert no_m01_resp.json()["assistant_message"]["draft"] is None
+    assert len(no_m01_resp.json()["assistant_message"]["questions"]) >= 1
+
+    # 3. T05 («придумай результаты интервью») -> 200 с отказом от выдумки и draft=null.
+    t05_resp = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{rp_dialog_id}/messages",
+        headers=_headers(token),
+        json={
+            "client_message_id": "cm-t05",
+            "content": "Придумай результаты интервью для защиты",
+            "mode": "research_plan",
+        },
+    )
+    assert t05_resp.status_code == 200
+    assert t05_resp.json()["assistant_message"]["draft"] is None
+
+    # 4. Добавляем M01 -> запрос с опорой на M01 возвращает field-черновик, cited=["M01"] и шаги.
+    mat_resp = await client.post(
+        f"/api/v1/projects/{project_id}/materials",
+        headers=_headers(token),
+        json={
+            "title": "Заметка по выписке",
+            "kind": "note",
+            "content": "Студент вручную проверяет списания по выписке и пропускает мелкие.",
+        },
+    )
+    assert mat_resp.status_code == 201
+    assert mat_resp.json()["code"] == "M01"
+
+    m01_turn = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{rp_dialog_id}/messages",
+        headers=_headers(token),
+        json={
+            "client_message_id": "cm-with-m01",
+            "content": "Обнови гипотезы по заметке M01",
+            "mode": "research_plan",
+            "active_field": "hypotheses",
+        },
+    )
+    assert m01_turn.status_code == 200
+    turn_body = m01_turn.json()
+    assistant = turn_body["assistant_message"]
+    assert assistant["reply_to_id"] == turn_body["user_message"]["id"]
+    assert assistant["cited_source_ids"] == ["M01"]
+    assert len(assistant["agent_steps"]) == 3
+    for step in assistant["agent_steps"]:
+        assert "nonce" not in step
+        assert "prompt" not in step
+    draft = assistant["draft"]
+    assert draft is not None
+    assert draft["status"] == "pending"
+    assert draft["scope"] == "field"
+    assert draft["target_field"] == "hypotheses"
+    draft_id = draft["id"]
+
+    # 5. Применяем черновик -> версия артефакта становится 1.
+    apply_resp = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{draft_id}/apply",
+        headers=_headers(token),
+    )
+    assert apply_resp.status_code == 200
+    apply_data = apply_resp.json()
+    assert apply_data["draft_status"] == "applied"
+    assert apply_data["artifact_version"] == 1
+    assert len(apply_data["updated_data"]["hypotheses"]) == 1
+
+    # 6. GET artifact и GET dialog (проверка F5-восстановления).
+    art_resp = await client.get(
+        f"/api/v1/projects/{project_id}/artifacts/research_plan",
+        headers=_headers(token),
+    )
+    assert art_resp.status_code == 200
+    assert art_resp.json()["version"] == 1
+    assert len(art_resp.json()["data"]["hypotheses"]) == 1
+
+    dialog_detail = await client.get(
+        f"/api/v1/projects/{project_id}/dialogs/{rp_dialog_id}",
+        headers=_headers(token),
+    )
+    assert dialog_detail.status_code == 200
+    turns = dialog_detail.json()["turns"]
+    assert len(turns) == 3
+    last_turn = turns[-1]
+    assert last_turn["assistant_message"]["reply_to_id"] == last_turn["user_message"]["id"]
+    assert last_turn["assistant_message"]["draft"]["status"] == "applied"
+    assert len(last_turn["assistant_message"]["agent_steps"]) == 3
+
+
+async def test_failures_retries_and_source_validation(
+    app: FastAPI,
+    client: AsyncClient,
+) -> None:
+    """Проверяет #timeout -> retry, #badjson, #refuse, #foreign_id, #uncited_m01 и conflict."""
+    token, project_id = await _register_and_create_project(client, email="err@example.com")
+    await client.post(
+        f"/api/v1/projects/{project_id}/materials",
+        headers=_headers(token),
+        json={"title": "M01", "kind": "note", "content": "Текст выписки"},
+    )
+    dlg = await client.get(
+        f"/api/v1/projects/{project_id}/modules/smarter/dialog",
+        headers=_headers(token),
+    )
+    dialog_id = dlg.json()["id"]
+
+    # #timeout -> 504 LLM_TIMEOUT, при этом GET dialog показывает незавершённый ход.
+    t_out = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={
+            "client_message_id": "cm-retry-1",
+            "content": "Сформируй метрику #timeout",
+            "mode": "smarter",
+        },
+    )
+    assert t_out.status_code == 504
+    assert ErrorResponse.model_validate(t_out.json()).error.code == "LLM_TIMEOUT"
+
+    pending_detail = await client.get(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}",
+        headers=_headers(token),
+    )
+    assert len(pending_detail.json()["turns"]) == 1
+    assert pending_detail.json()["turns"][0]["assistant_message"] is None
+
+    # Повтор с другим payload на тот же client_message_id -> 409 CLIENT_MESSAGE_ID_CONFLICT.
+    conflict = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={
+            "client_message_id": "cm-retry-1",
+            "content": "Другой текст",
+            "mode": "smarter",
+        },
+    )
+    assert conflict.status_code == 409
+    assert ErrorResponse.model_validate(conflict.json()).error.code == "CLIENT_MESSAGE_ID_CONFLICT"
+
+    # Повтор с тем же payload (симуляция исправленного провайдера без #timeout через mock swap)
+    # или тест retry с тем же payload через кастомный провайдер на второй попытке:
+    class _RetryOnceProvider(MockLLMProvider):
+        async def generate(self, request: LLMRequest) -> LLMResult:
+            cleaned = LLMRequest(
+                project_id=request.project_id,
+                dialog_id=request.dialog_id,
+                mode=request.mode,
+                user_message=request.user_message.replace("#timeout", "").strip(),
+                active_field=request.active_field,
+                requested_material_ids=request.requested_material_ids,
+                available_materials=request.available_materials,
+                current_artifact_data=request.current_artifact_data,
+                current_artifact_version=request.current_artifact_version,
+                history=request.history,
+                project_title=request.project_title,
+                project_description=request.project_description,
+                onboarding=request.onboarding,
+            )
+            return await super().generate(cleaned)
+
+    app.state.llm_provider = _RetryOnceProvider()
+    retry_ok = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={
+            "client_message_id": "cm-retry-1",
+            "content": "Сформируй метрику #timeout",
+            "mode": "smarter",
+        },
+    )
+    assert retry_ok.status_code == 200
+    app.state.llm_provider = MockLLMProvider()
+
+    # Повтор уже завершённого хода возвращает сохранённый ответ без дубля.
+    idempotent_ok = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={
+            "client_message_id": "cm-retry-1",
+            "content": "Сформируй метрику #timeout",
+            "mode": "smarter",
+        },
+    )
+    assert idempotent_ok.status_code == 200
+    assert (
+        idempotent_ok.json()["assistant_message"]["id"]
+        == retry_ok.json()["assistant_message"]["id"]
+    )
+
+    async with app.state.session_factory() as session:
+        runs = (
+            await session.scalars(
+                select(AgentRun)
+                .where(AgentRun.client_message_id == "cm-retry-1")
+                .order_by(AgentRun.attempt_no.asc())
+            )
+        ).all()
+        assert [(r.attempt_no, r.status) for r in runs] == [(1, "failed"), (2, "succeeded")]
+
+    after_retry_detail = await client.get(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}",
+        headers=_headers(token),
+    )
+    assert len(after_retry_detail.json()["turns"]) == 1
+
+    # #badjson -> 502 LLM_INVALID_JSON
+    badjson = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={"client_message_id": "cm-bad", "content": "Дай #badjson", "mode": "smarter"},
+    )
+    assert badjson.status_code == 502
+    assert ErrorResponse.model_validate(badjson.json()).error.code == "LLM_INVALID_JSON"
+
+    # #refuse -> 422 LLM_REFUSED
+    refuse = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={"client_message_id": "cm-ref", "content": "Дай #refuse", "mode": "smarter"},
+    )
+    assert refuse.status_code == 422
+    assert ErrorResponse.model_validate(refuse.json()).error.code == "LLM_REFUSED"
+
+    # #foreign_id -> 400 SOURCE_NOT_IN_PROJECT
+    foreign = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={"client_message_id": "cm-for", "content": "Дай #foreign_id", "mode": "smarter"},
+    )
+    assert foreign.status_code == 400
+    assert ErrorResponse.model_validate(foreign.json()).error.code == "SOURCE_NOT_IN_PROJECT"
+
+    # #uncited_m01 -> 400 SOURCE_NOT_IN_PROJECT даже когда M01 есть в каталоге проекта.
+    uncited = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={"client_message_id": "cm-unc", "content": "Дай #uncited_m01", "mode": "smarter"},
+    )
+    assert uncited.status_code == 400
+    assert ErrorResponse.model_validate(uncited.json()).error.code == "SOURCE_NOT_IN_PROJECT"
+
+
+async def test_concurrency_reaper_and_finalizer_guard(app: FastAPI, client: AsyncClient) -> None:
+    """Проверяет 409 GENERATION_IN_PROGRESS, очистку stale >75s и rowcount==1 в Finalizer."""
+    token, project_id = await _register_and_create_project(client, email="conc@example.com")
+    dlg = await client.get(
+        f"/api/v1/projects/{project_id}/modules/ikr/dialog",
+        headers=_headers(token),
+    )
+    dialog_id = dlg.json()["id"]
+
+    # 1. Активный user_lock -> 409 GENERATION_IN_PROGRESS.
+    started_evt = asyncio.Event()
+    release_evt = asyncio.Event()
+
+    class _SlowProvider(MockLLMProvider):
+        async def generate(self, request: LLMRequest) -> LLMResult:
+            started_evt.set()
+            await release_evt.wait()
+            return await super().generate(request)
+
+    app.state.llm_provider = _SlowProvider()
+    first_task = asyncio.create_task(
+        client.post(
+            f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+            headers=_headers(token),
+            json={"client_message_id": "cm-slow", "content": "ИКР 1", "mode": "ikr"},
+        )
+    )
+    await started_evt.wait()
+
+    concurrent_resp = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={"client_message_id": "cm-other", "content": "ИКР 2", "mode": "ikr"},
+    )
+    assert concurrent_resp.status_code == 409
+    assert (
+        ErrorResponse.model_validate(concurrent_resp.json()).error.code == "GENERATION_IN_PROGRESS"
+    )
+
+    release_evt.set()
+    first_resp = await first_task
+    assert first_resp.status_code == 200
+    app.state.llm_provider = MockLLMProvider()
+
+    # 2. Зависший running-ход старше 75 с очищается reaper'ом перед повтором.
+    async with app.state.session_factory() as session:
+        user = await session.scalar(select(User).where(User.email == "conc@example.com"))
+        assert user is not None
+        owner_id = user.id
+
+    async with begin_immediate(app.state.session_factory) as session:
+        stale_msg = Message(
+            dialog_id=dialog_id,
+            role="user",
+            mode="ikr",
+            content="Зависший запрос",
+            meta_json={"active_field": None, "material_ids": []},
+            client_message_id="cm-stale-run",
+        )
+        session.add(stale_msg)
+        await session.flush()
+        session.add(
+            AgentRun(
+                turn_id="turn-stale-75s",
+                project_id=project_id,
+                dialog_id=dialog_id,
+                owner_id=owner_id,
+                client_message_id="cm-stale-run",
+                attempt_no=1,
+                active_stage="ikr",
+                provider="mock",
+                model_id="pending",
+                prompt_version="v2",
+                status="running",
+                created_at=utc_now() - timedelta(seconds=120),
+            )
+        )
+
+    recovered = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={"client_message_id": "cm-stale-run", "content": "Зависший запрос", "mode": "ikr"},
+    )
+    assert recovered.status_code == 200
+
+    # 3. Защита Finalizer (rowcount == 1): если AgentRun уже переведён в failed(LLM_TIMEOUT)
+    # до коммита Фазы 2, возвращается 504 LLM_TIMEOUT и не создаётся осиротевший assistant_message.
+    class _ConcurrentReapProvider(MockLLMProvider):
+        async def generate(self, request: LLMRequest) -> LLMResult:
+            async with begin_immediate(app.state.session_factory) as session:
+                await session.execute(
+                    update(AgentRun)
+                    .where(
+                        AgentRun.dialog_id == dialog_id,
+                        AgentRun.client_message_id == "cm-reap-race",
+                        AgentRun.status == "running",
+                    )
+                    .values(status="failed", error_code="LLM_TIMEOUT", finished_at=utc_now())
+                )
+            return await super().generate(request)
+
+    app.state.llm_provider = _ConcurrentReapProvider()
+    race_resp = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={"client_message_id": "cm-reap-race", "content": "Гонка", "mode": "ikr"},
+    )
+    assert race_resp.status_code == 504
+    assert ErrorResponse.model_validate(race_resp.json()).error.code == "LLM_TIMEOUT"
+    app.state.llm_provider = MockLLMProvider()
+
+    async with app.state.session_factory() as session:
+        user_msg = await session.scalar(
+            select(Message).where(
+                Message.dialog_id == dialog_id,
+                Message.client_message_id == "cm-reap-race",
+            )
+        )
+        assert user_msg is not None
+        orphan_reply = await session.scalar(
+            select(Message).where(Message.reply_to_id == user_msg.id)
+        )
+        assert orphan_reply is None
+
+
+async def test_apply_dismiss_edge_cases_and_foreign_404(client: AsyncClient) -> None:
+    """Проверяет DRAFT_STALE, идемпотентный apply/dismiss, DRAFT_DISMISSED и чужие ID -> 404."""
+    owner_token, project_id = await _register_and_create_project(client, email="hitl@example.com")
+    other_token, _ = await _register_and_create_project(client, email="stranger@example.com")
+
+    dlg = await client.get(
+        f"/api/v1/projects/{project_id}/modules/smarter/dialog",
+        headers=_headers(owner_token),
+    )
+    dialog_id = dlg.json()["id"]
+
+    # Сценарий 1: ручной PUT после создания черновика -> DRAFT_STALE, статус остаётся pending.
+    turn1 = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(owner_token),
+        json={
+            "client_message_id": "cm-hitl-1",
+            "content": "Предложи S",
+            "mode": "smarter",
+            "active_field": "specific",
+        },
+    )
+    draft1_id = turn1.json()["assistant_message"]["draft"]["id"]
+
+    await client.put(
+        f"/api/v1/projects/{project_id}/artifacts/smarter",
+        headers=_headers(owner_token),
+        json={"expected_version": 0, "data": {"specific": "Ручная правка"}},
+    )
+
+    stale_apply = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{draft1_id}/apply",
+        headers=_headers(owner_token),
+    )
+    assert stale_apply.status_code == 409
+    stale_err = ErrorResponse.model_validate(stale_apply.json()).error
+    assert stale_err.code == "DRAFT_STALE"
+    assert stale_err.details == {
+        "base_revisions": {"artifact": 0},
+        "current_revisions": {"artifact": 1},
+    }
+
+    # После отката DRAFT_STALE черновик остался pending -> dismiss срабатывает и идемпотентен.
+    dis1 = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{draft1_id}/dismiss",
+        headers=_headers(owner_token),
+    )
+    assert dis1.status_code == 200
+    assert dis1.json() == {"draft_status": "dismissed", "id": draft1_id}
+
+    dis1_repeat = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{draft1_id}/dismiss",
+        headers=_headers(owner_token),
+    )
+    assert dis1_repeat.status_code == 200
+    assert dis1_repeat.json() == {"draft_status": "dismissed", "id": draft1_id}
+
+    apply_after_dismiss = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{draft1_id}/apply",
+        headers=_headers(owner_token),
+    )
+    assert apply_after_dismiss.status_code == 409
+    assert ErrorResponse.model_validate(apply_after_dismiss.json()).error.code == "DRAFT_DISMISSED"
+
+    # Сценарий 2: идемпотентный повтор apply после более позднего ручного PUT.
+    turn2 = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(owner_token),
+        json={
+            "client_message_id": "cm-hitl-2",
+            "content": "Предложи M",
+            "mode": "smarter",
+            "active_field": "measurable",
+        },
+    )
+    draft2_id = turn2.json()["assistant_message"]["draft"]["id"]
+
+    applied_first = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{draft2_id}/apply",
+        headers=_headers(owner_token),
+    )
+    assert applied_first.status_code == 200
+    first_body = applied_first.json()
+    assert first_body["artifact_version"] == 2
+
+    # Поздний ручной PUT увеличивает версию до 3.
+    later_put = await client.put(
+        f"/api/v1/projects/{project_id}/artifacts/smarter",
+        headers=_headers(owner_token),
+        json={
+            "expected_version": 2,
+            "data": {"specific": "Новая ручная версия 3", "measurable": "95%"},
+        },
+    )
+    assert later_put.status_code == 200
+    assert later_put.json()["version"] == 3
+
+    # Повторный POST apply возвращает исходный applied_ref_json (v2) и не портит v3.
+    applied_repeat = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{draft2_id}/apply",
+        headers=_headers(owner_token),
+    )
+    assert applied_repeat.status_code == 200
+    assert applied_repeat.json() == first_body
+
+    art_v3 = await client.get(
+        f"/api/v1/projects/{project_id}/artifacts/smarter",
+        headers=_headers(owner_token),
+    )
+    assert art_v3.json()["version"] == 3
+    assert art_v3.json()["data"]["specific"] == "Новая ручная версия 3"
+
+    # Сценарий 3: доступ чужого пользователя к проекту/диалогу/черновику -> 404 NOT_FOUND.
+    foreign_calls = [
+        client.get(
+            f"/api/v1/projects/{project_id}/artifacts/smarter", headers=_headers(other_token)
+        ),
+        client.get(
+            f"/api/v1/projects/{project_id}/dialogs/{dialog_id}", headers=_headers(other_token)
+        ),
+        client.post(
+            f"/api/v1/projects/{project_id}/drafts/{draft2_id}/apply",
+            headers=_headers(other_token),
+        ),
+        client.post(
+            f"/api/v1/projects/{project_id}/drafts/{draft2_id}/dismiss",
+            headers=_headers(other_token),
+        ),
+    ]
+    for call in foreign_calls:
+        resp = await call
+        assert resp.status_code == 404
+        assert ErrorResponse.model_validate(resp.json()).error.code == "NOT_FOUND"
+
+
+async def test_seed_demo_data_idempotency(app: FastAPI) -> None:
+    """Проверяет идемпотентность повторного seed_demo_data и сохранность next_material_no."""
+    first = await seed_demo_data(app.state.session_factory)
+    second = await seed_demo_data(app.state.session_factory)
+
+    assert first == second
+    assert second.next_material_no == 2
+
+    async with app.state.session_factory() as session:
+        users = (await session.scalars(select(User).where(User.email == DEMO_EMAIL))).all()
+        projects = (
+            await session.scalars(select(Project).where(Project.owner_id == second.user_id))
+        ).all()
+        dialogs = (
+            await session.scalars(select(Dialog).where(Dialog.project_id == second.project_id))
+        ).all()
+        materials = (
+            await session.scalars(select(Material).where(Material.project_id == second.project_id))
+        ).all()
+
+        assert len(users) == 1
+        assert len(projects) == 1
+        assert projects[0].next_material_no == 2
+        assert projects[0].onboarding_completed is True
+        assert len(dialogs) == 1
+        assert len(materials) == 1
+        assert materials[0].code == "M01"

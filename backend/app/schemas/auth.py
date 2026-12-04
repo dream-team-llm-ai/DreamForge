@@ -1,9 +1,10 @@
 """Pydantic-схемы запросов и ответов для аутентификации."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from email_validator import EmailNotValidError, validate_email
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, WithJsonSchema, field_validator
 
 
 def _strip_if_str(value: object) -> object:
@@ -11,11 +12,34 @@ def _strip_if_str(value: object) -> object:
     return value.strip() if isinstance(value, str) else value
 
 
+def _validate_email_allowing_local(value: str) -> str:
+    """Проверяет формат email (допуская .local для демо-стенда) без ограничения доменов."""
+    stripped = value.strip()
+    local_part, sep, domain = stripped.partition("@")
+    is_local_tld = bool(sep) and domain.lower().endswith(".local") and len(domain) > 6
+    probe = f"{local_part}@{domain[:-6]}.org" if is_local_tld else stripped
+    try:
+        info = validate_email(probe, check_deliverability=False)
+    except EmailNotValidError as exc:
+        raise ValueError("Некорректный адрес электронной почты") from exc
+    if is_local_tld:
+        normalized_domain = info.domain[:-4] + ".local"
+        return f"{info.local_part}@{normalized_domain}".lower()
+    return info.normalized.lower()
+
+
+EmailField = Annotated[
+    str,
+    AfterValidator(_validate_email_allowing_local),
+    WithJsonSchema({"type": "string", "format": "email"}),
+]
+
+
 class RegisterRequest(BaseModel):
     """Запрос на регистрацию нового пользователя."""
 
     name: str = Field(min_length=1, max_length=200)
-    email: EmailStr
+    email: EmailField
     password: str = Field(min_length=8, max_length=128)
 
     @field_validator("name", "email", mode="before")
@@ -28,7 +52,7 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     """Запрос на вход по email и паролю."""
 
-    email: EmailStr
+    email: EmailField
     password: str = Field(min_length=1)
 
     @field_validator("email", mode="before")

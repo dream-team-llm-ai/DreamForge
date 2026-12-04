@@ -7,7 +7,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.routing import APIRoute
 
-from app.api.v1 import health
+from app.api.v1 import artifacts, auth, dialogs, drafts, health, materials, projects
 from app.config import Settings, get_settings
 from app.core.concurrency import RuntimeLocks
 from app.core.errors import (
@@ -16,6 +16,8 @@ from app.core.errors import (
     register_exception_handlers,
 )
 from app.core.logging import configure_logging
+from app.llm.base import LLMProvider
+from app.llm.mock import MockLLMProvider
 from app.storage.database import (
     begin_immediate,
     create_engine_and_factory,
@@ -34,6 +36,7 @@ def _generate_unique_id(route: APIRoute) -> str:
 def create_app(
     settings: Settings | None = None,
     extra_routers: Sequence[APIRouter] = (),
+    llm_provider: LLMProvider | None = None,
 ) -> FastAPI:
     """Создаёт и настраивает экземпляр FastAPI с SQLite WAL, CORS и обработчиками ошибок."""
     resolved_settings = settings or get_settings()
@@ -67,6 +70,7 @@ def create_app(
     app_instance.state.engine = engine
     app_instance.state.session_factory = session_factory
     app_instance.state.locks = RuntimeLocks()
+    app_instance.state.llm_provider = llm_provider or MockLLMProvider()
 
     # Порядок add_middleware: BodySizeLimitMiddleware добавляется первым, чтобы
     # CORSMiddleware оборачивал его снаружи и добавлял CORS-заголовки даже на 413.
@@ -84,7 +88,16 @@ def create_app(
     )
     register_exception_handlers(app_instance, resolved_settings.cors_origin_list)
 
-    app_instance.include_router(health.router)
+    for router in (
+        health.router,
+        auth.router,
+        projects.router,
+        materials.router,
+        artifacts.router,
+        dialogs.router,
+        drafts.router,
+    ):
+        app_instance.include_router(router)
     for extra_router in extra_routers:
         app_instance.include_router(extra_router)
 
