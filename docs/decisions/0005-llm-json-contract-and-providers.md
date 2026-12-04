@@ -1,7 +1,7 @@
 # 0005. Контракт JSON-first для ИИ-агента и шлюз провайдеров (GigaChat PERS → Cloud.ru)
 
 > [!NOTE]
-> ADR о протоколе взаимодействия с ИИ-агентом, инструментах и провайдерах модели (Экватор 05.12.2026 → Финал). Частично заменяет транспортную часть (ранний SSE-поток) и выбор единственного провайдера в принятом [ADR 0002](0002-backend-stack.md). Обновлён 05.12.2026 по итогам архитектурного аудита и исследования первоисточников (Deep Research).
+> ADR о протоколе взаимодействия с ИИ-агентом, инструментах и провайдерах модели (Экватор 05.12.2026 → Финал). Частично заменяет транспортную часть (ранний SSE-поток) и выбор единственного провайдера в принятом [ADR 0002](0002-backend-stack.md). Обновлён 05.12.2026 по итогам архитектурного аудита, исследования первоисточников (Deep Research), согласования 5 пунктов с `@salkaroo` и проведённого 6-пробного живого `PERS-spike` (на Python 3.14.7 + `httpx 0.29.0`).
 
 - **Статус:** предложено
 - **Дата:** 2026-12-05
@@ -20,22 +20,22 @@
 1. **Тяжёлые фреймворки (`LangChain` + `langchain-gigachat` / `gigachat` SDK) с этапа PERS**
    - *Плюсы:* готовые абстракции цепочек.
    - *Минусы:* дефект `pydantic.v1` на Python 3.14 (`gigachat#89`), баги structured output (`#73`, `#39`), скрытые ретраи SDK, ломающие `Semaphore(1)` и аудит, несовместимый `httpx2` и смешение транспорта OAuth/CA.
-2. **Тонкий `AgentRunner` поверх `httpx==0.29.0` + JSON-first (с переходом к `PydanticAI` / SSE на Финале) (выбран)**
-   - *Плюсы:* чистый контроль `Semaphore(1)`, `retries=0` в транспорте (`401` refresh отдельно), `max_model_requests = 3` (1: `functions`, 2: ответ, 3: резервный repair после `validate_draft`), дедлайн `75–90 с`, `GIGACHAT_CANCEL_COOLDOWN_SEC`, защита через nonce-разделители и `agent_runs`/`agent_steps`/`ai_call_logs`. Подмена одного `LLMProvider` выводит на Cloud.ru, а поверх тех же `AgentStreamEvent` подключается SSE на Финале.
-   - *Минусы:* до подключения SSE на Финале Vite-клиент ждёт завершённый JSON или поллит при `409 GENERATION_IN_PROGRESS` после F5 (клиентский таймаут `>= 105 с`).
+2. **Тонкий `AgentRunner` поверх `httpx==0.29.0` + JSON-first (с переходом к `PydanticAI` / SSE на Финале) (выбран и согласован с `@salkaroo`)**
+   - *Плюсы:* чистый контроль `Semaphore(1)`, `retries=0` в транспорте (`401` refresh логируется отдельно, но входит в дедлайн), `max_model_requests = 3` (1: нативный `functions` с `arguments` типа `dict`, 2: ответ с `function_call="none"` + кэш `X-Session-ID` до 94.5% и опциональный `json_schema` `200 OK`, 3: резервный repair после `validate_draft`), единый дедлайн **`60 с`**, **`GIGACHAT_CANCEL_COOLDOWN_SEC = 2.0`**, защита через nonce-разделители и `agent_runs`/`agent_steps`/`ai_call_logs`. Подмена одного `LLMProvider` выводит на Cloud.ru, а поверх тех же `AgentStreamEvent` подключается SSE на Финале.
+   - *Минусы:* до подключения SSE на Финале Vite-клиент ждёт завершённый JSON или поллит при `409 GENERATION_IN_PROGRESS` после F5 (клиентский таймаут `>= 75 с`).
 
 ## Решение
 
-1. **Закрепить протокол JSON-first + агентный runtime `AgentRunner` (~350 строк на `httpx==0.29.0`) без `LangChain` и `gigachat` SDK на этапе PERS.** Переход на `PydanticAI` (`2.78.0`) / `LangGraph` и потоковый SSE (`AgentStreamEvent` с `Last-Event-ID`) выполняется на этапе Финала после миграции на Cloud.ru (подтверждается в `ADR 0004`).
+1. **Закрепить протокол JSON-first + агентный runtime `AgentRunner` (~350 строк на `httpx==0.29.0`) без `LangChain` и `gigachat` SDK на этапе PERS (согласовано с `@salkaroo`).** Переход на `PydanticAI` (`2.78.0`) / `LangGraph` и потоковый SSE (`AgentStreamEvent` с `Last-Event-ID`) выполняется на этапе Финала после миграции на Cloud.ru (`ADR 0004`).
 2. **Разделить доменное ядро `app/agent/` и транспорт `app/llm/`:**
    - стартовый контекст содержит только лёгкий каталог `available_materials` (без текстов); read-tools (`get_materials`, `search_materials`, `get_artifact`) оборачивают выдачу в nonce-разделители; локальный `validate_draft` проверяет схему, `cited_source_ids` и diff-гард списков;
-   - лимит **`max_model_requests = 3`** (отдельно от `401` refresh), дедлайн **`75–90 с`**, гибридный Sber `functions` + `functions_state_id` (`function_call="none"` + `X-Session-ID` на Шаге 2) с fallback на JSON-роутер по итогам `PERS-spike`;
-   - провайдеры: `gigachat` (`https://api.giga.chat/v1`, `Semaphore(1)`), `mock` (сценарный агентный адаптер + `pytest`), `openai_compat` (Cloud.ru `Semaphore(16)` на Финал);
+   - лимит **`max_model_requests = 3`** (`401` refresh не расходует логические шаги, но входит в общий дедлайн), единый дедлайн **`60 с`**, нативный гибридный Sber `functions` (`https://api.giga.chat/v1` — единственный хост с линейкой `GigaChat-3-*`) + `functions_state_id` (`function_call="none"` + `X-Session-ID` на Шаге 2) подтверждён в `PERS-spike` (запасной fallback: JSON-роутер);
+   - провайдеры: `gigachat` (`https://api.giga.chat/v1`, `Semaphore(1)`, `cooldown=2.0s`), `mock` (сценарный агентный адаптер + `pytest`), `openai_compat` (Cloud.ru `Semaphore(16)` на Финал);
    - транзакционный HITL: композитный `base_revisions_json` снимается при сборке контекста; `apply` исполняется в одной транзакции `BEGIN IMMEDIATE` (`409 DRAFT_STALE`).
-3. **Инфраструктурная база (совместно с ADR 0002):** `Python 3.12` в VPS/CI (локально 3.12 или 3.14 с `fastapi>=0.165.0`, `pydantic>=2.14.0`), `SQLAlchemy 2.x (async)`, `SQLite WAL + FTS5` (`--workers 1`) на Этапе 1 → `PostgreSQL + asyncpg + pgvector` на Финал, `pwdlib[argon2]`, `PyJWT`.
+3. **Инфраструктурная база (совместно с ADR 0002):** `Python 3.12` в VPS/CI (локально 3.12 или 3.14 с `fastapi>=0.165.0`, `pydantic>=2.14.0` — проверено на `3.14.7`), `SQLAlchemy 2.x (async)`, `SQLite WAL + FTS5` (`--workers 1`) на Этапе 1 → `PostgreSQL + asyncpg + pgvector` на Финал, `pwdlib[argon2]`, `PyJWT`.
 
 ## Последствия
 
-- **Для `backend`:** предсказуемый, тестируемый в `mock` контур `app/agent/` + `app/llm/`, совместимость с Windows 3.14 и Linux 3.12, единые таблицы `agent_runs`/`agent_steps`/`ai_call_logs` (OTel GenAI) и обязательный 6-пробный `PERS-spike` до кода.
-- **Для `frontend` (React + TypeScript + Vite SPA):** стабильные DTO в `/openapi.json`, обязательный `expected_version` в `PUT`, `agent_steps` с Redaction, polling при `409 GENERATION_IN_PROGRESS` после F5 и плавный апгрейд до SSE на Финале.
-- **Для `ai` (`@salkaroo`):** обновление промптов v2.1 под инструменты и каталог `available_materials`, `E01–E10` (вкл. `pass^3 >= 85%` и педагогические рубрики `R1–R5` при миграции на Cloud.ru), оформление `ADR 0004` и заливка канона в `ai/prompts/` на `dev/docs`.
+- **Для `backend`:** 6-пробный `PERS-spike` уже пройден (TLS Минцифры, OAuth, `api.giga.chat/v1`, `functions` + `json_schema`, кэш 94.5%, `cooldown=2.0s`), контур `app/agent/` + `app/llm/` готов к реализации по отмашке.
+- **Для `frontend` (React + TypeScript + Vite SPA):** стабильные DTO в `/openapi.json`, обязательный `expected_version` в `PUT`, `agent_steps` с Redaction, polling при `409 GENERATION_IN_PROGRESS` после F5 (таймаут `>= 75 с`) и плавный апгрейд до SSE на Финале.
+- **Для `ai` (`@salkaroo`):** все 5 пунктов согласованы; `@salkaroo` обновляет промпты v2.1 под инструменты и каталог `available_materials`, `E01–E10` (`100%` security/infra, **`3/3` в PR** и **`>= 9/10` перед миграцией на Cloud.ru** + рубрики `R1–R5`), оформляет `ADR 0004` и заливает канон в `ai/prompts/` на `dev/docs`.

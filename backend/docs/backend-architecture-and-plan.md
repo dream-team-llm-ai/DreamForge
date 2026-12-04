@@ -12,8 +12,8 @@
 - **Интеграция с React + TypeScript + Vite (SPA):** `pwdlib[argon2]`, `PyJWT` (`exp = 24 ч`, `Authorization: Bearer`), `CORSMiddleware` с `CORS_ORIGINS` (`http://localhost:5173`, `http://127.0.0.1:5173`) и `expose_headers=["Retry-After"]`; `/openapi.json` со стабильными `operationId` и Pydantic discriminated unions (`AgentStreamEvent`). Статика `dist/` раздаётся через Caddy с одного origin.
 - **Надёжность SQLite:** на каждом соединении применяются `PRAGMA journal_mode=WAL;`, `PRAGMA busy_timeout=5000;`, `PRAGMA foreign_keys=ON;`; короткие транзакции закрываются **до** ожидания очереди/LLM, а короткий `apply` начинается с `BEGIN IMMEDIATE` (защита от `SQLITE_BUSY_SNAPSHOT`); Uvicorn запускается строго в **1 воркер** (`--workers 1`). Таблицы создаются через `create_all` на старте.
 - **Агентный runtime, протокол и провайдеры (ADR 0005):**
-  - **На показе Экватора 05.12** основной акцент на мокапе, поэтому ядро агента строим без костылей: **тонкий `AgentRunner` (~350 строк) поверх `httpx==0.29.0`** (без `LangChain` / `gigachat` SDK на этапе PERS), бюджет **`max_model_requests = 3`** (отдельно от `401` refresh), дедлайн **`75–90 с`**, ленивый каталог `available_materials` (без инжекта текстов) + `get_materials` / `search_materials` / `get_artifact` с nonce-обёрткой, локальный `validate_draft` с diff-гардом списков, `agent_steps` с Redaction и плавный переход к гибридному SSE на Финале.
-  - За единым шлюзом `LLMProvider` работают **`gigachat` (прямой REST `https://api.giga.chat/v1`, PERS, `Semaphore(1)`, CA Минцифры)**, **`mock`** и (на Финал) **`openai_compat` (Cloud.ru `https://foundation-models.api.cloud.ru/v1`, `ai-sage/GigaChat3.5-432B-A28B` / `deepseek-ai/DeepSeek-V4-Flash`, `Semaphore(16)`)**.
+  - **На показе Экватора 05.12** основной акцент на мокапе, поэтому ядро агента строим без костылей: **тонкий `AgentRunner` (~350 строк) поверх `httpx==0.29.0`** (без `LangChain` / `gigachat` SDK на этапе PERS, согласовано с `@salkaroo`), бюджет **`max_model_requests = 3`** (`401` refresh логируется отдельно, но входит в дедлайн), единый дедлайн **`60 с`** (подтверждён `PERS-spike`), ленивый каталог `available_materials` + `get_materials` / `search_materials` / `get_artifact` с nonce-обёрткой, нативный гибридный протокол Sber `functions` + `json_schema` под флагом, локальный `validate_draft` с diff-гардом списков, `agent_steps` с Redaction и плавный переход к гибридному SSE на Финале.
+  - За единым шлюзом `LLMProvider` работают **`gigachat` (прямой REST `https://api.giga.chat/v1`, PERS, `Semaphore(1)`, CA Минцифры, `GIGACHAT_CANCEL_COOLDOWN_SEC=2.0`)**, **`mock`** и (на Финал) **`openai_compat` (Cloud.ru `https://foundation-models.api.cloud.ru/v1`, `ai-sage/GigaChat3.5-432B-A28B` / `deepseek-ai/DeepSeek-V4-Flash`, `Semaphore(16)`)**.
 - **Проектные проверки:** `pytest` и `ruff` (настраиваются в `backend/pyproject.toml`).
 
 ---
@@ -78,7 +78,7 @@ backend/
 │   │   ├── gigachat.py          # Прямой httpx (`api.giga.chat/v1`), OAuth :9443 (`expires_at`), CA Минцифры, Semaphore(1), cooldown
 │   │   ├── openai_compat.py     # Cloud.ru (`foundation-models.api.cloud.ru/v1`), Semaphore(16) (Финал)
 │   │   ├── mock.py              # Сценарный агентный провайдер («Сканер подписок») + триггеры #timeout/#badjson/#foreign_id/#refuse
-│   │   ├── gateway.py           # Единый дедлайн 75–90с, retries=0 в транспорте (401 отдельно), ai_call_logs
+│   │   ├── gateway.py           # Единый дедлайн 60с (вкл. 401 refresh), retries=0 в транспорте, ai_call_logs
 │   │   ├── parser.py            # JSONDecoder.raw_decode + проверка хвоста + validate_envelope
 │   │   └── prompts.py           # Загрузка data/prompts/ (`messages[0]` строго неизменный system для X-Session-ID кэша)
 │   └── api/
@@ -156,7 +156,7 @@ backend/
 
 ### Замороженные HTTP-примеры для React + TypeScript + Vite frontend
 
-Все пути ниже имеют префикс `/api/v1/projects/{project_id}`. `mock` и живой агент возвращают строго одинаковые DTO; таймаут HTTP-клиента в Vite ставится `>= 105 с`.
+Все пути ниже имеют префикс `/api/v1/projects/{project_id}`. `mock` и живой агент возвращают строго одинаковые DTO; таймаут HTTP-клиента в Vite ставится `>= 75 с`.
 
 1. **`POST /dialogs/{dialog_id}/messages`** (включая успешный повтор по `client_message_id`):
    - Запрос: `{"client_message_id": "uuid", "content": "Уточни вторую гипотезу по интервью M01", "mode": "research_plan", "active_field": "hypotheses"}` *(материалы подгружает сам агент через `get_materials` / `search_materials` из каталога `available_materials`)*.
@@ -198,16 +198,16 @@ backend/
 ## 7. Ключевые механизмы под капотом и деплой демо
 
 1. **Пайплайн ИИ-хода и `AgentRunner` (`app/agent/` + `app/llm/gigachat.py`):**
-   - **Без `LangChain` и `gigachat` SDK на этапе PERS:** прямой `httpx.AsyncClient(0.29.0)` на `https://api.giga.chat/v1`; `TokenManager` на `:9443/api/v2/oauth` с защитной нормализацией `expires_at` (`/1000` если `> 1e12`), обновлением за 90 с под `asyncio.Lock` и штатным `401` refresh без траты лимита 3 шагов агента.
-   - `ssl.create_default_context(cafile=...)` с цепочкой Минцифры (`Root` + `Sub CA`); `verify=False` запрещён в prod.
-   - Блокировки и отмена: проверка готового ответа по `client_message_id` **до** очереди в LLM; транзакция сохранения user-сообщения и сборки контекста закрывается **до** ожидания `Semaphore(1)` (`min(10 с, остаток)` → `429 LLM_BUSY`); после `asyncio.CancelledError` выдерживается `GIGACHAT_CANCEL_COOLDOWN_SEC`.
-   - Единый дедлайн `LLM_TURN_DEADLINE_S=75..90`, `max_model_requests = 3`, `retries=0` в транспорте; Шаг 1 (`function_call="auto"` + `functions`), Шаг 2 (`functions_state_id` + `role="function"` + `function_call="none"` + `X-Session-ID`), Шаг 3 резервный repair (при остатке `>= 20 с`). Выход `get_materials` / `search_materials` оборачивается в nonce-разделитель, `cited_source_ids` сверяется только с прочитанными материалами.
+   - **Без `LangChain` и `gigachat` SDK на этапе PERS:** прямой `httpx.AsyncClient(0.29.0)` на `https://api.giga.chat/v1` (только на нём в `PERS-spike` доступна линейка `GigaChat-3-*`, на legacy её нет); `TokenManager` на `:9443/api/v2/oauth` с защитной нормализацией `expires_at` (`13` цифр в мс подтверждены), обновлением за 90 с под `asyncio.Lock` и штатным `401` refresh (`is_auth_call=1`, не тратит 3 логических шага, но входит в `60 с` дедлайн).
+   - `ssl.create_default_context(cafile=...)` с цепочкой Минцифры (`Root` + `Sub CA`, подтверждено без `verify=False` на Python 3.14.7); `verify=False` запрещён в prod.
+   - Блокировки и отмена: проверка готового ответа по `client_message_id` **до** очереди в LLM; транзакция сохранения user-сообщения и сборки контекста закрывается **до** ожидания `Semaphore(1)` (`min(10 с, остаток)` → `429 LLM_BUSY`); после `asyncio.CancelledError` выдерживается **`GIGACHAT_CANCEL_COOLDOWN_SEC = 2.0`** (в спайке `429` на `0.51 с` → `200` на `2.02 с`).
+   - Единый дедлайн **`LLM_TURN_DEADLINE_S=60`**, `max_model_requests = 3`, `retries=0` в транспорте; Шаг 1 (`function_call="auto"` + `functions`, `arguments` как `dict`), Шаг 2 (`functions_state_id` + `role="function"` + `function_call="none"` + `X-Session-ID`, `precached_prompt_tokens` до 94.5% кэша + флаг `json_schema`), Шаг 3 резервный repair (при остатке `>= 20 с`). Выход `get_materials` / `search_materials` оборачивается в nonce-разделитель, `cited_source_ids` сверяется только с прочитанными материалами.
 2. **Атомарный и безопасный `apply_draft`:**
    - `base_revisions_json` (например, `{"artifact": 2}` или `{"sprint": 1, "backlog": 4}`) снимается строго **при сборке контекста**, а не при сохранении ответа модели.
    - Захват `pending → applying`, проверка всех ревизий из `base_revisions_json`, изменение цели, запись версии/инкремент ревизии и сохранение `applied` выполняются в **одной транзакции (`BEGIN IMMEDIATE`)**. При `DRAFT_STALE` транзакция откатывается полностью.
    - Списки в `scope="field"`: модель возвращает **полный обновлённый список** по `system-v2.txt`, а `validate_draft` применяет **diff-гард** сохранения нетронутых элементов; для `backlog` `scope="field"` запрещён.
 3. **Архитектура деплоя на VPS (и переход к Финалу):**
-   - Реверс-прокси **Caddy** отдаёт статический билд **React + TS + Vite** (`dist/`) и проксирует `/api/*` на backend с **одного origin** (`sslip.io` HTTPS). Таймаут прокси `>= 120s` (выше дедлайна `75–90 с`).
+   - Реверс-прокси **Caddy** отдаёт статический билд **React + TS + Vite** (`dist/`) и проксирует `/api/*` на backend с **одного origin** (`sslip.io` HTTPS). Таймаут прокси `>= 90s` (выше единого дедлайна `60 с`, клиент Vite `>= 75 с`).
    - На Экваторе: `--workers 1` + SQLite WAL (`PRAGMA` + FTS5); к Финалу: подмена `LLMProvider` на Cloud.ru (`Semaphore(16)`) + PostgreSQL (`asyncpg` + `pgvector`) + гибридный SSE.
    - **План Б на защиту:** локальный стенд + мокап Vite + резервное видео. *(Секретные детали сервера в публичный Git не помещаются.)*
 
@@ -223,10 +223,10 @@ backend/
 
 | Шаг | Ориентир | Состав работ | Критерий готовности |
 |---|---|---|---|
-| **Шаг 0. `PERS-spike` (45–60 мин)** | ~1 ч | Автономный `scripts/pers_spike.py`: TLS Минцифры + `:9443` OAuth + `api.giga.chat/v1` + 2-шаговый `functions` + `json_schema` + `X-Session-ID` кэш + `cancel` cooldown | Подтверждены модели PERS, `expires_at`, нативный `functions` (или fallback JSON-роутер) и `GIGACHAT_CANCEL_COOLDOWN_SEC` |
+| **Шаг 0. `PERS-spike` (выполнен 05.12)** | **Готово** | Автономный 6-пробный спайк на Python 3.14.7 + `httpx 0.29.0` с CA Минцифры | Подтверждены `api.giga.chat/v1` (вкл. `GigaChat-3-*`), `expires_at` мс, нативный `functions` (`dict`) + `json_schema` (`200 OK`), 94.5% кэш `X-Session-ID`, `cooldown=2.0s` и дедлайн **`60 с`** |
 | **Шаг 1. Вертикальный проход на `mock` + стенд** | ~2 ч | `config.py`, SQLite WAL (`PRAGMA` + `BEGIN IMMEDIATE`), `Auth` + `Projects`, `AgentRunner` + `mock` + `apply` → `GET`, OpenAPI + CORS для Vite | Сквозной прогон «сообщение → карточка → Применить → F5» работает на `mock` |
 | **Шаг 2. Обязательные экраны ядра** | ~2 ч | Онбординг, Обзор, `general`, `ikr`, `research_plan`, `smarter` (`PUT /artifacts/{module}` с `expected_version`), `materials` (FTS5), `GET /dialogs/{id}` (поддержка `130:2`) | `test_auth_projects.py` + `test_trainer_contract.py` (`DRAFT_STALE`, `409` без дублей) зелёные |
-| **Шаг 3. Живой `GigaChat PERS` + ИИ-агент** | ~2 ч | `llm/gigachat.py` (`httpx`, CA, `Semaphore(1)`, cooldown), `app/agent/` (`available_materials` каталог, `get_materials`/`search_materials`, nonce, `validate_draft` с diff-гардом, `max_model_requests=3`, `75–90 с`) | Пройдены `T01–T07` и агентные `E01–E05`, `E09–E10` (`100%` на security/infra); `agent_steps` сохраняется после F5 |
+| **Шаг 3. Живой `GigaChat PERS` + ИИ-агент** | ~2 ч | `llm/gigachat.py` (`httpx`, CA, `Semaphore(1)`, `cooldown=2.0`), `app/agent/` (`available_materials` каталог, `get_materials`/`search_materials`, nonce, `validate_draft` с diff-гардом, `max_model_requests=3`, **`60 с`**) | Пройдены `T01–T07` и агентные `E01–E05`, `E09–E10` (`100%` security/infra, `3/3` траектории); `agent_steps` сохраняется после F5 |
 | **Шаг 4. Опциональные модули (`?` и п.8)** | ~1.5 ч | При подтверждении команды: `backlog` (с `backlog_version`) и `sprint` (`sprints.version` + `base_revisions_json`, ёмкость, `/start`) | Прогнаны `T08–T09`, `E06` и `test_artifacts_sprints.py` |
 | **Шаг 5. Интеграция, Деплой (Caddy) и переход к Финалу** | ~1.5 ч | Стыковка с Vite SPA, Caddy single-origin (timeout >= 120s, `--workers 1`, Python 3.12 в Docker), `ruff`/`pytest`/`check-scope`; к Финалу — Cloud.ru (`Semaphore(16)`), `PostgreSQL + pgvector`, SSE | Стенды и Evals зелёные; при сбое PERS на репетиции явное переключение на `mock` |
 

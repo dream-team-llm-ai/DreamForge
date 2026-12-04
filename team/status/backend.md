@@ -96,3 +96,15 @@
 - Изменены контракты/решения: обновлены [contracts/backend-ai.md](../../contracts/backend-ai.md) и [docs/decisions/0005-llm-json-contract-and-providers.md](../../docs/decisions/0005-llm-json-contract-and-providers.md).
 - Нужно от других: @salkaroo — одобрить 5 пунктов пакета v2, обновить промпты под tools/«нет материала» и `E01–E10`, оформить `ADR 0004` + `ai/prompts/`; @adoroannegare — `ADR 0003` (Vite SPA) и подтверждение DTO/polling; @kirillku-02 — утвердить `ADR 0005` и скоуп мокапа.
 - Дальше: ждём одобрения `@salkaroo` и команды на старт `PERS-spike` → `backend/app/`.
+
+## 2026-12-05 (PERS-spike + согласование @salkaroo) — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано: `@salkaroo` одобрил все 5 пунктов архитектуры агента; на локальном `.env` (`Python 3.14.7` + `httpx 0.29.0`) проведён полный 6-пробный живой `PERS-spike`:
+  1. CA Минцифры (`Root` + `Sub CA`) + OAuth `:9443` → `200 OK` (`355.9 мс`), `expires_at` 13 цифр (**мс**), `TTL=1799.7 с`.
+  2. Хосты/модели: только `https://api.giga.chat/v1` (`316.9 мс`) отдаёт линейку `GigaChat-3-*` (`GigaChat-2`, `2-Pro`, `2-Max`, `3-Lightning`, `3-Pro`, `3-Ultra`); `tokens/count` = `4.8` симв./токен.
+  3. Нативный гибридный `functions` на `GigaChat-2-Pro`: Шаг 1 (`710.6 мс`, `function_call`, `arguments` = `dict`, `functions_state_id` выдан) → Шаг 2 (`2362.1 мс`, `stop`, чистый JSON с `cited_source_ids: ["M01"]`, `precached=493`).
+  4. `response_format: json_schema` `strict=true`: `200 OK` как при `function_call="none"` (`981.6 мс`), так и при `function_call="auto"` (`1002.0 мс`).
+  5. Кэш `X-Session-ID`: `precached_prompt_tokens = 1901` из `2010` (~94.5% кэширования префикса).
+  6. Отмена (`CancelledError` на `1.5 с`): `429` на `0.51 с` → `200 OK` на `2.02 с` → зафиксирован `GIGACHAT_CANCEL_COOLDOWN_SEC = 2.0` и единый дедлайн **`60 с`** (`401` refresh учитывается в `60 с`, не тратя 3 шага; React таймаут `>= 75 с`).
+- Изменены контракты/решения: обновлены [contracts/backend-ai.md](../../contracts/backend-ai.md), [backend/docs/ai-engineer-package-v2.md](../../backend/docs/ai-engineer-package-v2.md) (+ `.docx`), [backend/docs/backend-architecture-and-plan.md](../../backend/docs/backend-architecture-and-plan.md) (+ `.docx`) и [docs/decisions/0005-llm-json-contract-and-providers.md](../../docs/decisions/0005-llm-json-contract-and-providers.md) (уточнены пороги eval: `3/3` в PR, `>= 9/10` при миграции на Cloud.ru).
+- Нужно от других: @salkaroo — `ADR 0004`, канонические промпты v2.1 в `ai/prompts/` на `dev/docs` и обновление схемы в `ai/trainer-concept.md`; @adoroannegare — `ADR 0003` (Vite SPA); @kirillku-02 — утвердить `ADR 0005`.
+- Дальше: ждём команды на старт кода `backend/app/`.
