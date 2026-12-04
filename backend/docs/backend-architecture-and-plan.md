@@ -9,14 +9,11 @@
 
 - **Архитектура:** модульный монолит (один сервис FastAPI с однонаправленной зависимостью слоёв: `api/v1 → services → llm / storage → schemas / models`).
 - **Стек (ADR 0002):** `Python 3.12+`, `FastAPI`, `Pydantic v2`, `pydantic-settings`, `SQLAlchemy 2.x (async)` + `aiosqlite`, `SQLite (WAL)`.
-- **Безопасность (совместимо с Python 3.12–3.14):** `pwdlib[argon2]` (**не** `passlib`), `PyJWT` (`exp = 24 ч`, `Authorization: Bearer`, **не** `python-jose`), `CORSMiddleware` с `CORS_ORIGINS` из `.env`.
-- **Надёжность SQLite:** на каждом соединении применяются `PRAGMA journal_mode=WAL;`, `PRAGMA busy_timeout=5000;`, `PRAGMA foreign_keys=ON;`; Uvicorn запускается строго в **1 воркер** (`--workers 1`). Таблицы создаются через `create_all` на старте; путь миграции на PostgreSQL — через смену `DATABASE_URL`.
-- **Протокол и 3 провайдера LLM (проект ADR 0005, частично заменяет SSE из ADR 0002):**
-  - На Экватор закреплён **JSON-first** (ответ тренера + вопросы + карточка черновика + подтверждение «✓ Применить»); потоковый SSE перенесён в Релиз 2.
-  - За единым шлюзом `app/llm/gateway.py` работают **3 провайдера**:
-    1. `gigachat` — прямой **Sber GigaChat API** для локальной разработки и тестов (`OAuth 2.0`, токен 30 мин, глобальный `Semaphore(1)` для `GIGACHAT_API_PERS`, сертификат Минцифры);
-    2. `openai_compat` — **Cloud.ru Foundation Models** (`GigaChat-3-Pro`, резерв `DeepSeek V4.1 Flash`) для пилота и живого демо;
-    3. `mock` — детерминированный провайдер для `pytest`, быстрой отладки frontend и страховки на защите.
+- **Безопасность и интеграция с React + TypeScript:** `pwdlib[argon2]` (**не** `passlib`), `PyJWT` (`exp = 24 ч`, `Authorization: Bearer`, **не** `python-jose`), `CORSMiddleware` с `CORS_ORIGINS` (`http://localhost:5173`, `http://localhost:3000`, `127.0.0.1`) и `expose_headers=["Retry-After"]`; `/openapi.json` со стабильными `operationId` и строгими Pydantic v2 моделями (discriminated unions точечно там, где нужно сужение TS-типов).
+- **Надёжность SQLite:** на каждом соединении применяются `PRAGMA journal_mode=WAL;`, `PRAGMA busy_timeout=5000;`, `PRAGMA foreign_keys=ON;`; короткие транзакции закрываются **до** ожидания очереди/LLM, а короткий `apply` начинается с `BEGIN IMMEDIATE` (защита от `SQLITE_BUSY_SNAPSHOT`); Uvicorn запускается строго в **1 воркер** (`--workers 1`). Таблицы создаются через `create_all` на старте; путь миграции на PostgreSQL — через смену `DATABASE_URL`.
+- **Агентный runtime, протокол и провайдеры (проект ADR 0005, частично заменяет SSE из ADR 0002):**
+  - На Экватор закреплён **JSON-first** + минимальный **агентный runtime** (`max_model_requests = 2` на ход, обязательный сценарий `get_materials` → `validate_draft` → `propose_draft` в `research_plan`, наблюдаемые шаги `agent_steps` в `assistant_message` для React UI); потоковый SSE перенесён в Релиз 2.
+  - За единым шлюзом `app/llm/gateway.py` на Экваторе работают **`gigachat` (прямой Sber GigaChat PERS)** и **`mock`**; `openai_compat` (Cloud.ru, требующий сверки `model` slug через `GET /v1/models`) вынесен за критический путь Экватора. Дедлайн хода — **`60 с`**.
 - **Проектные проверки:** `pytest` и `ruff` (настраиваются в `backend/pyproject.toml`).
 
 ---
@@ -76,8 +73,8 @@ backend/
 │   │   ├── gigachat.py          # TokenManager (asyncio.Lock, expires_at в мс), httpx.AsyncClient(verify=CA), Semaphore(1), function-calling
 │   │   ├── openai_compat.py     # AsyncOpenAI на Cloud.ru, LLM_JSON_MODE, Semaphore(N)
 │   │   ├── mock.py              # Детерминированный по (mode, триггер) #timeout/#badjson/#foreign_id/#refuse, «Сканер подписок»
-│   │   ├── gateway.py           # Единый дедлайн 90с, <=1 ретрай (429/5xx/401), бюджет, ai_call_logs, явный fallback
-│   │   ├── parser.py            # JSONDecoder.raw_decode + validate_envelope(mode, allowed_fields, project_codes) + build_repair_messages
+│   │   ├── gateway.py           # Единый дедлайн 60с, max_model_requests=2, <=1 ретрай (429/5xx/401), ai_call_logs
+│   │   ├── parser.py            # JSONDecoder.raw_decode + проверка хвоста + validate_envelope + build_repair_messages
 │   │   └── prompts.py           # Системные промпты по режимам из data/prompts/ (для GigaChat system строго первым)
 │   └── api/
 │       └── v1/                  # health, auth, projects, artifacts, backlog, sprints, materials, dialogs, drafts
@@ -103,14 +100,14 @@ backend/
 | Таблица | Колонки и ограничения | Ключевые детали |
 |---|---|---|
 | `users` | `id (UUID PK)`, `name`, `email (UNIQUE)`, `password_hash`, `created_at` | Поля экрана «Регистрация» (пароль >= 8) |
-| `projects` | `id`, `owner_id (FK)`, `title`, `description`, `onboarding_json`, `onboarding_completed (BOOL)`, `created_at`, `updated_at` | При создании сразу создаёт «Спринт 1» и диалог `general` |
+| `projects` | `id`, `owner_id (FK)`, `title`, `description`, `onboarding_json`, `onboarding_completed (BOOL)`, `backlog_version (INT)`, `created_at`, `updated_at` | При создании сразу создаёт «Спринт 1» и диалог `general`; `backlog_version` защищает от гонок при изменении задач |
 | `artifacts` | `id`, `project_id`, `module_type`, `status (not_started\|in_progress\|done)`, `current_version`, `data_json`, `updated_at`, `UNIQUE(project_id, module_type)` | `ikr`, `research_plan`, `smarter` (+ `canvas` / `story_map`) |
 | `artifact_versions` | `id`, `artifact_id`, `version_number`, `data_json`, `source (manual\|ai_draft)`, `draft_id (FK nullable)`, `created_by`, `created_at`, `UNIQUE(artifact_id, version_number)` | История сохранений для `artifacts` (откат перенесён на Финал) |
 | `backlog_items` | `id`, `project_id`, `sprint_id (FK nullable)`, `title`, `item_type`, `priority`, `status`, `epic`, `assignee`, `estimate_hours`, `story_points`, `acceptance_criteria_json`, `position`, `created_at`, `updated_at` | Оба поля оценки (`estimate_hours`, `story_points`) опциональны; `epic` и статусы из Figma 1440 |
-| `sprints` | `id`, `project_id`, `number`, `title`, `status (draft\|active\|completed)`, `goal`, `start_date`, `end_date`, `team_availability`, `capacity_unit (hours\|sp)`, `capacity_limit`, `implementation_plan_json`, `definition_of_done`, `updated_at` | Ёмкость рассчитывает `sprint_service` детерминированно |
+| `sprints` | `id`, `project_id`, `number`, `title`, `status (draft\|active\|completed)`, `goal`, `start_date`, `end_date`, `team_availability`, `capacity_unit (hours\|sp)`, `capacity_limit`, `implementation_plan_json`, `definition_of_done`, `version (INT)`, `updated_at` | Ёмкость рассчитывает `sprint_service` детерминированно; `version` используется для проверки `DRAFT_STALE` |
 | `materials` | `id`, `project_id`, `code`, `title`, `kind (note\|interview)`, `content`, `created_at`, `UNIQUE(project_id, code)` | Коды `M01`/`R01` выдаёт сервер монотонно (номера после удаления не переиспользуются) |
-| `dialogs` | `id`, `project_id`, `module_type (nullable)`, `title`, `created_at`, `updated_at` | `module_type` не null — привязанный диалог модуля; `null` — свободный диалог «ИИ-тренера» |
-| `messages` | `id`, `dialog_id`, `role`, `mode`, `content`, `meta_json`, `client_message_id`, `reply_to_id (FK messages nullable)`, `created_at`, `UNIQUE(dialog_id, client_message_id)` | `reply_to_id` связывает вопрос и ответ для безопасного повтора при сбое |
+| `dialogs` | `id`, `project_id`, `module_type (nullable)`, `title`, `created_at`, `updated_at`, частичный `UNIQUE(project_id, module_type)` | `module_type` не null — привязанный диалог модуля; `null` — свободный диалог «ИИ-тренера» |
+| `messages` | `id`, `dialog_id`, `role`, `mode`, `content`, `meta_json` (вкл. `agent_steps`), `client_message_id`, `reply_to_id (FK messages nullable)`, `created_at`, `UNIQUE(dialog_id, client_message_id)`, `UNIQUE(reply_to_id)` | `reply_to_id` связывает вопрос и ответ для безопасного повтора; `meta_json` хранит `agent_steps` и метаданные |
 | `ai_drafts` | `id`, `project_id`, `dialog_id`, `message_id`, `mode`, `artifact_type`, `draft_scope (full\|field)`, `target_field`, `target_label`, `summary`, `base_version`, `patch_json`, `cited_source_ids_json`, `status (pending\|applying\|applied\|dismissed)`, `applied_ref_json`, `created_at` | `base_version` защищает от затирания ручных правок (`409 DRAFT_STALE`); статус `applying` убирает гонку двойного клика без отдельного `Idempotency-Key` |
 | `ai_call_logs` | `id`, `project_id`, `user_id`, `attempt_no`, `provider`, `model`, `finish_reason`, `latency_ms`, `prompt_tokens`, `precached_prompt_tokens`, `completion_tokens`, `cost_rub`, `status`, `error_code`, `created_at` | Аудит каждой попытки, контроль порога 32/33 и лимита `LLM_BUDGET_RUB` |
 
@@ -149,45 +146,81 @@ backend/
 **Отложено на Финал (вырезано из Экватора для экономии времени):**
 `GET .../versions`, `POST .../restore`, `PATCH /artifacts/{module}`, `DELETE /projects/{id}`, `DELETE /dialogs/{id}`, `GET /theory/{module}` (статика на frontend), серверные фильтры `q/type/priority/status` в `GET /backlog`, создание нескольких спринтов, заголовок `Idempotency-Key`.
 
+### Замороженные HTTP-примеры для React + TypeScript frontend
+
+Все пути ниже имеют префикс `/api/v1/projects/{project_id}`. `mock` и живой агент возвращают строго одинаковые DTO.
+
+1. **`POST /dialogs/{dialog_id}/messages`** (включая успешный повтор по `client_message_id`):
+   - Запрос: `{"client_message_id": "uuid", "content": "...", "mode": "smarter", "active_field": "measurable", "material_ids": []}` (`material_ids` опционален, коды `M01`/`R01`).
+   - Ответ `200`:
+     ```json
+     {
+       "user_message": {
+         "id": "msg_1", "client_message_id": "uuid", "content": "...",
+         "mode": "smarter", "active_field": "measurable", "material_ids": []
+       },
+       "assistant_message": {
+         "id": "msg_2", "reply_to_id": "msg_1", "reply": "...",
+         "questions": ["..."], "quick_replies": [], "cited_source_ids": [],
+         "agent_steps": [
+           {"kind": "tool", "name": "get_materials", "status": "ok", "source_ids": ["M01"]},
+           {"kind": "check", "name": "validate_draft", "status": "ok"},
+           {"kind": "proposal", "status": "pending", "draft_id": "draft_1"}
+         ],
+         "draft": {
+           "id": "draft_1", "status": "pending", "artifact_type": "smarter",
+           "scope": "field", "target_field": "measurable", "target_label": "M — Измеримость",
+           "summary": "...", "patch": {"measurable": "..."}
+         }
+       }
+     }
+     ```
+     *(Тот же `client_message_id` с другим payload → `409 CLIENT_MESSAGE_ID_CONFLICT`; генерация ещё идёт → `409 GENERATION_IN_PROGRESS`; после сбоя повтор продолжает сохранённый ход.)*
+2. **`GET /dialogs/{dialog_id}`:** возвращает `{"id", "title", "module_type", "turns": [...]}` — каждый элемент `turns` имеет **ровно ту же структуру** `{user_message, assistant_message}` (для незавершённого хода `assistant_message: null`, что позволяет клиенту повторить запрос после F5 с тем же `client_message_id`).
+3. **`POST /drafts/{draft_id}/apply`** (без тела): возвращает `{"draft_status": "applied", "target": {"kind": "artifact|backlog|sprint", "id": "..."}, "artifact_version": 2, "updated_data": {...}}`. Ошибки: `409 DRAFT_STALE` (`details: {"base_version": 1, "current_version": 2}`), `409 DRAFT_DISMISSED`. После `apply` React перечитывает текущий артефакт.
+4. **`PUT /artifacts/{module}`** (`GET` и `PUT` возвращают единый DTO `{id, module_type, status, version, data}`; для пустого артефакта `version: 0`):
+   - Запрос: `{"expected_version": 2, "data": {...}}` (`expected_version` обязателен, конфликт версий → `409 ARTIFACT_VERSION_CONFLICT`).
+
 **Единые коды ошибок (`{"error": {"code", "message", "details"}}`):**
-`AUTH_INVALID_CREDENTIALS`, `AUTH_TOKEN_EXPIRED`, `FORBIDDEN`, `NOT_FOUND`, `VALIDATION_ERROR`, `GENERATION_IN_PROGRESS` (`409`), `DRAFT_STALE` (`409`), `LLM_BUSY` (`429` + `retry_after`), `LLM_BUDGET_EXCEEDED`, `LLM_REFUSED`, `SOURCE_NOT_IN_PROJECT`, `LLM_TIMEOUT`, `LLM_PROVIDER_ERROR`, `LLM_INVALID_JSON`, `SPRINT_CAPACITY_EXCEEDED`.
+`AUTH_INVALID_CREDENTIALS`, `AUTH_TOKEN_EXPIRED`, `FORBIDDEN`, `NOT_FOUND`, `VALIDATION_ERROR` (`422`), `GENERATION_IN_PROGRESS` (`409`), `CLIENT_MESSAGE_ID_CONFLICT` (`409`), `DRAFT_STALE` (`409`), `DRAFT_DISMISSED` (`409`), `ARTIFACT_VERSION_CONFLICT` (`409`), `LLM_BUSY` (`429` + `Retry-After`), `LLM_BUDGET_EXCEEDED`, `LLM_REFUSED`, `SOURCE_NOT_IN_PROJECT`, `LLM_TIMEOUT` (`504`), `LLM_PROVIDER_ERROR`, `LLM_INVALID_JSON`, `SPRINT_CAPACITY_EXCEEDED`.
 
 ---
 
 ## 7. Ключевые механизмы под капотом и деплой демо
 
-1. **Пайплайн ИИ-хода и три провайдера (`gateway.py` + `gigachat.py`):**
+1. **Пайплайн ИИ-хода и агентный runtime (`gateway.py` + `gigachat.py`):**
    - `TokenManager` (прямой `GigaChat`): хранит токен и `expires_at` (у Sber API приходит в миллисекундах!), обновляет под `asyncio.Lock` с double-check за 60 с до истечения; при `401` сбрасывает кэш и повторяет 1 раз.
    - `GIGACHAT_CA_BUNDLE_FILE`: сертификат Минцифры передаётся явно в `httpx.AsyncClient(verify=...)`; `verify=False` разрешён только в dev-режиме (при `LLM_ENV=prod` сервер не стартует без CA).
-   - Блокировки: per-user `Lock` → `409 GENERATION_IN_PROGRESS` сразу; глобальный `Semaphore(1)` для `gigachat` → `asyncio.wait_for(..., 10s)` затем `429 LLM_BUSY`.
-   - Единый дедлайн `LLM_TURN_DEADLINE_S=90`: не более 1 сетевого ретрая (если осталось `> 20 с`), не более 1 JSON-repair; `finish_reason="blacklist"` → `LLM_REFUSED` сразу; каждая попытка пишется в `ai_call_logs`.
-2. **Атомарный и безопасный `apply_draft` (с учётом ответов AI-инженеру по v2):**
-   - Условный `UPDATE ai_drafts SET status='applying' WHERE id=? AND status='pending'` (`rowcount == 1`). Повторный параллельный или последовательный клик по уже `applied` черновику просто возвращает сохранённый результат без создания дубля.
-   - Если `base_version != artifact.current_version` (студент успел отредактировать форму вручную) — возвращается `409 DRAFT_STALE`, чтобы не потерять ручные правки.
-   - Разделение целевых таблиц: `artifact` обновляет `artifacts` + пишет `artifact_versions`; `backlog` делает `upsert_items` в `backlog_items` (при наличии `id` задачи проекта — обновляет её, без `id` — создаёт новую с дедупликацией по `title`); `sprint` обновляет `sprints` и проверяет `backlog_item_ids ⊆ project_backlog` с пересчётом ёмкости в `sprint_service` (никаких фиктивных записей в `artifact_versions`).
-   - Форма `scope="full"` и списки в `scope="field"`: для `scope="full"` поля `target_field` и `target_label` задаются как `null` (или опускаются); при `scope="field"` для списковых разделов модель по умолчанию возвращает обновлённый список целиком (`system-v2.txt`), при этом backend также поддерживает точечную замену конкретного элемента по `target_index` / `number` (кейс «Гипотеза 2» в `92:212`).
+   - Блокировки и retry по `client_message_id`: проверка уже готового ответа делается **до** очереди в LLM; транзакция сохранения user-сообщения и сборки контекста закрывается **до** ожидания `Semaphore(1)` (`min(10 с, остаток)` → `429 LLM_BUSY`).
+   - Единый дедлайн `LLM_TURN_DEADLINE_S=60` и лимит `max_model_requests = 2`: не более 1 сетевого ретрая / 1 JSON-repair (при остатке `>= 20 с`); `finish_reason="blacklist"` → `LLM_REFUSED`; парсер проверяет остаток текста после `raw_decode`, а `cited_source_ids` сверяется только с **фактически переданными/прочитанными материалами после обрезки**.
+2. **Атомарный и безопасный `apply_draft`:**
+   - `base_version` (и ревизии `backlog_version`/`sprints.version`) снимается строго **при сборке контекста**, а не при сохранении ответа модели.
+   - Захват `pending → applying`, проверка версии, изменение цели, запись версии/инкремент ревизии и сохранение `applied` выполняются в **одной транзакции (`BEGIN IMMEDIATE`)**. При `DRAFT_STALE` транзакция откатывается полностью.
+   - Разделение целевых таблиц: `artifact` обновляет `artifacts` + пишет `artifact_versions`; `backlog` делает `upsert_items` в `backlog_items` + инкремент `projects.backlog_version`; `sprint` сверяет **обе** ревизии (`sprints.version` и `projects.backlog_version`), проверяет `backlog_item_ids ⊆ project_backlog` и пересчитывает ёмкость.
+   - Списки в `scope="field"`: от `target_index`/`number` на Экватор отказались — модель возвращает **полный обновлённый список** по `system-v2.txt` под защитой `base_version`. Для `backlog` `scope="field"` запрещён.
 3. **Архитектура деплоя на VPS (и План Б):**
-   - Реверс-прокси **Caddy** отдаёт собранную статику frontend и проксирует `/api/*` на backend с **одного origin** — это полностью снимает проблемы CORS и mixed content (`https` фронт ↔ `http` бэк). Для HTTPS без собственного домена используется `sslip.io`.
-   - В конфиге прокси таймаут чтения задаётся `>= 120s` (выше `LLM_TURN_DEADLINE_S=90`, чтобы избежать преждевременных `504 Gateway Timeout`).
+   - Реверс-прокси **Caddy** отдаёт собранную статику React+TS frontend и проксирует `/api/*` на backend с **одного origin** — это снимает проблемы CORS и mixed content (`https` ↔ `http`). Для HTTPS без собственного домена используется `sslip.io`.
+   - В конфиге прокси таймаут чтения задаётся `>= 90s` (выше `LLM_TURN_DEADLINE_S=60`, таймаут клиента React `>= 75s`).
    - Backend запускается строго в `--workers 1` со смонтированным постоянным томом для `SQLite (WAL)`.
    - **План Б на защиту:** локальный стенд на ноутбуке + заранее записанное резервное видео полного прогона. *(Секретные детали сервера, пароли и адреса хоста в публичный Git не помещаются.)*
 
 ---
 
-## 8. Пошаговый план реализации (Contract-first под дедлайн <20 ч)
+## 8. Пошаговый план реализации (Вертикальный срез под Экватор)
 
-Оценочный объём на Экватор: ~10 часов чистого кодирования + буфер на интеграцию с frontend и деплой. Приоритет — отдать живой `/docs` и `mock`-API фронтенду уже сегодня вечером (**ориентир 23:00 04.12**).
+Приоритет — отдать живой `/docs` + сквозной `mock`-срез React-фронтенду первым, затем подключить обязательные экраны, живого агента на `GigaChat PERS` и в последнюю очередь опциональные модули.
+
+**Порядок отсечения при нехватке времени:** 1) первым выносится `Спринт` (п.8), 2) вторым — AI-upsert `Бэклога` (железное ядро: Auth → Проект → Онбординг → Обзор → `general` → `ikr` → `research_plan` → `smarter` с `apply` и F5).
 
 ### Этап 1 — Релиз к экватору (04.12 — 05.12 до 16:00)
 
 | Шаг | Ориентир | Состав работ | Критерий готовности |
 |---|---|---|---|
-| **Шаг 1. Каркас, БД и OpenAPI** | ~1 ч | `config.py`, `database.py` (WAL), `models.py`, `errors.py`, `main.py`, `/health`, `.env.example`, `requirements.txt` | `uvicorn --workers 1` стартует, `/docs` доступен, smoke-тест `pytest` зелёный |
-| **Шаг 2. Auth + Проекты + Онбординг + Обзор** | ~1.5 ч | `pwdlib[argon2]`, `PyJWT`, `/auth/*`, CRUD `/projects` (автосоздание Спринт 1 и диалога), `/onboarding`, вычисляемый `/overview` | `test_auth_projects.py` зелёный |
-| **Шаг 3. Артефакты + Бэклог + Спринт + Материалы** | ~2 ч | `GET/PUT /artifacts/{module}` (`ikr`, `research_plan`, `smarter`, `canvas`), CRUD `backlog_items`, `sprints` + `/tasks` + `/start`, `materials` с монотонными кодами + сид | `test_artifacts_sprints.py` зелёный; frontend уже может интегрировать все экраны |
-| **Шаг 4a. Шлюз LLM (`mock`), Диалоги и `apply`** *(рубеж 23:00 04.12)* | ~1.5 ч | `llm/{base,mock,parser,gateway,prompts}.py`, `/modules/{module}/dialog`, `POST /messages` (с правилом `retry`), атомарный `apply` / `dismiss` | Весь E2E-цикл «сообщение → карточка → Применить» работает в `mock`; **фронтенд разблокирован на 100%** |
-| **Шаг 4b. Прямой GigaChat API + Cloud.ru** | ~1.5 ч | `llm/gigachat.py` (`TokenManager`, `CA bundle`, `Semaphore(1)`), `llm/openai_compat.py` (Cloud.ru), `test_gigachat_oauth.py`, подключение готовых промптов v2 из `backend/data/prompts/` | Локальный прямой GigaChat API отвечает валидным JSON; 1+ smoke-проверка Cloud.ru; кейсы `T01–T09` Экватора прогнаны (порог ≥ 20/21) |
-| **Шаг 5. Интеграция, Деплой (Caddy) и PR** | ~2 ч | Сверка с frontend, деплой на VPS (Caddy один origin, timeout 120s, `--workers 1`), обновление `contracts/backend-ai.md` и `team/status/backend.md`, PR `dev/backend → main` | Живой стенд работает + готов План Б (ноутбук + видео), `pytest` / `ruff` / `check-scope` зелёные; *`hurl`, `mypy`-гейт и HTTPS — если останется время* |
+| **Шаг 1. Вертикальный проход на `mock` + стенд** | ~2 ч | `config.py`, SQLite WAL (`PRAGMA` + `BEGIN IMMEDIATE`), `Auth` + `Projects`, `llm/{base,mock,parser,gateway}.py`, 1 модуль + `POST /messages` → `apply` → `GET`, OpenAPI + CORS для React | Сквозной прогон «сообщение → карточка → Применить → F5» работает на `mock`; ранний стенд доступен React+TS |
+| **Шаг 2. Обязательные экраны ядра** | ~2 ч | Онбординг, Обзор, `general`, `ikr`, `research_plan`, `smarter` (`PUT /artifacts/{module}` с `expected_version`), `materials`, единый `GET /dialogs/{id}` | `test_auth_projects.py` + `test_trainer_contract.py` (без дублей, `DRAFT_STALE`, `CLIENT_MESSAGE_ID_CONFLICT`) зелёные |
+| **Шаг 3. Живой GigaChat PERS + Агент** | ~2 ч | `llm/gigachat.py` (`TokenManager`, `CA bundle`, `Semaphore(1)`), `prompts/` v2, агентный сценарий (`get_materials`, `validate_draft`, `propose_draft`, `agent_steps`, `60 с`, `max_model_requests=2`), `test_gigachat_oauth.py` | Живой GigaChat PERS проходит `T01–T07` и агентный сценарий (с `M01` vs без `M01`); критерий стенда — **2 успешных 5-ходовых прогона подряд** |
+| **Шаг 4. Опциональные модули (`?` и п.8)** | ~1.5 ч | При подтверждении команды: `backlog` (с `backlog_version`) и `sprint` (с `sprints.version`, проверкой ёмкости и `/start`) | Прогнаны `T08–T09` и `test_artifacts_sprints.py` |
+| **Шаг 5. Интеграция, Деплой (Caddy) и План Б** | ~1.5 ч | Финальная стыковка с React+TS, деплой на VPS (Caddy один origin, HTTPS/sslip.io, timeout >= 90s, `--workers 1`), `ruff` / `pytest` / `check-scope`, План Б (видео + ноут), PR в `main` | Демо работает с реального браузера, записан План Б; при сбое PERS на репетиции явное переключение на `mock` |
 
 ### Этап 2 — Доработка к финалу (после 05.12)
 
