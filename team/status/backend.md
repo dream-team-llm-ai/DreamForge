@@ -68,3 +68,8 @@
 - Изменены контракты/решения: предложен [docs/decisions/0005-llm-json-contract-and-providers.md](../../docs/decisions/0005-llm-json-contract-and-providers.md) (JSON-first + 3 провайдера), обновлён черновик [contracts/backend-ai.md](../../contracts/backend-ai.md).
 - Нужно от других: @salkaroo — согласовать `contracts/backend-ai.md` и `ai-engineer-package-v2`, оформить ADR 0004 и выгрузить TXT системных промптов; @adoroannegare — оформить ADR 0003 и подтвердить единый JSON-first протокол; @kirillku-02 — подтвердить 1 из 3 модулей под `?` (рекомендуем `backlog`), включение `sprint` (п.8) к 05.12 и единый демо-кейс «Сканер подписок».
 - Дальше: после подтверждения команды — реализовать Шаг 1–4a (`mock` + `/docs` для frontend), затем Шаг 4b (прямой GigaChat API + Cloud.ru) и задеплоить демо.
+
+## 2026-12-04 (обновление) — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано: план backend ([backend/docs/backend-architecture-and-plan.md](../../backend/docs/backend-architecture-and-plan.md) + `.docx`) актуализирован под свежие правки Figma (`92:212` 6 разделов + точечный патч элемента списка «Гипотеза 2», `124:2` прогресс `1 из 7` без блока итоговой цели, `130:2` история диалогов в `SMARTER`); документ зафиксирован как согласованный (позже подгоним под готовый `frontend`).
+- Нужно от других: ждём ответа @salkaroo по `ai-engineer-package-v2.docx` и `contracts/backend-ai.md`.
+- Дальше: ждём команды на старт кода `backend/app/`.
