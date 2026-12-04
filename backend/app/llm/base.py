@@ -27,6 +27,8 @@ class LLMRequest:
     active_field: str | None = None
     requested_material_ids: list[str] = field(default_factory=list)
     available_materials: list[MaterialCatalogItem] = field(default_factory=list)
+    # Используется только провайдером при имитации чтения get_materials, не для системного промпта.
+    materials_by_code: dict[str, str] = field(default_factory=dict)
     current_artifact_data: dict[str, Any] = field(default_factory=dict)
     current_artifact_version: int = 0
     history: list[dict[str, str]] = field(default_factory=list)

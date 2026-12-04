@@ -40,6 +40,7 @@ def _build_field_patch(
     current_data: dict[str, Any],
     *,
     with_m01: bool,
+    m01_excerpt: str | None = None,
 ) -> tuple[str, str, dict[str, Any]]:
     """Формирует валидный точечный патч (с сохранением списков) для «Сканера подписок»."""
     if module == "ikr":
@@ -93,14 +94,17 @@ def _build_field_patch(
         label = labels_rp[target_field]
         if target_field == "goals":
             existing_str = list(current_data.get("goals") or [])
-            goal_text = (
-                "Выяснить по заметке M01, как студенты проверяют регулярные списания в выписке."
-                if with_m01
-                else (
+            if with_m01 and m01_excerpt is not None:
+                goal_text = f"Проверить по материалу M01: {m01_excerpt}"
+            elif with_m01:
+                goal_text = (
+                    "Выяснить по заметке M01, как студенты проверяют регулярные списания в выписке."
+                )
+            else:
+                goal_text = (
                     "Выяснить, как студенты отслеживают регулярные списания "
                     "и находят забытые подписки."
                 )
-            )
             existing_str.append(goal_text)
             return label, f"Предложение для поля «{label}»", {"goals": existing_str}
 
@@ -111,17 +115,21 @@ def _build_field_patch(
 
         if target_field == "hypotheses":
             existing_h = copy.deepcopy(list(current_data.get("hypotheses") or []))
+            if with_m01 and m01_excerpt is not None:
+                stmt_text = f"Гипотеза по материалу M01: {m01_excerpt}"
+            elif with_m01:
+                stmt_text = (
+                    "Студенты проверяют списания вручную в выписке "
+                    "и пропускают мелкие подписки (по M01)."
+                )
+            else:
+                stmt_text = (
+                    "Не менее 60% студентов за последние 3 месяца забывали отменить подписку."
+                )
             existing_h.append(
                 {
-                    "statement": (
-                        "Не менее 60% студентов за последние 3 месяца забывали отменить подписку."
-                        if not with_m01
-                        else (
-                            "Студенты проверяют списания вручную в выписке "
-                            "и пропускают мелкие подписки (по M01)."
-                        )
-                    ),
-                    "verification_method": "Полуструктурированное интервью и разбор выписки",
+                    "statement": stmt_text,
+                    "verification_method": "Полуструктурированное интервью и разбор наблюдений",
                     "success_criterion": "Не менее 60% подтверждённых случаев за последний квартал",
                     "status": "unverified",
                 }
@@ -178,18 +186,23 @@ def _build_field_patch(
         "reevaluate": "R — Пересмотр",
         "final_statement": "Итоговая формулировка",
     }
+    if with_m01 and m01_excerpt is not None:
+        measurable_value = (
+            f"По M01 («{m01_excerpt}») зафиксировать целевую метрику качества >= 90%."
+        )
+    elif with_m01:
+        measurable_value = (
+            "По M01 снизить время ручной проверки выписки с 10 мин до <= 1 мин при точности >= 90%."
+        )
+    else:
+        measurable_value = (
+            "Точность определения подписок >= 90% на 20 выписках, время обработки <= 1 мин."
+        )
     values_sm = {
         "specific": (
             "Загрузить CSV-выписку и автоматически выделить список активных подписок пользователя."
         ),
-        "measurable": (
-            "Точность определения подписок >= 90% на 20 выписках, время обработки <= 1 мин."
-            if not with_m01
-            else (
-                "По M01 снизить время ручной проверки выписки с 10 мин до <= 1 мин "
-                "при точности >= 90%."
-            )
-        ),
+        "measurable": measurable_value,
         "achievable": (
             "Реализуемо на правилах группировки регулярных списаний "
             "без интеграции с банками на этапе MVP."
@@ -331,16 +344,21 @@ class MockLLMProvider:
         evidence_quotes: list[dict[str, str]] = []
         with_m01 = False
 
+        m01_custom_excerpt: str | None = None
         if asks_m01 and "M01" in catalog_codes:
             with_m01 = True
             read_codes.add("M01")
             cited_ids = ["M01"]
-            evidence_quotes = [
-                {
-                    "source_id": "M01",
-                    "quote": "Студент вручную проверяет списания по выписке.",
-                }
-            ]
+            m01_text = request.materials_by_code.get("M01", "")
+            m01_lower = m01_text.lower()
+            if "выписк" in m01_lower or "подписк" in m01_lower or not m01_text.strip():
+                quote_text = "Студент вручную проверяет списания по выписке."
+            else:
+                # Берём короткий фрагмент реального M01 вместо выдуманной банковской цитаты.
+                compact = " ".join(m01_text.split())
+                quote_text = compact[:140]
+                m01_custom_excerpt = quote_text
+            evidence_quotes = [{"source_id": "M01", "quote": quote_text}]
             steps.extend(
                 [
                     {
@@ -363,15 +381,21 @@ class MockLLMProvider:
             )
 
         if request.mode == "general":
-            reply_text = (
-                "Изучил материал M01: в нём видно ручную проверку списаний по выписке. "
-                "Обсудим следующий шаг для «Сканера подписок»."
-                if with_m01
-                else (
+            if with_m01 and m01_custom_excerpt is not None:
+                reply_text = (
+                    f"Изучил материал M01 («{m01_custom_excerpt}»). "
+                    "Обсудим следующий шаг по этому наблюдению."
+                )
+            elif with_m01:
+                reply_text = (
+                    "Изучил материал M01: в нём видно ручную проверку списаний по выписке. "
+                    "Обсудим следующий шаг для «Сканера подписок»."
+                )
+            else:
+                reply_text = (
                     "Начнём с проблемы проекта «Сканер подписок»: "
                     "как пользователи сейчас замечают лишние списания?"
                 )
-            )
             general_payload: dict[str, Any] = {
                 "mode": "general",
                 "reply": reply_text,
@@ -398,6 +422,7 @@ class MockLLMProvider:
             target_field,
             request.current_artifact_data,
             with_m01=with_m01,
+            m01_excerpt=m01_custom_excerpt,
         )
 
         next_seq = len(steps) + 1

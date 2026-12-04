@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass
+from uuid import NAMESPACE_DNS, uuid5
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -14,6 +15,7 @@ from app.storage.models import Dialog, Material, Project, User, utc_now
 DEMO_EMAIL = "demo@dreamforge.local"
 DEMO_PASSWORD = "DemoPass123!"
 DEMO_NAME = "Демо-основатель"
+DEMO_PROJECT_ID = str(uuid5(NAMESPACE_DNS, "dreamforge.seed.scanner"))
 DEMO_PROJECT_TITLE = "Сканер подписок"
 DEMO_PROJECT_DESCRIPTION = (
     "Сервис автоматического поиска и учёта забытых платных подписок по банковским выпискам."
@@ -66,12 +68,20 @@ async def seed_demo_data(session_factory: async_sessionmaker[AsyncSession]) -> S
 
         project = await session.scalar(
             select(Project).where(
+                Project.id == DEMO_PROJECT_ID,
                 Project.owner_id == user.id,
-                Project.title == DEMO_PROJECT_TITLE,
             )
         )
         if project is None:
+            project = await session.scalar(
+                select(Project).where(
+                    Project.owner_id == user.id,
+                    Project.title == DEMO_PROJECT_TITLE,
+                )
+            )
+        if project is None:
             project = Project(
+                id=DEMO_PROJECT_ID,
                 owner_id=user.id,
                 title=DEMO_PROJECT_TITLE,
                 description=DEMO_PROJECT_DESCRIPTION,

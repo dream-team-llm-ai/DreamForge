@@ -108,11 +108,14 @@ async def test_auth_register_login_me_and_errors(app: FastAPI, client: AsyncClie
     assert ok_login.status_code == 200
     assert ok_login.json()["user"]["id"] == user_id
 
-    # 7. GET /me с валидным токеном -> 200.
+    # 7. GET /me с валидным токеном -> 200 и UTC-метка времени.
     me_resp = await client.get("/api/v1/auth/me", headers=_auth_headers(token))
     assert me_resp.status_code == 200
-    assert me_resp.json()["id"] == user_id
-    assert me_resp.json()["email"] == "user.mixed@example.com"
+    me_data = me_resp.json()
+    assert me_data["id"] == user_id
+    assert me_data["email"] == "user.mixed@example.com"
+    assert me_data["created_at"].endswith(("Z", "+00:00"))
+    assert datetime.fromisoformat(me_data["created_at"]).tzinfo == UTC
 
     # 8. Просроченный JWT -> 401 AUTH_TOKEN_EXPIRED.
     expired_token = jwt.encode(
@@ -184,10 +187,14 @@ async def test_project_crud_patch_and_foreign_isolation(
     listed_ids = [item["id"] for item in list_resp.json()]
     assert listed_ids == [p1_id, p2_id]
 
-    # GET /{id}
+    # GET /{id} + проверка сохранения UTC в timestamp после чтения из SQLite.
     get_resp = await client.get(f"/api/v1/projects/{p1_id}", headers=_auth_headers(owner_token))
     assert get_resp.status_code == 200
-    assert get_resp.json()["title"] == "Сканер подписок"
+    proj_data = get_resp.json()
+    assert proj_data["title"] == "Сканер подписок"
+    for ts_field in ("created_at", "updated_at"):
+        assert proj_data[ts_field].endswith(("Z", "+00:00"))
+        assert datetime.fromisoformat(proj_data[ts_field]).tzinfo == UTC
 
     # PATCH: unset description сохраняет прежнее значение, unset title сохраняет title.
     patch_title = await client.patch(

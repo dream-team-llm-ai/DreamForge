@@ -70,7 +70,15 @@ def create_app(
     app_instance.state.engine = engine
     app_instance.state.session_factory = session_factory
     app_instance.state.locks = RuntimeLocks()
-    app_instance.state.llm_provider = llm_provider or MockLLMProvider()
+    if llm_provider is None:
+        if resolved_settings.llm_provider != "mock":
+            raise RuntimeError(
+                "Провайдер gigachat подключается в Sprint 1; "
+                "для Stage 1 используйте LLM_PROVIDER=mock"
+            )
+        app_instance.state.llm_provider = MockLLMProvider()
+    else:
+        app_instance.state.llm_provider = llm_provider
 
     # Порядок add_middleware: BodySizeLimitMiddleware добавляется первым, чтобы
     # CORSMiddleware оборачивал его снаружи и добавлял CORS-заголовки даже на 413.
@@ -104,4 +112,10 @@ def create_app(
     return app_instance
 
 
-app = create_app()
+def __getattr__(name: str) -> FastAPI:
+    """Лениво создаёт app при обращении ASGI-сервера к app.main:app."""
+    if name == "app":
+        instance = create_app()
+        globals()["app"] = instance
+        return instance
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -9,7 +9,6 @@ from app.core.concurrency import RuntimeLocks
 from app.core.errors import COMMON_ERROR_RESPONSES
 from app.core.security import CurrentUserDep
 from app.llm.base import LLMProvider
-from app.llm.mock import MockLLMProvider
 from app.schemas.artifact import ArtifactModule
 from app.schemas.dialog import (
     DialogCreateRequest,
@@ -35,11 +34,8 @@ def _get_locks(request: Request) -> RuntimeLocks:
 
 
 def _get_llm_provider(request: Request) -> LLMProvider:
-    """Возвращает провайдера LLM из app.state либо MockLLMProvider по умолчанию."""
-    provider = getattr(request.app.state, "llm_provider", None)
-    if provider is None:
-        return MockLLMProvider()
-    return cast(LLMProvider, provider)
+    """Возвращает провайдера LLM из app.state."""
+    return cast(LLMProvider, request.app.state.llm_provider)
 
 
 SettingsDep = Annotated[Settings, Depends(_get_settings)]

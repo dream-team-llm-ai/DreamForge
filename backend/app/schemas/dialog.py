@@ -65,7 +65,7 @@ class SendMessageRequest(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
     mode: TrainerMode
     active_field: str | None = None
-    material_ids: list[str] | None = None
+    material_ids: list[str] | None = Field(default=None, max_length=20)
 
     @field_validator("client_message_id", "content")
     @classmethod
@@ -138,6 +138,7 @@ class TurnOut(BaseModel):
 
     user_message: UserMessageOut
     assistant_message: AssistantMessageOut | None = None
+    run_status: Literal["running", "succeeded", "failed"] | None = None
 
 
 class SendMessageResponse(BaseModel):

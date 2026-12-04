@@ -20,7 +20,7 @@ def build_openapi_schema() -> dict[str, Any]:
         llm_env="dev",
         llm_provider="mock",
         database_url="sqlite+aiosqlite:///./_openapi_export_unused.sqlite",
-        jwt_secret="openapi-export-secret-key-32-bytes",
+        jwt_secret="openapi-schema-generation-secret-32bytes",
     )
     app_instance = create_app(settings=settings)
     return app_instance.openapi()

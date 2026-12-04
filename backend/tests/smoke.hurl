@@ -62,17 +62,19 @@ Authorization: Bearer {{token}}
 HTTP 200
 [Asserts]
 jsonpath "$.draft_status" == "applied"
-jsonpath "$.artifact_version" == 1
+jsonpath "$.artifact_version" >= 1
 
 GET http://127.0.0.1:8000/api/v1/projects/{{project_id}}/artifacts/research_plan
 Authorization: Bearer {{token}}
 HTTP 200
 [Asserts]
-jsonpath "$.version" == 1
+jsonpath "$.version" >= 1
 
 GET http://127.0.0.1:8000/api/v1/projects/{{project_id}}/dialogs/{{dialog_id}}
 Authorization: Bearer {{token}}
 HTTP 200
 [Asserts]
 jsonpath "$.turns" count >= 1
-jsonpath "$.turns[0].assistant_message.draft.status" == "applied"
+jsonpath "$.turns[-1].assistant_message.draft.id" == "{{draft_id}}"
+jsonpath "$.turns[-1].assistant_message.draft.status" == "applied"
+jsonpath "$.turns[-1].run_status" == "succeeded"

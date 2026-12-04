@@ -1,13 +1,13 @@
 """Тесты Wave 0: health, SQLite WAL, единые ошибки, лимит тела запроса и CORS при 500."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 
 import jwt
 import pytest
 from fastapi import APIRouter, FastAPI
 from httpx import AsyncClient
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import text
 
 from app.config import Settings
@@ -21,6 +21,7 @@ from app.core.security import (
     hash_password,
     verify_password,
 )
+from app.main import create_app
 from app.storage.database import begin_immediate, get_owned_project, reap_stale_runs
 from app.storage.models import AgentRun, Project, User, utc_now
 from tests.conftest import ClientOpener
@@ -292,3 +293,23 @@ async def test_current_user_dependency(app_client_factory: ClientOpener) -> None
         )
         assert authed.status_code == 200
         assert authed.json() == {"id": "u-me", "email": "me@example.com"}
+
+
+def test_settings_reject_placeholder_jwt_and_fail_fast_non_mock(
+    test_settings_factory: Callable[..., Settings],
+) -> None:
+    """Отклоняет заглушки JWT_SECRET и падает при старте на неподключённом провайдере."""
+    with pytest.raises(ValidationError):
+        Settings(jwt_secret="change-me-at-least-32-bytes-secret-key")
+    with pytest.raises(ValidationError):
+        Settings(jwt_secret="short-secret")
+
+    base = test_settings_factory()
+    non_mock = Settings(
+        llm_env=base.llm_env,
+        llm_provider="gigachat",
+        database_url=base.database_url,
+        jwt_secret=base.jwt_secret,
+    )
+    with pytest.raises(RuntimeError, match="Sprint 1"):
+        create_app(settings=non_mock)

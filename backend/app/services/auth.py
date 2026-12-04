@@ -1,5 +1,6 @@
 """Сервисный слой регистрации и входа пользователей."""
 
+from pwdlib import PasswordHash
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -10,6 +11,9 @@ from app.core.security import create_access_token, hash_password, verify_passwor
 from app.schemas.auth import AuthTokenResponse, LoginRequest, RegisterRequest, UserOut
 from app.storage.database import begin_immediate
 from app.storage.models import User
+
+# Фиктивный хэш выравнивает время ответа при входе с несуществующим email.
+_DUMMY_PASSWORD_HASH = PasswordHash.recommended().hash("dummy-timing-shield-password")
 
 
 async def register_user(
@@ -62,7 +66,9 @@ async def login_user(
     """Аутентифицирует пользователя по email и паролю в короткой read-сессии."""
     normalized_email = payload.email.strip().lower()
     user = await session.scalar(select(User).where(User.email == normalized_email))
-    if user is None or not await verify_password(payload.password, user.password_hash):
+    target_hash = user.password_hash if user is not None else _DUMMY_PASSWORD_HASH
+    password_ok = await verify_password(payload.password, target_hash)
+    if user is None or not password_ok:
         raise AppError(
             code="AUTH_INVALID_CREDENTIALS",
             message="Неверный email или пароль",

@@ -126,6 +126,14 @@ def _validate_draft(
                 message="При scope='full' поле target_field должно быть null",
                 status_code=502,
             )
+        for key, new_value in draft.patch.items():
+            if key in allowed_keys:
+                _validate_list_diff_guard(
+                    draft.artifact_type,
+                    key,
+                    current_artifact_data.get(key),
+                    new_value,
+                )
         candidate_data.update(copy.deepcopy(draft.patch))
 
     try:

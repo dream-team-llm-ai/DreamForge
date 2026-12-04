@@ -376,3 +376,27 @@ def test_parse_list_diff_guard_protects_siblings_and_allows_addition() -> None:
     )
     assert ok.draft is not None
     assert len(ok.draft.patch["hypotheses"]) == 4
+
+    # 4. scope='full' также не имеет права удалять/затирать существующие списки (502).
+    full_wipe = _envelope_json(
+        {
+            "mode": "research_plan",
+            "draft": {
+                "artifact_type": "research_plan",
+                "scope": "full",
+                "target_field": None,
+                "target_label": None,
+                "summary": "Сброс гипотез",
+                "patch": {"hypotheses": []},
+            },
+        }
+    )
+    with pytest.raises(AppError) as full_exc:
+        parse_and_validate_envelope(
+            raw_text=full_wipe,
+            requested_mode="research_plan",
+            read_source_codes=set(),
+            current_artifact_data=current_data,
+        )
+    assert full_exc.value.status_code == 502
+    assert full_exc.value.code == "LLM_INVALID_JSON"

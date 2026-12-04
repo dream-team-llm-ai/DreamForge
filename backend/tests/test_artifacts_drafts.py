@@ -12,7 +12,17 @@ from app.llm.base import LLMRequest, LLMResult
 from app.llm.mock import MockLLMProvider
 from app.seed import DEMO_EMAIL, seed_demo_data
 from app.storage.database import begin_immediate
-from app.storage.models import AgentRun, Dialog, Material, Message, Project, User, utc_now
+from app.storage.models import (
+    AgentRun,
+    Artifact,
+    ArtifactVersion,
+    Dialog,
+    Material,
+    Message,
+    Project,
+    User,
+    utc_now,
+)
 
 
 async def _register_and_create_project(
@@ -277,6 +287,7 @@ async def test_failures_retries_and_source_validation(
     )
     assert len(pending_detail.json()["turns"]) == 1
     assert pending_detail.json()["turns"][0]["assistant_message"] is None
+    assert pending_detail.json()["turns"][0]["run_status"] == "failed"
 
     # Повтор с другим payload на тот же client_message_id -> 409 CLIENT_MESSAGE_ID_CONFLICT.
     conflict = await client.post(
@@ -356,6 +367,7 @@ async def test_failures_retries_and_source_validation(
         headers=_headers(token),
     )
     assert len(after_retry_detail.json()["turns"]) == 1
+    assert after_retry_detail.json()["turns"][0]["run_status"] == "succeeded"
 
     # #badjson -> 502 LLM_INVALID_JSON
     badjson = await client.post(
@@ -681,3 +693,203 @@ async def test_seed_demo_data_idempotency(app: FastAPI) -> None:
         assert len(dialogs) == 1
         assert len(materials) == 1
         assert materials[0].code == "M01"
+
+
+async def test_review_regressions_versions_concurrent_apply_history_and_custom_m01(
+    app: FastAPI,
+    client: AsyncClient,
+) -> None:
+    """Проверяет доп. кейсы ревью: версии, гонку apply, history, M01, 409/404 и rename-сид."""
+    owner_token, project_id = await _register_and_create_project(client, email="rev@example.com")
+    other_token, other_project_id = await _register_and_create_project(
+        client, email="rev2@example.com"
+    )
+
+    # 1. Кастомный M01 не должен получать выдуманную банковскую цитату.
+    custom_note = "Курьеры жалуются на задержки маршрутизации во время ливня."
+    mat = await client.post(
+        f"/api/v1/projects/{project_id}/materials",
+        headers=_headers(owner_token),
+        json={"title": "Отзыв курьера", "kind": "note", "content": custom_note},
+    )
+    assert mat.status_code == 201
+
+    dlg = await client.get(
+        f"/api/v1/projects/{project_id}/modules/research_plan/dialog",
+        headers=_headers(owner_token),
+    )
+    dialog_id = dlg.json()["id"]
+
+    # Недопустимый active_field -> 422 VALIDATION_ERROR.
+    bad_field = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(owner_token),
+        json={
+            "client_message_id": "cm-bad-field",
+            "content": "Уточни поле",
+            "mode": "research_plan",
+            "active_field": "nonexistent",
+        },
+    )
+    assert bad_field.status_code == 422
+
+    # Реальный M01 в evidence_quotes и патче без слов про выписку/подписки.
+    m01_turn = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(owner_token),
+        json={
+            "client_message_id": "cm-custom-m01",
+            "content": "Уточни гипотезы по заметке M01",
+            "mode": "research_plan",
+            "active_field": "hypotheses",
+        },
+    )
+    assert m01_turn.status_code == 200
+    quotes = m01_turn.json()["assistant_message"]["evidence_quotes"]
+    assert quotes == [{"source_id": "M01", "quote": custom_note}]
+    draft_id = m01_turn.json()["assistant_message"]["draft"]["id"]
+
+    # 2. Параллельный двойной клик asyncio.gather(apply, apply) -> ровно 1 ArtifactVersion.
+    res_a, res_b = await asyncio.gather(
+        client.post(
+            f"/api/v1/projects/{project_id}/drafts/{draft_id}/apply",
+            headers=_headers(owner_token),
+        ),
+        client.post(
+            f"/api/v1/projects/{project_id}/drafts/{draft_id}/apply",
+            headers=_headers(owner_token),
+        ),
+    )
+    assert res_a.status_code == 200 and res_b.status_code == 200
+    assert res_a.json() == res_b.json()
+    assert res_a.json()["artifact_version"] == 1
+
+    # Повторный apply и конфликтный DRAFT_STALE не плодят лишние строки в artifact_versions.
+    res_c = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{draft_id}/apply",
+        headers=_headers(owner_token),
+    )
+    assert res_c.status_code == 200
+
+    stale_turn = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(owner_token),
+        json={
+            "client_message_id": "cm-stale-draft",
+            "content": "Обнови цели",
+            "mode": "research_plan",
+            "active_field": "goals",
+        },
+    )
+    stale_draft_id = stale_turn.json()["assistant_message"]["draft"]["id"]
+    await client.put(
+        f"/api/v1/projects/{project_id}/artifacts/research_plan",
+        headers=_headers(owner_token),
+        json={"expected_version": 1, "data": {"goals": ["Цель 1"]}},
+    )
+    stale_apply = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{stale_draft_id}/apply",
+        headers=_headers(owner_token),
+    )
+    assert stale_apply.status_code == 409
+
+    async with app.state.session_factory() as session:
+        artifact = await session.scalar(
+            select(Artifact).where(
+                Artifact.project_id == project_id,
+                Artifact.module_type == "research_plan",
+            )
+        )
+        assert artifact is not None
+        versions = (
+            await session.scalars(
+                select(ArtifactVersion).where(ArtifactVersion.artifact_id == artifact.id)
+            )
+        ).all()
+        assert len(versions) == 2  # 1 (ai_draft) + 1 (manual PUT)
+
+    # 3. Кросс-проектный доступ: свой project_id + чужой draft_id -> 404 NOT_FOUND.
+    other_dlg = await client.get(
+        f"/api/v1/projects/{other_project_id}/modules/smarter/dialog",
+        headers=_headers(other_token),
+    )
+    other_turn = await client.post(
+        f"/api/v1/projects/{other_project_id}/dialogs/{other_dlg.json()['id']}/messages",
+        headers=_headers(other_token),
+        json={"client_message_id": "cm-other-1", "content": "S", "mode": "smarter"},
+    )
+    other_draft_id = other_turn.json()["assistant_message"]["draft"]["id"]
+
+    cross_apply = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{other_draft_id}/apply",
+        headers=_headers(owner_token),
+    )
+    assert cross_apply.status_code == 404
+    assert ErrorResponse.model_validate(cross_apply.json()).error.code == "NOT_FOUND"
+
+    # 4. Spy-тест: незавершённый/упавший ход НЕ попадает в LLMRequest.history.
+    fail_resp = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(owner_token),
+        json={"client_message_id": "cm-fail-hist", "content": "Сделай #timeout", "mode": "ikr"},
+    )
+    assert fail_resp.status_code == 504
+
+    captured_histories: list[list[dict[str, str]]] = []
+
+    class _SpyHistoryProvider(MockLLMProvider):
+        async def generate(self, request: LLMRequest) -> LLMResult:
+            captured_histories.append(list(request.history))
+            return await super().generate(request)
+
+    app.state.llm_provider = _SpyHistoryProvider()
+    ok_after_fail = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(owner_token),
+        json={"client_message_id": "cm-ok-hist", "content": "Сделай ИКР", "mode": "ikr"},
+    )
+    assert ok_after_fail.status_code == 200
+    assert len(captured_histories) == 1
+    assert all("#timeout" not in item["content"] for item in captured_histories[0])
+    app.state.llm_provider = MockLLMProvider()
+
+    # 5. Finalizer 409 GENERATION_IN_PROGRESS при не-таймаутной отмене run до Фазы 2.
+    class _CancelRaceProvider(MockLLMProvider):
+        async def generate(self, request: LLMRequest) -> LLMResult:
+            async with begin_immediate(app.state.session_factory) as session:
+                await session.execute(
+                    update(AgentRun)
+                    .where(
+                        AgentRun.dialog_id == dialog_id,
+                        AgentRun.client_message_id == "cm-cancel-race",
+                        AgentRun.status == "running",
+                    )
+                    .values(status="failed", error_code="LLM_CANCELLED", finished_at=utc_now())
+                )
+            return await super().generate(request)
+
+    app.state.llm_provider = _CancelRaceProvider()
+    cancel_race = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(owner_token),
+        json={"client_message_id": "cm-cancel-race", "content": "Отмена", "mode": "ikr"},
+    )
+    assert cancel_race.status_code == 409
+    assert ErrorResponse.model_validate(cancel_race.json()).error.code == "GENERATION_IN_PROGRESS"
+    app.state.llm_provider = MockLLMProvider()
+
+    # 6. Повторный seed после переименования демо-проекта не создаёт дубль проекта.
+    first_seed = await seed_demo_data(app.state.session_factory)
+    async with begin_immediate(app.state.session_factory) as session:
+        await session.execute(
+            update(Project)
+            .where(Project.id == first_seed.project_id)
+            .values(title="Переименованный сканер")
+        )
+    second_seed = await seed_demo_data(app.state.session_factory)
+    assert second_seed.project_id == first_seed.project_id
+    async with app.state.session_factory() as session:
+        demo_projects = (
+            await session.scalars(select(Project).where(Project.owner_id == first_seed.user_id))
+        ).all()
+        assert len(demo_projects) == 1

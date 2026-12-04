@@ -16,6 +16,7 @@ from app.core.errors import AppError
 from app.llm.base import LLMProvider, LLMRequest, MaterialCatalogItem
 from app.llm.parser import parse_and_validate_envelope
 from app.schemas.artifact import (
+    ARTIFACT_TOP_LEVEL_KEYS,
     ArtifactModule,
     compute_artifact_status,
     validate_artifact_data,
@@ -353,18 +354,37 @@ async def get_dialog_detail(
     owner_id: str,
     dialog_id: str,
 ) -> DialogDetailOut:
-    """Возвращает детальную ленту ходов диалога, включая незавершённый user-запрос."""
-    dialog = await _get_owned_dialog(session, project_id, dialog_id, owner_id)
-    msg_stmt = (
-        select(Message)
-        .where(Message.dialog_id == dialog_id)
-        .order_by(Message.created_at.asc(), Message.id.asc())
-    )
-    messages = (await session.scalars(msg_stmt)).all()
+    """Возвращает детальную ленту ходов диалога из единого снимка чтения."""
+    async with session.begin():
+        dialog = await _get_owned_dialog(session, project_id, dialog_id, owner_id)
+        msg_stmt = (
+            select(Message)
+            .where(Message.dialog_id == dialog_id)
+            .order_by(Message.created_at.asc(), Message.id.asc())
+        )
+        messages = (await session.scalars(msg_stmt)).all()
 
-    draft_stmt = select(AiDraft).where(AiDraft.dialog_id == dialog_id)
-    drafts = (await session.scalars(draft_stmt)).all()
+        draft_stmt = select(AiDraft).where(AiDraft.dialog_id == dialog_id)
+        drafts = (await session.scalars(draft_stmt)).all()
+
+        run_stmt = (
+            select(AgentRun)
+            .where(AgentRun.dialog_id == dialog_id)
+            .order_by(AgentRun.attempt_no.desc(), AgentRun.created_at.desc())
+        )
+        runs = (await session.scalars(run_stmt)).all()
+
     drafts_by_msg: dict[str, AiDraft] = {draft.message_id: draft for draft in drafts}
+    latest_run_status: dict[str, Literal["running", "succeeded", "failed"]] = {}
+    for run in runs:
+        if run.client_message_id not in latest_run_status and run.status in {
+            "running",
+            "succeeded",
+            "failed",
+        }:
+            latest_run_status[run.client_message_id] = cast(
+                Literal["running", "succeeded", "failed"], run.status
+            )
 
     assistant_by_reply_to: dict[str, Message] = {}
     for msg in messages:
@@ -381,10 +401,16 @@ async def get_dialog_detail(
             if assistant_msg is not None
             else None
         )
+        run_status: Literal["running", "succeeded", "failed"] | None = (
+            latest_run_status.get(msg.client_message_id) if msg.client_message_id else None
+        )
+        if run_status is None and assistant_out is not None:
+            run_status = "succeeded"
         turns.append(
             TurnOut(
                 user_message=_to_user_message_out(msg),
                 assistant_message=assistant_out,
+                run_status=run_status,
             )
         )
 
@@ -408,6 +434,16 @@ async def send_message(
 ) -> SendMessageResponse:
     """Выполняет ход ИИ-тренера с идемпотентностью, блокировками и 2-фазной записью."""
     norm_content, norm_mode, norm_active_field, norm_material_ids = _normalize_send_payload(payload)
+    if (
+        norm_mode != "general"
+        and norm_active_field is not None
+        and norm_active_field not in ARTIFACT_TOP_LEVEL_KEYS[norm_mode]
+    ):
+        raise AppError(
+            code="VALIDATION_ERROR",
+            message=f"Недопустимое поле active_field='{norm_active_field}' для режима {norm_mode}",
+            status_code=422,
+        )
 
     # Быстрый путь проверки владения, материалов и готового ответа до lock и очереди LLM.
     async with session_factory() as session:
@@ -452,7 +488,11 @@ async def send_message(
         async with begin_immediate(session_factory) as session:
             await reap_stale_runs(session, settings.stale_run_seconds)
             project = await get_owned_project(session, project_id, owner_id)
-            await _get_owned_dialog(session, project_id, dialog_id, owner_id)
+            dialog_check = await session.scalar(
+                select(Dialog.id).where(Dialog.id == dialog_id, Dialog.project_id == project_id)
+            )
+            if dialog_check is None:
+                raise AppError(code="NOT_FOUND", message="Диалог не найден", status_code=404)
             await _validate_project_materials(session, project_id, norm_material_ids)
 
             user_msg = await session.scalar(
@@ -587,6 +627,7 @@ async def send_message(
                     active_field=norm_active_field,
                     requested_material_ids=norm_material_ids,
                     available_materials=catalog,
+                    materials_by_code={mat.code: mat.content for mat in materials},
                     current_artifact_data=copy.deepcopy(current_artifact_data),
                     current_artifact_version=current_artifact_version,
                     history=history,
