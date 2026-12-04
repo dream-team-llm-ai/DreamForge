@@ -1,40 +1,41 @@
-# 0005. Контракт JSON-first для ИИ-тренера и 3-провайдерный LLM-шлюз
+# 0005. Контракт JSON-first для ИИ-агента и шлюз провайдеров (GigaChat PERS → Cloud.ru)
 
 > [!NOTE]
-> ADR о протоколе взаимодействия с ИИ и провайдерах модели к защите 05.12.2026. Частично заменяет транспортную часть (SSE-поток диалога) и выбор единственного провайдера в принятом [ADR 0002](0002-backend-stack.md).
+> ADR о протоколе взаимодействия с ИИ-агентом, инструментах и провайдерах модели (Экватор 05.12.2026 → Финал). Частично заменяет транспортную часть (ранний SSE-поток) и выбор единственного провайдера в принятом [ADR 0002](0002-backend-stack.md). Обновлён 05.12.2026 по итогам архитектурного аудита и исследования первоисточников (Deep Research).
 
 - **Статус:** предложено
-- **Дата:** 2026-12-04
+- **Дата:** 2026-12-05
 - **Затронутые роли:** backend, frontend, ai
 
 ## Контекст
 
-Принятый [ADR 0002](0002-backend-stack.md) заложил потоковый SSE-чат и отдельный JSON-вызов для артефактов через один внешний OpenAI-compatible API. После анализа пакета AI-инженера от 02.12, просмотра актуальных 13 экранов `1280×732` и 5 hi-fi фреймов `1440×1024` в Figma и уточнения условий локальной отладки выявились три ограничения:
+Принятый [ADR 0002](0002-backend-stack.md) заложил потоковый SSE-чат через внешний OpenAI-compatible API. После анализа пакета AI-инженера, актуальных 14 экранов `1280×732` + 4 hi-fi фреймов `1440×1024` в Figma, утверждения стека frontend (**React + TypeScript + Vite SPA**), требования реализовать **полноценного ИИ-агента** (а не линейную LLM-цепочку) и исследования первоисточников выявлены ключевые ограничения:
 
-1. **Единый ход в Figma (ответ + вопросы + кнопка «✓ Применить»):** интерфейс ожидает в одном ответе тренера текстовый совет, уточняющие вопросы и готовый черновик (включая точечный патч одного поля `scope="field"`, как на экране `SMARTER`), который сохраняется только после подтверждения пользователем. Поток SSE нельзя провалидировать по JSON-схеме и проверить ссылки `cited_source_ids` до конца генерации.
-2. **Жёсткий дедлайн Экватора (05.12.2026):** два отдельных вызова LLM на каждый шаг и поддержка SSE на клиенте усложняют интеграцию frontend/backend без выигрыша для демо.
-3. **Разные среды выполнения для LLM:** локальное тестирование идёт через **прямой Sber GigaChat API** (`GIGACHAT_API_PERS`: OAuth 2.0 с токеном на 30 мин, глобальный лимит 1 одновременного запроса, сертификаты Минцифры и отсутствие гарантии OpenAI `response_format`), пилот/демо планируется на **Cloud.ru Foundation Models** (`GigaChat-3-Pro` / резерв `DeepSeek V4.1 Flash`), а для автотестов и страховки на защите нужен детерминированный `mock`.
+1. **Полноценный агент + HITL («✓ Применить»):** интерфейс ожидает в одном ходе ответ, наводящие вопросы, наблюдаемые шаги `agent_steps` и валидный черновик `draft` (подтверждаемый пользователем с проверкой `base_revisions_json` / `409 DRAFT_STALE`). При этом для проверки реальной агентности тексты материалов нельзя заранее инжектить в контекст — модель должна сама выбирать чтение по лёгкому каталогу `available_materials`.
+2. **Особенности прямого Sber GigaChat PERS (Этап 1):** рабочий хост `https://api.giga.chat/v1`, OAuth `:9443/api/v2/oauth` (`expires_at` нормализуется из мс/с), ровно `1` поток на аккаунт (`asyncio.Semaphore(1)`), сертификаты Минцифры (`Root` + `Sub CA`), `messages[0]` строго неизменный `system`, нативный `functions` + `functions_state_id`, отсутствие гарантии OpenAI `json_object`, а также несовместимость `gigachat 0.2.4` / `pydantic.v1` / `langchain-gigachat` с `Python 3.14` и `Semaphore(1)`.
+3. **Масштабирование на Cloud.ru (Этап 2 — Финал):** миграция на OpenAI-compatible `https://foundation-models.api.cloud.ru/v1` (`ai-sage/GigaChat3-10B-A1.8B`, `ai-sage/GigaChat3.5-432B-A28B`, `deepseek-ai/DeepSeek-V4-Flash`, до 20 параллельных запросов на орг.) должна проходить без переписывания ядра агента и контракта UI.
 
 ## Варианты
 
-1. **Оставить SSE + 2 раздельных вызова LLM и только OpenAI-compatible (как в раннем наброске ADR 0002)**
-   - *Плюсы:* потоковый вывод текста буква за буквой.
-   - *Минусы:* лишний цикл вызовов LLM (выше расход лимита 500 ₽), сложнее валидация источников и идемпотентность карточек «Применить», невозможность локальных тестов на прямом Sber GigaChat API без костылей.
-2. **JSON-first контракт + 3-провайдерный LLM-шлюз (выбран)**
-   - *Плюсы:* 1 вызов LLM на ход, единая Pydantic-валидация конверта и проверка ID источников до показа пользователю, поддержка точечного и полного применения черновиков, асинхронный `TokenManager` + `Semaphore(1)` для прямого GigaChat API локально, Cloud.ru для демо и `mock` для `pytest`/страховки.
-   - *Минусы:* пользователь видит ответ целиком после завершения запроса (нивелируется индикатором ожидания и общим дедлайном хода `90 с`).
+1. **Тяжёлые фреймворки (`LangChain` + `langchain-gigachat` / `gigachat` SDK) с этапа PERS**
+   - *Плюсы:* готовые абстракции цепочек.
+   - *Минусы:* дефект `pydantic.v1` на Python 3.14 (`gigachat#89`), баги structured output (`#73`, `#39`), скрытые ретраи SDK, ломающие `Semaphore(1)` и аудит, несовместимый `httpx2` и смешение транспорта OAuth/CA.
+2. **Тонкий `AgentRunner` поверх `httpx==0.29.0` + JSON-first (с переходом к `PydanticAI` / SSE на Финале) (выбран)**
+   - *Плюсы:* чистый контроль `Semaphore(1)`, `retries=0` в транспорте (`401` refresh отдельно), `max_model_requests = 3` (1: `functions`, 2: ответ, 3: резервный repair после `validate_draft`), дедлайн `75–90 с`, `GIGACHAT_CANCEL_COOLDOWN_SEC`, защита через nonce-разделители и `agent_runs`/`agent_steps`/`ai_call_logs`. Подмена одного `LLMProvider` выводит на Cloud.ru, а поверх тех же `AgentStreamEvent` подключается SSE на Финале.
+   - *Минусы:* до подключения SSE на Финале Vite-клиент ждёт завершённый JSON или поллит при `409 GENERATION_IN_PROGRESS` после F5 (клиентский таймаут `>= 105 с`).
 
 ## Решение
 
-1. **На этап Экватора закрепить протокол JSON-first** (ответ `POST /api/v1/projects/{id}/dialogs/{dialog_id}/messages` возвращает `application/json` с полями `reply`, `questions`, `quick_replies`, `cited_source_ids` и опциональным `draft`), а подтверждение изменений вынести в атомарный `POST /api/v1/projects/{id}/drafts/{draft_id}/apply` (`base_version` + статус `applying` против двойных кликов). Потоковый SSE-стриминг переносится в этап после Экватора как опциональное улучшение.
-2. **Выделить единый шлюз `app/llm/gateway.py` с тремя провайдерами** (провайдеры возвращают только сырой `LLMResult`, а извлечение JSON через `JSONDecoder.raw_decode`, Pydantic-валидация, 1 repair-повтор, дедлайн `90 с`, контроль бюджета и запись `ai_call_logs` реализованы единообразно в шлюзе и парсере):
-   - `gigachat` — прямой Sber GigaChat API (`OAuth` `ngw.devices.sberbank.ru:9443/api/v2/oauth`, `expires_at` в мс, `GIGACHAT_CA_BUNDLE_FILE`, глобальный `asyncio.Semaphore(1)`);
-   - `openai_compat` — Cloud.ru OpenAI-compatible API (`GigaChat-3-Pro` / `DeepSeek V4.1 Flash`, `Semaphore(N)`);
-   - `mock` — детерминированный провайдер для `pytest`, CI и страховки на демо.
-3. **Базовые решения из ADR 0002 сохраняются в силе:** `Python 3.12+`, `FastAPI`, `Pydantic v2`, `SQLAlchemy 2.x`, `SQLite (WAL, --workers 1)`, `pwdlib[argon2]`, `PyJWT`.
+1. **Закрепить протокол JSON-first + агентный runtime `AgentRunner` (~350 строк на `httpx==0.29.0`) без `LangChain` и `gigachat` SDK на этапе PERS.** Переход на `PydanticAI` (`2.78.0`) / `LangGraph` и потоковый SSE (`AgentStreamEvent` с `Last-Event-ID`) выполняется на этапе Финала после миграции на Cloud.ru (подтверждается в `ADR 0004`).
+2. **Разделить доменное ядро `app/agent/` и транспорт `app/llm/`:**
+   - стартовый контекст содержит только лёгкий каталог `available_materials` (без текстов); read-tools (`get_materials`, `search_materials`, `get_artifact`) оборачивают выдачу в nonce-разделители; локальный `validate_draft` проверяет схему, `cited_source_ids` и diff-гард списков;
+   - лимит **`max_model_requests = 3`** (отдельно от `401` refresh), дедлайн **`75–90 с`**, гибридный Sber `functions` + `functions_state_id` (`function_call="none"` + `X-Session-ID` на Шаге 2) с fallback на JSON-роутер по итогам `PERS-spike`;
+   - провайдеры: `gigachat` (`https://api.giga.chat/v1`, `Semaphore(1)`), `mock` (сценарный агентный адаптер + `pytest`), `openai_compat` (Cloud.ru `Semaphore(16)` на Финал);
+   - транзакционный HITL: композитный `base_revisions_json` снимается при сборке контекста; `apply` исполняется в одной транзакции `BEGIN IMMEDIATE` (`409 DRAFT_STALE`).
+3. **Инфраструктурная база (совместно с ADR 0002):** `Python 3.12` в VPS/CI (локально 3.12 или 3.14 с `fastapi>=0.165.0`, `pydantic>=2.14.0`), `SQLAlchemy 2.x (async)`, `SQLite WAL + FTS5` (`--workers 1`) на Этапе 1 → `PostgreSQL + asyncpg + pgvector` на Финал, `pwdlib[argon2]`, `PyJWT`.
 
 ## Последствия
 
-- **Для `backend`:** единая архитектура `app/llm/` без блокирующего sync SDK, защита от гонок и утечек бюджета, 100% покрытие бизнес-логики тестами в `mock`.
-- **Для `frontend`:** не нужно реализовывать `fetch` + `ReadableStream` для SSE к 05.12 — используются обычные JSON-запросы, карточка «✓ Применить» / «Отклонить» работает поверх `draft.id`, а для интеграции доступен ранний `mock`-стенд с `/docs`.
-- **Для `ai`:** системные промпты и проверки (кейсы 01–12) опираются на единый JSON-конверт из [contracts/backend-ai.md](../../contracts/backend-ai.md) и [backend/docs/ai-engineer-package-v2.md](../../backend/docs/ai-engineer-package-v2.md).
+- **Для `backend`:** предсказуемый, тестируемый в `mock` контур `app/agent/` + `app/llm/`, совместимость с Windows 3.14 и Linux 3.12, единые таблицы `agent_runs`/`agent_steps`/`ai_call_logs` (OTel GenAI) и обязательный 6-пробный `PERS-spike` до кода.
+- **Для `frontend` (React + TypeScript + Vite SPA):** стабильные DTO в `/openapi.json`, обязательный `expected_version` в `PUT`, `agent_steps` с Redaction, polling при `409 GENERATION_IN_PROGRESS` после F5 и плавный апгрейд до SSE на Финале.
+- **Для `ai` (`@salkaroo`):** обновление промптов v2.1 под инструменты и каталог `available_materials`, `E01–E10` (вкл. `pass^3 >= 85%` и педагогические рубрики `R1–R5` при миграции на Cloud.ru), оформление `ADR 0004` и заливка канона в `ai/prompts/` на `dev/docs`.
