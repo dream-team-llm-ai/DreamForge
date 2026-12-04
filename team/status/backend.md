@@ -87,3 +87,12 @@
 - Изменены контракты/решения: обновлён [contracts/backend-ai.md](../../contracts/backend-ai.md) (отказ от `target_index`/`number` в пользу полного списка в `scope="field"`, запрет `scope="field"` для `backlog`, снятие `base_version` при сборке контекста, проверка `cited_source_ids` по фактически переданным материалам, дедлайн `60 с`, `agent_steps`).
 - Нужно от других: @salkaroo — вернуть выбор библиотеки агента, версии, отчёт PERS-spike, tool-схемы и `ADR 0004` + закоммитить `ai/prompts/` на `dev/docs`; @adoroannegare — подтвердить 4 HTTP DTO и оформить `ADR 0003` (React + TS); @kirillku-02 — подтвердить порядок отсечения и выбор `?`.
 - Дальше: ждём ответа `@salkaroo` и команды на старт вертикального среза `backend/app/`.
+
+## 2026-12-05 — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано: по итогам Gemini Deep Research и 4-стороннего архитектурного аудита синхронизированы [backend/docs/ai-engineer-package-v2.md](../../backend/docs/ai-engineer-package-v2.md) (и `.docx`) и [backend/docs/backend-architecture-and-plan.md](../../backend/docs/backend-architecture-and-plan.md) (и `.docx`):
+  - закреплён тонкий `AgentRunner` поверх `httpx==0.29.0` (без `LangChain`/`gigachat` SDK на этапе PERS), `https://api.giga.chat/v1`, защитная нормализация `expires_at`, `GIGACHAT_CANCEL_COOLDOWN_SEC`, опциональный переход на `PydanticAI` / Cloud.ru на Финале;
+  - убран инжект текстов материалов — передаётся ленивый каталог `available_materials` + read-tools (`get_materials`, `search_materials`, `get_artifact`) с per-turn nonce-обёрткой;
+  - увеличен бюджет агента до `max_model_requests = 3` (отдельно от `401` refresh), дедлайн `75–90 с`, добавлены `E01–E10` + рубрики `R1–R5`, OTel-таблицы `agent_runs`/`agent_steps`/`ai_call_logs`, снят `UNIQUE(project_id, module_type)` с `dialogs` под `130:2`, добавлен `base_revisions_json`, 6-пробный `PERS-spike` (Шаг 0) и подтверждён стек React + TypeScript + Vite (SPA).
+- Изменены контракты/решения: обновлены [contracts/backend-ai.md](../../contracts/backend-ai.md) и [docs/decisions/0005-llm-json-contract-and-providers.md](../../docs/decisions/0005-llm-json-contract-and-providers.md).
+- Нужно от других: @salkaroo — одобрить 5 пунктов пакета v2, обновить промпты под tools/«нет материала» и `E01–E10`, оформить `ADR 0004` + `ai/prompts/`; @adoroannegare — `ADR 0003` (Vite SPA) и подтверждение DTO/polling; @kirillku-02 — утвердить `ADR 0005` и скоуп мокапа.
+- Дальше: ждём одобрения `@salkaroo` и команды на старт `PERS-spike` → `backend/app/`.
