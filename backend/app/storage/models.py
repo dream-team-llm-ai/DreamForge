@@ -1,0 +1,267 @@
+"""SQLAlchemy 2.0 ORM-модели таблиц Stage 1 для SQLite WAL."""
+
+from datetime import UTC, datetime
+from typing import Any
+from uuid import uuid4
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+def utc_now() -> datetime:
+    """Возвращает текущее время строго в часовом поясе UTC."""
+    return datetime.now(UTC)
+
+
+def generate_uuid() -> str:
+    """Генерирует строковый UUID4 для первичных ключей."""
+    return str(uuid4())
+
+
+class Base(DeclarativeBase):
+    """Базовый декларативный класс всех ORM-моделей."""
+
+
+class User(Base):
+    """Зарегистрированный пользователь системы."""
+
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    # Хранится строго в нижнем регистре для регистронезависимого поиска.
+    email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+
+class Project(Base):
+    """Проект пользователя, содержащий артефакты, материалы и диалоги."""
+
+    __tablename__ = "projects"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    owner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    onboarding_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    onboarding_completed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    backlog_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    next_material_no: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class Artifact(Base):
+    """Текущее состояние проектного артефакта (ИКР, План исследования, SMARTER)."""
+
+    __tablename__ = "artifacts"
+    __table_args__ = (
+        UniqueConstraint("project_id", "module_type", name="uq_artifacts_project_module"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    module_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="not_started", nullable=False)
+    current_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    data_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class ArtifactVersion(Base):
+    """Снимок версии артефакта при ручном сохранении или применении ИИ-черновика."""
+
+    __tablename__ = "artifact_versions"
+    __table_args__ = (
+        UniqueConstraint("artifact_id", "version_number", name="uq_artifact_versions_artifact_ver"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    artifact_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    data_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    source: Mapped[str] = mapped_column(String(32), nullable=False)
+    draft_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("ai_drafts.id", ondelete="SET NULL"), nullable=True
+    )
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+
+class Material(Base):
+    """Проектный текстовый материал (заметка или интервью) с кодом M01/R01."""
+
+    __tablename__ = "materials"
+    __table_args__ = (UniqueConstraint("project_id", "code", name="uq_materials_project_code"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    code: Mapped[str] = mapped_column(String(32), nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    kind: Mapped[str] = mapped_column(String(32), default="note", nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+
+class Dialog(Base):
+    """Диалог с ИИ-тренером (свободный или привязанный к модулю проекта)."""
+
+    __tablename__ = "dialogs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # Без уникального ограничения по (project_id, module_type) — допускается несколько диалогов.
+    module_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class Message(Base):
+    """Сообщение пользователя или ИИ-тренера в рамках диалога."""
+
+    __tablename__ = "messages"
+    __table_args__ = (
+        UniqueConstraint("dialog_id", "client_message_id", name="uq_messages_dialog_client_msg"),
+        UniqueConstraint("reply_to_id", name="uq_messages_reply_to"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    dialog_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("dialogs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    role: Mapped[str] = mapped_column(String(32), nullable=False)
+    mode: Mapped[str] = mapped_column(String(50), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    meta_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    client_message_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reply_to_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("messages.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+
+class AiDraft(Base):
+    """Предложенный ИИ-тренером черновик изменения артефакта."""
+
+    __tablename__ = "ai_drafts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    dialog_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("dialogs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    message_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("messages.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    mode: Mapped[str] = mapped_column(String(50), nullable=False)
+    artifact_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    draft_scope: Mapped[str] = mapped_column(String(32), nullable=False)
+    target_field: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    target_label: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    base_revisions_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    patch_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    cited_source_ids_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
+    applied_ref_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+
+class AgentRun(Base):
+    """Журнал выполнения хода ИИ-агента с защитой от конкурентных дублей."""
+
+    __tablename__ = "agent_runs"
+    __table_args__ = (
+        UniqueConstraint(
+            "dialog_id", "client_message_id", "attempt_no", name="uq_agent_runs_attempt"
+        ),
+        Index(
+            "uq_agent_runs_running",
+            "dialog_id",
+            "client_message_id",
+            unique=True,
+            sqlite_where=text("status = 'running'"),
+        ),
+        Index(
+            "uq_agent_runs_succeeded",
+            "dialog_id",
+            "client_message_id",
+            unique=True,
+            sqlite_where=text("status = 'succeeded'"),
+        ),
+    )
+
+    turn_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    dialog_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("dialogs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    owner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    client_message_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    attempt_no: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    active_stage: Mapped[str] = mapped_column(String(64), default="queued", nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    model_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    prompt_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="running", nullable=False)
+    model_requests_cnt: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    repair_triggered: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    injection_flagged: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    queue_wait_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_duration_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
