@@ -73,3 +73,9 @@
 - Сделано: план backend ([backend/docs/backend-architecture-and-plan.md](../../backend/docs/backend-architecture-and-plan.md) + `.docx`) актуализирован под свежие правки Figma (`92:212` 6 разделов + точечный патч элемента списка «Гипотеза 2», `124:2` прогресс `1 из 7` без блока итоговой цели, `130:2` история диалогов в `SMARTER`); документ зафиксирован как согласованный (позже подгоним под готовый `frontend`).
 - Нужно от других: ждём ответа @salkaroo по `ai-engineer-package-v2.docx` и `contracts/backend-ai.md`.
 - Дальше: ждём команды на старт кода `backend/app/`.
+
+## 2026-12-04 (промпты v2) — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано: от `@salkaroo` получено одобрение и пакет `DreamForge-prompts-v2`; промпты `system-v2.txt`, 6 режимных файлов и тест-кейсы `T01–T09` (`json-first-v2.json`) размещены в рабочей копии `backend/data/prompts/` (с адаптацией `research_plan-v2.txt` под 6 разделов Figma `92:212` и пометкой опциональности `final_statement` в `smarter-v2.txt`); обновлены `backend/docs/ai-engineer-package-v2.{md,docx}` и `backend/docs/backend-architecture-and-plan.{md,docx}` с ответами на 3 вопроса из передачи v2 (`cited_source_ids: []`, `target_field`/`target_label: null` при `scope="full"`, опциональный `id` задачи в `backlog` `upsert_items`).
+- Изменены контракты/решения: `contracts/backend-ai.md` переведён в статус согласованного `backend` и `ai` (`@salkaroo`).
+- Нужно от других: @salkaroo — зафиксировать канонические промпты в `ai/prompts/` на `dev/docs` и оформить ADR 0004; @adoroannegare — ADR 0003; @kirillku-02 — подтвердить 1 модуль из развилки `?` и п.8 (`sprint`); @shtukaturka228 — убрать случайный тестовый текстовый элемент на холсте Figma (`id=166:17`).
+- Дальше: ждём команды на старт кода `backend/app/` (Шаги 1–4a в `mock` + `/docs`, затем Шаг 4b на прямом GigaChat API и Cloud.ru).

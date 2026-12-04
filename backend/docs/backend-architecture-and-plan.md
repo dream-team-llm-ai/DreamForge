@@ -82,7 +82,7 @@ backend/
 │   └── api/
 │       └── v1/                  # health, auth, projects, artifacts, backlog, sprints, materials, dialogs, drafts
 ├── data/
-│   └── prompts/                 # Тексты промптов (из TXT от AI-инженера)
+│   └── prompts/                 # Промпты v2 (system-v2.txt, 6 режимов) и тесты T01–T09 (перенесены)
 ├── tests/
 │   ├── conftest.py              # Принудительно mock + блок сокетов + временная SQLite WAL + AsyncClient
 │   ├── test_gigachat_oauth.py   # Тест TokenManager (refresh на 30-й мин, expires_at мс, 401 retry) на httpx.MockTransport
@@ -161,11 +161,11 @@ backend/
    - `GIGACHAT_CA_BUNDLE_FILE`: сертификат Минцифры передаётся явно в `httpx.AsyncClient(verify=...)`; `verify=False` разрешён только в dev-режиме (при `LLM_ENV=prod` сервер не стартует без CA).
    - Блокировки: per-user `Lock` → `409 GENERATION_IN_PROGRESS` сразу; глобальный `Semaphore(1)` для `gigachat` → `asyncio.wait_for(..., 10s)` затем `429 LLM_BUSY`.
    - Единый дедлайн `LLM_TURN_DEADLINE_S=90`: не более 1 сетевого ретрая (если осталось `> 20 с`), не более 1 JSON-repair; `finish_reason="blacklist"` → `LLM_REFUSED` сразу; каждая попытка пишется в `ai_call_logs`.
-2. **Атомарный и безопасный `apply_draft`:**
+2. **Атомарный и безопасный `apply_draft` (с учётом ответов AI-инженеру по v2):**
    - Условный `UPDATE ai_drafts SET status='applying' WHERE id=? AND status='pending'` (`rowcount == 1`). Повторный параллельный или последовательный клик по уже `applied` черновику просто возвращает сохранённый результат без создания дубля.
    - Если `base_version != artifact.current_version` (студент успел отредактировать форму вручную) — возвращается `409 DRAFT_STALE`, чтобы не потерять ручные правки.
-   - Разделение целевых таблиц: `artifact` обновляет `artifacts` + пишет `artifact_versions`; `backlog` делает `upsert_items` с дедупликацией в `backlog_items`; `sprint` обновляет `sprints` и проверяет `backlog_item_ids ⊆ project_backlog` с пересчётом ёмкости в `sprint_service` (никаких фиктивных записей в `artifact_versions`).
-   - Точечный патч элемента списка: при `draft_scope="field"` для списковых разделов (например, обновление отдельной «Гипотеза 2» в `research_plan`) поддерживается точечная замена конкретного элемента по номеру/индексу (`target_index` / `number` в `patch`), чтобы не перезаписывать остальные элементы списка.
+   - Разделение целевых таблиц: `artifact` обновляет `artifacts` + пишет `artifact_versions`; `backlog` делает `upsert_items` в `backlog_items` (при наличии `id` задачи проекта — обновляет её, без `id` — создаёт новую с дедупликацией по `title`); `sprint` обновляет `sprints` и проверяет `backlog_item_ids ⊆ project_backlog` с пересчётом ёмкости в `sprint_service` (никаких фиктивных записей в `artifact_versions`).
+   - Форма `scope="full"` и списки в `scope="field"`: для `scope="full"` поля `target_field` и `target_label` задаются как `null` (или опускаются); при `scope="field"` для списковых разделов модель по умолчанию возвращает обновлённый список целиком (`system-v2.txt`), при этом backend также поддерживает точечную замену конкретного элемента по `target_index` / `number` (кейс «Гипотеза 2» в `92:212`).
 3. **Архитектура деплоя на VPS (и План Б):**
    - Реверс-прокси **Caddy** отдаёт собранную статику frontend и проксирует `/api/*` на backend с **одного origin** — это полностью снимает проблемы CORS и mixed content (`https` фронт ↔ `http` бэк). Для HTTPS без собственного домена используется `sslip.io`.
    - В конфиге прокси таймаут чтения задаётся `>= 120s` (выше `LLM_TURN_DEADLINE_S=90`, чтобы избежать преждевременных `504 Gateway Timeout`).
@@ -186,7 +186,7 @@ backend/
 | **Шаг 2. Auth + Проекты + Онбординг + Обзор** | ~1.5 ч | `pwdlib[argon2]`, `PyJWT`, `/auth/*`, CRUD `/projects` (автосоздание Спринт 1 и диалога), `/onboarding`, вычисляемый `/overview` | `test_auth_projects.py` зелёный |
 | **Шаг 3. Артефакты + Бэклог + Спринт + Материалы** | ~2 ч | `GET/PUT /artifacts/{module}` (`ikr`, `research_plan`, `smarter`, `canvas`), CRUD `backlog_items`, `sprints` + `/tasks` + `/start`, `materials` с монотонными кодами + сид | `test_artifacts_sprints.py` зелёный; frontend уже может интегрировать все экраны |
 | **Шаг 4a. Шлюз LLM (`mock`), Диалоги и `apply`** *(рубеж 23:00 04.12)* | ~1.5 ч | `llm/{base,mock,parser,gateway,prompts}.py`, `/modules/{module}/dialog`, `POST /messages` (с правилом `retry`), атомарный `apply` / `dismiss` | Весь E2E-цикл «сообщение → карточка → Применить» работает в `mock`; **фронтенд разблокирован на 100%** |
-| **Шаг 4b. Прямой GigaChat API + Cloud.ru** | ~1.5 ч | `llm/gigachat.py` (`TokenManager`, `CA bundle`, `Semaphore(1)`), `llm/openai_compat.py` (Cloud.ru), `test_gigachat_oauth.py`, загрузка TXT-промптов от `@salkaroo` | Локальный прямой GigaChat API отвечает валидным JSON; 1+ smoke-проверка Cloud.ru; кейсы Экватора прогнаны (порог ≥ 20/21) |
+| **Шаг 4b. Прямой GigaChat API + Cloud.ru** | ~1.5 ч | `llm/gigachat.py` (`TokenManager`, `CA bundle`, `Semaphore(1)`), `llm/openai_compat.py` (Cloud.ru), `test_gigachat_oauth.py`, подключение готовых промптов v2 из `backend/data/prompts/` | Локальный прямой GigaChat API отвечает валидным JSON; 1+ smoke-проверка Cloud.ru; кейсы `T01–T09` Экватора прогнаны (порог ≥ 20/21) |
 | **Шаг 5. Интеграция, Деплой (Caddy) и PR** | ~2 ч | Сверка с frontend, деплой на VPS (Caddy один origin, timeout 120s, `--workers 1`), обновление `contracts/backend-ai.md` и `team/status/backend.md`, PR `dev/backend → main` | Живой стенд работает + готов План Б (ноутбук + видео), `pytest` / `ruff` / `check-scope` зелёные; *`hurl`, `mypy`-гейт и HTTPS — если останется время* |
 
 ### Этап 2 — Доработка к финалу (после 05.12)
