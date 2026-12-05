@@ -84,7 +84,7 @@
 .workspace-project span { flex: 1; }
 .workspace-project[aria-expanded="false"] img:last-child { transform: rotate(-90deg); }
 .workspace-nav { min-height: 0; padding-top: 6.3px; }
-.workspace-nav:not(.workspace-nav--footer) { flex: 1; overflow: auto; scrollbar-width: thin; }
+.workspace-nav:not(.workspace-nav--footer) { flex: 1; overflow: auto; }
 .workspace-nav section { margin-top: 12.6px; }
 .workspace-nav h2 {
   display: flex;
@@ -283,7 +283,7 @@
 .workspace-menu button:hover, .workspace-menu button[aria-current] { background: var(--workspace-strip); }
 .workspace-chat-error { padding: 0 12px 8px; color: var(--danger); }
 
-.trainer-region { position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; }
+.trainer-region { --history-width: 243px; position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; }
 .trainer-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 
 .trainer-history-handle {
@@ -306,12 +306,13 @@
 }
 
 .trainer-history-handle:hover { background: var(--workspace-strip); }
+.trainer-history-handle--close { left: var(--history-width); }
 .trainer-history-drawer { display: flex; flex: 0 0 0; min-width: 0; overflow: hidden; transition: flex-basis 180ms ease; }
-.trainer-region--with-history .trainer-history-drawer { flex-basis: 243px; }
+.trainer-region--with-history .trainer-history-drawer { flex-basis: var(--history-width); }
 
 .trainer-history {
   display: flex;
-  flex: 0 0 243px;
+  flex: 0 0 var(--history-width);
   flex-direction: column;
   min-height: 0;
   min-width: 0;
@@ -350,6 +351,13 @@
   .trainer-region--with-history .trainer-chat { display: none; }
   .trainer-region--with-history .trainer-history-drawer { flex-basis: 100%; }
   .trainer-history { flex: 0 0 100%; border-right: 0; background: var(--surface); }
+  .trainer-history-handle--close {
+    right: 0;
+    left: auto;
+    border-right: 0;
+    border-left: 1px solid var(--workspace-divider);
+    border-radius: 5px 0 0 5px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

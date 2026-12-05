@@ -363,7 +363,11 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                     onPointerDown={() => setMenu(null)}>
                     {panel.active === 'trainer' ? (
                       <div className={historyOpen ? 'trainer-region trainer-region--with-history' : 'trainer-region'}>
-                        {!historyOpen && (
+                        {historyOpen ? (
+                          <button ref={historyClose} type="button"
+                            className="trainer-history-handle trainer-history-handle--close" aria-label="Закрыть историю"
+                            aria-expanded="true" aria-controls="trainer-history" onClick={closeHistory}>‹</button>
+                        ) : (
                           <button ref={historyHandle} type="button" className="trainer-history-handle" aria-label="Открыть историю диалогов"
                             aria-expanded="false" aria-controls="trainer-history" onClick={() => {
                               setHistoryOpen(true)
@@ -378,7 +382,6 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                             <header className="trainer-history-header">
                               <h2 id="trainer-history-title">Диалоги</h2>
                               <IconButton icon="new-dialog" label="Новый диалог" onClick={() => selectDialog()} />
-                              <IconButton ref={historyClose} icon="close-history" label="Закрыть историю" onClick={closeHistory} />
                             </header>
                             <ul className="trainer-history-list">
                               {scopedDialogs.map(dialog => (
