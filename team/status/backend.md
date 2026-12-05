@@ -140,3 +140,15 @@
   - синхронизированы [backend/docs/ai-engineer-package-v2.md](../../backend/docs/ai-engineer-package-v2.md) и [backend/docs/backend-architecture-and-plan.md](../../backend/docs/backend-architecture-and-plan.md) (`429 LLM_BUSY` vs `409 GENERATION_IN_PROGRESS`);
   - перепроверены все 6 сенсоров (`ruff format --check`, `ruff check`, `mypy`, `35 passed` pytest, 2× `smoke.hurl` против живого `uvicorn --workers 1`, `check-scope.ps1` → `OK`).
 - Дальше: влив `PR #47` в `main` и переход к **Sprint 1** после Экватора (`05.12 16:00`).
+
+## 2026-12-05 (финальная фиксация Экватора, уборка, Miro и ruleset dev/frontend) — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано:
+  - зафиксирован влив `PR #47` (`d69bf83`, Stage 0 `PERS-spike` + Stage 1 «База» `mock`/SQLite WAL/21 маршрут `/api/v1`) и `PR #49` (`665871e`, взаимное расширение зон `backend`/`frontend` `* !frontend/` vs `* !backend/`, ruleset `restrict-branch-creation`, удаление лишних веток `origin/kirillku-02-patch-1` и локальной `dev/frontend`);
+  - настроен точечный GitHub ruleset `dev-frontend-force-push` (и `dev-branches-no-force-push` + `dev-branches-safety` только на `deletion`): право `force-push` выдано строго на ветку `dev/frontend` для команды `design` (`@shtukaturka228`) без права удаления веток и без влияния на `dev/backend`, `dev/docs` и `main`;
+  - удалён черновик-мусор `task_duplication` из корня репозитория, обновлён [backend/README.md](../../backend/README.md) (быстрый старт Stage 1, ссылка на `contracts/openapi.json` и команды 6 сенсоров), синхронизирована доска Miro (6 разделов плана исследования, 14 экранов Figma, актуальные PR и статусы Канбана) и повторно проведена полная проверка (6 сенсоров + Codex + Opus 5.5).
+- Изменены контракты/решения: правила ветвления и скоупов синхронизированы в `team/scopes.conf` и GitHub rulesets (контракт [contracts/openapi.json](../../contracts/openapi.json) не менялся).
+- Нужно от других:
+  - `@adoroannegare` и `@shtukaturka228` — подтянуть обновления в `dev/frontend` (`git fetch --all --prune && git merge origin/main --no-edit`) для получения `contracts/openapi.json` и новых правил зон; при `force-push` в `dev/frontend` использовать `--force-with-lease`;
+  - `@salkaroo` — синхронизировать `dev/docs` с `origin/main` и подготовить `ADR 0004`, канонические промпты `v2.1` и `E01–E10` для Sprint 1;
+  - `@shtukaturka228` — убрать случайный текстовый слой `id="166:17"` рядом с `Lean Canvas` (`92:422`) на холсте Figma до показа в `16:00`.
+- Дальше: показ прототипа на Экваторе (`05.12 16:00`) и переход к **Sprint 1** (живой `AgentRunner` + `GigaChat PERS`, стыковка с frontend-моками).
