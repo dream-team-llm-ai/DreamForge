@@ -11,3 +11,4 @@ alwaysApply: true
 3. Меняй файлы по `team/scopes.conf`: для `dev/backend` — всё кроме `frontend/` и `team/status/frontend.md`; для `dev/frontend` — всё кроме `backend/` и `team/status/backend.md`; для ролей в `dev/docs` — только свою папку и `team/status/<роль>.md`. Код пишется только в `dev/backend` и `dev/frontend`, новые ветки на GitHub доступны только `backend`, `frontend` и `maintainers`.
 4. Не коммить секреты, ключи и не выдумывай данные исследований.
 5. Перед коммитом проверь зону: `.\scripts\check-scope.ps1` / `bash scripts/check-scope.sh`, обнови `team/status/<роль>.md` и добавляй в коммит `Agent: cursor`.
+6. Контрактная стыковка `backend ↔ frontend`: канон `/api/v1` — `contracts/openapi.json`, изменения обратно совместимы и идут сначала в `dev/backend → main` (отдельный коммит `docs(contracts): ...`). Для стыковки `frontend` используется локальный backend (`LLM_PROVIDER=mock`) + Vite proxy `/api` (таймаут `>= 75 с`) без тихого фолбэка в `localStorage`.
