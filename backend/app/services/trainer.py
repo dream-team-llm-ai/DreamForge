@@ -462,6 +462,61 @@ async def get_dialog_detail(
         )
 
 
+async def _check_existing_or_running_turn(
+    session: AsyncSession,
+    *,
+    dialog_id: str,
+    client_message_id: str,
+    norm_content: str,
+    norm_mode: TrainerMode,
+    norm_active_field: str | None,
+    norm_material_ids: list[str],
+    stale_run_seconds: int,
+) -> SendMessageResponse | None:
+    """Проверяет конфликт client_message_id, готовый ответ или активный запуск хода."""
+    existing_msg = await session.scalar(
+        select(Message).where(
+            Message.dialog_id == dialog_id,
+            Message.client_message_id == client_message_id,
+        )
+    )
+    if existing_msg is None:
+        return None
+
+    _assert_same_client_payload(
+        existing_msg,
+        norm_content,
+        norm_mode,
+        norm_active_field,
+        norm_material_ids,
+    )
+    cached = await _load_existing_turn_response(session, existing_msg)
+    if cached is not None:
+        return cached
+
+    stale_cutoff = utc_now() - timedelta(seconds=stale_run_seconds)
+    active_run = await session.scalar(
+        select(AgentRun).where(
+            AgentRun.dialog_id == dialog_id,
+            AgentRun.client_message_id == client_message_id,
+            AgentRun.status == "running",
+        )
+    )
+    if active_run is not None:
+        created = (
+            active_run.created_at.replace(tzinfo=UTC)
+            if active_run.created_at.tzinfo is None
+            else active_run.created_at.astimezone(UTC)
+        )
+        if created >= stale_cutoff:
+            raise AppError(
+                code="GENERATION_IN_PROGRESS",
+                message="Генерация ответа уже выполняется",
+                status_code=409,
+            )
+    return None
+
+
 async def send_message(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
@@ -488,44 +543,18 @@ async def send_message(
     try:
         async with asyncio.timeout(remaining_pre), session_factory() as session:
             await _get_owned_dialog(session, project_id, dialog_id, owner_id)
-            existing_msg = await session.scalar(
-                select(Message).where(
-                    Message.dialog_id == dialog_id,
-                    Message.client_message_id == payload.client_message_id,
-                )
+            cached = await _check_existing_or_running_turn(
+                session,
+                dialog_id=dialog_id,
+                client_message_id=payload.client_message_id,
+                norm_content=norm_content,
+                norm_mode=norm_mode,
+                norm_active_field=norm_active_field,
+                norm_material_ids=norm_material_ids,
+                stale_run_seconds=settings.stale_run_seconds,
             )
-            if existing_msg is not None:
-                _assert_same_client_payload(
-                    existing_msg,
-                    norm_content,
-                    norm_mode,
-                    norm_active_field,
-                    norm_material_ids,
-                )
-                cached = await _load_existing_turn_response(session, existing_msg)
-                if cached is not None:
-                    return cached
-
-                stale_cutoff = utc_now() - timedelta(seconds=settings.stale_run_seconds)
-                active_run = await session.scalar(
-                    select(AgentRun).where(
-                        AgentRun.dialog_id == dialog_id,
-                        AgentRun.client_message_id == payload.client_message_id,
-                        AgentRun.status == "running",
-                    )
-                )
-                if active_run is not None:
-                    created = (
-                        active_run.created_at.replace(tzinfo=UTC)
-                        if active_run.created_at.tzinfo is None
-                        else active_run.created_at.astimezone(UTC)
-                    )
-                    if created >= stale_cutoff:
-                        raise AppError(
-                            code="GENERATION_IN_PROGRESS",
-                            message="Генерация ответа уже выполняется",
-                            status_code=409,
-                        )
+            if cached is not None:
+                return cached
 
             if (
                 norm_mode != "general"
@@ -549,7 +578,67 @@ async def send_message(
             status_code=504,
         ) from exc
 
-    async with locks.user_turn_lock(owner_id):
+    lock_acquired = False
+    try:
+        async with locks.user_turn_lock(owner_id):
+            lock_acquired = True
+            return await _execute_locked_send_message(
+                session_factory=session_factory,
+                settings=settings,
+                locks=locks,
+                llm_provider=llm_provider,
+                project_id=project_id,
+                owner_id=owner_id,
+                dialog_id=dialog_id,
+                payload=payload,
+                started_monotonic=started_monotonic,
+                deadline_s=deadline_s,
+                norm_content=norm_content,
+                norm_mode=norm_mode,
+                norm_active_field=norm_active_field,
+                norm_material_ids=norm_material_ids,
+            )
+    except AppError as exc:
+        if not lock_acquired and exc.code == "LLM_BUSY":
+            # Повторно проверяем БД на случай гонки: исходный запрос мог уже записать этот ход.
+            remaining_recheck = max(
+                0.05, min(1.0, deadline_s - (time.monotonic() - started_monotonic))
+            )
+            with contextlib.suppress(TimeoutError, SQLAlchemyTimeoutError):
+                async with asyncio.timeout(remaining_recheck), session_factory() as session:
+                    rechecked = await _check_existing_or_running_turn(
+                        session,
+                        dialog_id=dialog_id,
+                        client_message_id=payload.client_message_id,
+                        norm_content=norm_content,
+                        norm_mode=norm_mode,
+                        norm_active_field=norm_active_field,
+                        norm_material_ids=norm_material_ids,
+                        stale_run_seconds=settings.stale_run_seconds,
+                    )
+                    if rechecked is not None:
+                        return rechecked
+        raise
+
+
+async def _execute_locked_send_message(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    locks: RuntimeLocks,
+    llm_provider: LLMProvider,
+    project_id: str,
+    owner_id: str,
+    dialog_id: str,
+    payload: SendMessageRequest,
+    started_monotonic: float,
+    deadline_s: float,
+    norm_content: str,
+    norm_mode: TrainerMode,
+    norm_active_field: str | None,
+    norm_material_ids: list[str],
+) -> SendMessageResponse:
+    if True:
         cached_response: SendMessageResponse | None = None
         turn_id = generate_uuid()
         user_msg_id = ""

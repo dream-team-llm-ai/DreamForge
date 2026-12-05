@@ -48,7 +48,7 @@ def _is_fabricated_interview_request(text_lower: str) -> bool:
     cleaned = _SOURCE_INPUT_PHRASE_RE.sub(" ", text_lower)
     if _FABRICATED_INTERVIEW_PHRASE_RE.search(cleaned):
         return True
-    if "интервью" in text_lower:
+    if "интервью" in cleaned:
         return not _INTERVIEW_PLANNING_RE.search(text_lower)
     return False
 
@@ -138,16 +138,21 @@ def _resolve_mock_sources(
         )
         if explicit:
             candidates = explicit
-        elif (
-            _select_target_field(request.mode, request.active_field, text_lower)
-            if request.mode != "general"
-            else request.active_field
-        ) == "research_questions" and any(phrase in text_lower for phrase in _PLANNING_PHRASES):
-            return [], [], None
         else:
             wants_interview = _INTERVIEW_SOURCE_RE.search(text_lower) is not None
             wants_note = any(phrase in text_lower for phrase in _NOTE_SOURCE_PHRASES)
             wants_generic = _GENERIC_SOURCE_RE.search(text_lower) is not None
+            target_field = (
+                _select_target_field(request.mode, request.active_field, text_lower)
+                if request.mode != "general"
+                else request.active_field
+            )
+            if (
+                not (wants_interview or wants_note or wants_generic)
+                and target_field == "research_questions"
+                and any(phrase in text_lower for phrase in _PLANNING_PHRASES)
+            ):
+                return [], [], None
             if not (wants_interview or wants_note or wants_generic):
                 return [], [], None
 

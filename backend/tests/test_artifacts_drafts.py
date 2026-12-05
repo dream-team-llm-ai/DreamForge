@@ -2070,6 +2070,127 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
     assert fake_resp_answers.status_code == 200
     assert fake_resp_answers.json()["assistant_message"]["draft"] is None
 
+    # 36. Гонка при F5/повторе: 1-я предпроверка не увидела running-ход, а перед 429 дочитывает 409.
+    import contextlib as _cl
+    from typing import Any as _Any
+
+    import app.services.trainer as trainer_mod_race
+
+    race_token, race_pid = await _register_and_create_project(client, email="race_409@example.com")
+    race_dlg = (
+        await client.get(
+            f"/api/v1/projects/{race_pid}/modules/ikr/dialog",
+            headers=_headers(race_token),
+        )
+    ).json()["id"]
+    async with app.state.session_factory() as race_s:
+        race_uid = await race_s.scalar(select(User.id).where(User.email == "race_409@example.com"))
+        assert race_uid is not None
+
+    async with begin_immediate(app.state.session_factory) as race_w:
+        race_msg = Message(
+            dialog_id=race_dlg,
+            role="user",
+            mode="ikr",
+            content="Гонка F5",
+            meta_json={"active_field": None, "material_ids": []},
+            client_message_id="cm-race-repeat",
+        )
+        race_w.add(race_msg)
+        race_w.add(
+            AgentRun(
+                turn_id="turn-race-repeat",
+                project_id=race_pid,
+                dialog_id=race_dlg,
+                owner_id=race_uid,
+                client_message_id="cm-race-repeat",
+                attempt_no=1,
+                active_stage="ikr",
+                provider="mock",
+                model_id="mock-trainer-v2",
+                prompt_version="v2",
+                status="running",
+            )
+        )
+
+    orig_recheck = trainer_mod_race._check_existing_or_running_turn
+    recheck_calls = 0
+
+    async def _miss_first_see_second(*args: _Any, **kwargs: _Any) -> _Any:
+        nonlocal recheck_calls
+        recheck_calls += 1
+        if recheck_calls == 1:
+            return None
+        return await orig_recheck(*args, **kwargs)
+
+    trainer_mod_race._check_existing_or_running_turn = _miss_first_see_second
+    race_started = asyncio.Event()
+    race_release = asyncio.Event()
+
+    class _RaceSlow(MockLLMProvider):
+        async def generate(self, request: LLMRequest) -> LLMResult:
+            race_started.set()
+            await race_release.wait()
+            return await super().generate(request)
+
+    app.state.llm_provider = _RaceSlow()
+    holder_task = asyncio.create_task(
+        client.post(
+            f"/api/v1/projects/{race_pid}/dialogs/{race_dlg}/messages",
+            headers=_headers(race_token),
+            json={"client_message_id": "cm-holder", "content": "ИКР 1", "mode": "ikr"},
+        )
+    )
+    try:
+        await race_started.wait()
+        race_retry = await client.post(
+            f"/api/v1/projects/{race_pid}/dialogs/{race_dlg}/messages",
+            headers=_headers(race_token),
+            json={"client_message_id": "cm-race-repeat", "content": "Гонка F5", "mode": "ikr"},
+        )
+        assert race_retry.status_code == 409
+        assert (
+            ErrorResponse.model_validate(race_retry.json()).error.code == "GENERATION_IN_PROGRESS"
+        )
+        assert recheck_calls >= 2
+    finally:
+        trainer_mod_race._check_existing_or_running_turn = orig_recheck
+        race_release.set()
+        with _cl.suppress(Exception):
+            await holder_task
+        app.state.llm_provider = MockLLMProvider()
+
+    # 37. «Сгенерируй вопросы на основе результатов интервью» без кода читает R02,
+    # и «Придумай гипотезы по результатам интервью» также опирается на R02.
+    q_implicit_r02 = await client.post(
+        f"/api/v1/projects/{pid_note_only}/dialogs/{rp_dlg_note_only}/messages",
+        headers=_headers(tok_note_only),
+        json={
+            "client_message_id": "cm-gen-q-implicit-r02",
+            "content": "Сгенерируй вопросы на основе результатов интервью",
+            "mode": "research_plan",
+        },
+    )
+    assert q_implicit_r02.status_code == 200
+    q_imp_msg = q_implicit_r02.json()["assistant_message"]
+    assert q_imp_msg["draft"] is not None
+    assert q_imp_msg["draft"]["target_field"] == "research_questions"
+    assert q_imp_msg["cited_source_ids"] == ["R02"]
+
+    hyp_by_r02 = await client.post(
+        f"/api/v1/projects/{pid_note_only}/dialogs/{rp_dlg_note_only}/messages",
+        headers=_headers(tok_note_only),
+        json={
+            "client_message_id": "cm-hyp-by-implicit-r02",
+            "content": "Придумай гипотезы по результатам интервью",
+            "mode": "research_plan",
+        },
+    )
+    assert hyp_by_r02.status_code == 200
+    hyp_imp_msg = hyp_by_r02.json()["assistant_message"]
+    assert hyp_imp_msg["draft"] is not None
+    assert hyp_imp_msg["cited_source_ids"] == ["R02"]
+
 
 async def test_mark_run_failed_respects_timeout_under_real_sqlite_lock(
     tmp_path: Path,
