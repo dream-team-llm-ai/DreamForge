@@ -3153,7 +3153,7 @@
     },
     "/api/v1/projects/{project_id}/dialogs/{dialog_id}": {
       "get": {
-        "description": "Возвращает историю ходов диалога, включая незавершённые запросы.",
+        "description": "Возвращает историю ходов диалога из согласованного снимка с учётом протухания running.",
         "operationId": "dialogs_get_project_dialog_detail",
         "parameters": [
           {
