@@ -14,12 +14,13 @@
 ## Быстрый старт (Stage 1 — Экватор)
 
 1. Подготовь окружение из [`.env.example`](.env.example) в `backend/.env`: задай уникальный `JWT_SECRET` (минимум 32 байта UTF-8, без префиксов `change-me*`/`placeholder*`) и оставь `LLM_PROVIDER=mock`, `LLM_ENV=dev`.
-2. Засейдь демо-данные («Сканер подписок» + `M01`) и запусти сервер строго в 1 воркер:
+2. Засейдь демо-данные («Сканер подписок» + `M01`) и запусти сервер строго в 1 воркер (из папки `backend/`, чтобы корректно импортировался пакет `app`):
    ```powershell
-   .\backend\.venv\Scripts\python.exe -m app.seed
-   .\backend\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000 --workers 1
+   Push-Location backend
+   .\.venv\Scripts\python.exe -m app.seed
+   .\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000 --workers 1
    ```
-3. Проверь все 6 локальных сенсоров из корня репозитория:
+3. Проверь все 6 локальных сенсоров из корня репозитория (`Pop-Location`):
    - `.\backend\.venv\Scripts\ruff.exe format --check backend`
    - `.\backend\.venv\Scripts\ruff.exe check backend`
    - `.\backend\.venv\Scripts\mypy.exe backend\app`
