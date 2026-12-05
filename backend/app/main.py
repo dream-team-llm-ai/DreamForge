@@ -1,5 +1,6 @@
 """Точка входа FastAPI и фабрика приложения DreamForge."""
 
+import asyncio
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 
@@ -44,13 +45,18 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
-        configure_logging()
+        configure_logging(log_format=resolved_settings.log_format)
         await init_db(app_instance.state.engine)
         async with begin_immediate(app_instance.state.session_factory) as session:
             await reap_stale_runs(session, app_instance.state.settings.stale_run_seconds)
         try:
             yield
         finally:
+            while app_instance.state.locks.shielded_tasks:
+                await asyncio.gather(
+                    *list(app_instance.state.locks.shielded_tasks),
+                    return_exceptions=True,
+                )
             await app_instance.state.engine.dispose()
 
     app_instance = FastAPI(
@@ -69,7 +75,9 @@ def create_app(
     app_instance.state.settings = resolved_settings
     app_instance.state.engine = engine
     app_instance.state.session_factory = session_factory
-    app_instance.state.locks = RuntimeLocks()
+    app_instance.state.locks = RuntimeLocks(
+        argon2_semaphore=asyncio.Semaphore(resolved_settings.auth_argon2_max_concurrency)
+    )
     if llm_provider is None:
         if resolved_settings.llm_provider != "mock":
             raise RuntimeError(

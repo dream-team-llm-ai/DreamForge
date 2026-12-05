@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
+from app.core.concurrency import RuntimeLocks
 from app.core.errors import AppError
 from app.core.security import create_access_token, hash_password, verify_password
 from app.schemas.auth import AuthTokenResponse, LoginRequest, RegisterRequest, UserOut
@@ -20,11 +21,16 @@ async def register_user(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
     payload: RegisterRequest,
+    locks: RuntimeLocks | None = None,
 ) -> AuthTokenResponse:
     """Регистрирует пользователя, вычисляя Argon2-хэш до открытия транзакции записи."""
     normalized_email = payload.email.strip().lower()
     # Хэширование Argon2 выполняется до BEGIN IMMEDIATE, чтобы не держать блокировку записи.
-    password_hash = await hash_password(payload.password)
+    password_hash = await hash_password(
+        payload.password,
+        locks=locks,
+        timeout_s=settings.auth_argon2_wait_timeout_s,
+    )
 
     async with begin_immediate(session_factory) as session:
         existing_id = await session.scalar(select(User.id).where(User.email == normalized_email))
@@ -62,13 +68,19 @@ async def login_user(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
     payload: LoginRequest,
+    locks: RuntimeLocks | None = None,
 ) -> AuthTokenResponse:
     """Аутентифицирует пользователя, закрывая read-сессию до CPU-проверки Argon2."""
     normalized_email = payload.email.strip().lower()
     async with session_factory() as session:
         user = await session.scalar(select(User).where(User.email == normalized_email))
     target_hash = user.password_hash if user is not None else _DUMMY_PASSWORD_HASH
-    password_ok = await verify_password(payload.password, target_hash)
+    password_ok = await verify_password(
+        payload.password,
+        target_hash,
+        locks=locks,
+        timeout_s=settings.auth_argon2_wait_timeout_s,
+    )
     if user is None or not password_ok:
         raise AppError(
             code="AUTH_INVALID_CREDENTIALS",

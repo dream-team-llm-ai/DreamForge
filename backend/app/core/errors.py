@@ -97,7 +97,21 @@ def register_exception_handlers(app: FastAPI, cors_origins: Sequence[str]) -> No
     allowed_origins = set(cors_origins)
 
     @app.exception_handler(AppError)
-    async def handle_app_error(_request: Request, exc: AppError) -> JSONResponse:
+    async def handle_app_error(request: Request, exc: AppError) -> JSONResponse:
+        if exc.status_code in {429, 502, 504}:
+            route_path = getattr(request.scope.get("route"), "path", request.url.path)
+            logger.warning(
+                "HTTP %s %s: %s",
+                exc.status_code,
+                route_path,
+                exc.code,
+                extra={
+                    "event": "http_error",
+                    "route": route_path,
+                    "status_code": exc.status_code,
+                    "error_code": exc.code,
+                },
+            )
         return JSONResponse(
             status_code=exc.status_code,
             content=_build_error_payload(exc.code, exc.message, exc.details),
