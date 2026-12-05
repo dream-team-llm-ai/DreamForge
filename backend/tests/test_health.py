@@ -22,7 +22,12 @@ from app.core.security import (
     verify_password,
 )
 from app.main import create_app
-from app.storage.database import begin_immediate, get_owned_project, reap_stale_runs
+from app.storage.database import (
+    begin_immediate,
+    begin_read_snapshot,
+    get_owned_project,
+    reap_stale_runs,
+)
 from app.storage.models import AgentRun, Project, User, utc_now
 from tests.conftest import ClientOpener
 
@@ -47,6 +52,27 @@ async def test_health_and_sqlite_wal(app: FastAPI, client: AsyncClient) -> None:
     assert mode == "wal"
     assert foreign_keys == 1
     assert busy_timeout == 5000
+
+    # Проверяем реальную snapshot-изоляцию WAL в begin_read_snapshot при параллельной записи.
+    async with begin_read_snapshot(app.state.session_factory) as snap_session:
+        before_count = await snap_session.scalar(text("SELECT COUNT(*) FROM users"))
+        assert before_count == 0
+        async with begin_immediate(app.state.session_factory) as write_session:
+            write_session.add(
+                User(
+                    id="u-snap",
+                    name="Snap",
+                    email="snap@example.com",
+                    password_hash="not-used",
+                )
+            )
+        # Снимок чтения продолжает видеть 0 до своего завершения.
+        during_count = await snap_session.scalar(text("SELECT COUNT(*) FROM users"))
+        assert during_count == 0
+
+    async with app.state.session_factory() as after_session:
+        after_count = await after_session.scalar(text("SELECT COUNT(*) FROM users"))
+        assert after_count == 1
 
 
 async def test_404_and_405_error_envelope(client: AsyncClient) -> None:
@@ -314,6 +340,8 @@ def test_settings_reject_placeholder_jwt_and_fail_fast_non_mock(
         Settings(jwt_secret=base.jwt_secret, jwt_expire_hours=0)
     with pytest.raises(ValidationError):
         Settings(jwt_secret=base.jwt_secret, llm_turn_deadline_s=1)
+    with pytest.raises(ValidationError):
+        Settings(jwt_secret=base.jwt_secret, llm_turn_deadline_s=60, stale_run_seconds=60)
 
     import logging
 

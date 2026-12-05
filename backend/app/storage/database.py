@@ -83,6 +83,19 @@ async def begin_immediate(
             raise
 
 
+@asynccontextmanager
+async def begin_read_snapshot(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> AsyncIterator[AsyncSession]:
+    """Открывает явную транзакцию чтения BEGIN для согласованного снимка SQLite WAL."""
+    async with session_factory() as session:
+        await session.execute(text("BEGIN"))
+        try:
+            yield session
+        finally:
+            await session.rollback()
+
+
 async def get_db_session(request: Request) -> AsyncIterator[AsyncSession]:
     """Зависимость FastAPI, предоставляющая короткую AsyncSession для чтения."""
     session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory

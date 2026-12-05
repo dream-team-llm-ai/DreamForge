@@ -69,10 +69,17 @@ async def get_project_dialog_detail(
     project_id: str,
     dialog_id: str,
     user: CurrentUserDep,
-    session: DbSessionDep,
+    session_factory: SessionFactoryDep,
+    settings: SettingsDep,
 ) -> DialogDetailOut:
-    """Возвращает историю ходов диалога, включая незавершённые запросы."""
-    return await trainer_service.get_dialog_detail(session, project_id, user.id, dialog_id)
+    """Возвращает историю ходов диалога из согласованного снимка с учётом протухания running."""
+    return await trainer_service.get_dialog_detail(
+        session_factory,
+        project_id,
+        user.id,
+        dialog_id,
+        stale_run_seconds=settings.stale_run_seconds,
+    )
 
 
 @router.get("/projects/{project_id}/modules/{module}/dialog")

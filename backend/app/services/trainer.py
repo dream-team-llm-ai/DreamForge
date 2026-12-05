@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import copy
 import time
+from datetime import UTC, timedelta
 from typing import Any, Literal, cast
 
 from sqlalchemy import func, select, update
@@ -37,7 +38,12 @@ from app.schemas.dialog import (
     TurnOut,
     UserMessageOut,
 )
-from app.storage.database import begin_immediate, get_owned_project, reap_stale_runs
+from app.storage.database import (
+    begin_immediate,
+    begin_read_snapshot,
+    get_owned_project,
+    reap_stale_runs,
+)
 from app.storage.models import (
     AgentRun,
     AiDraft,
@@ -349,13 +355,15 @@ async def get_or_create_module_dialog(
 
 
 async def get_dialog_detail(
-    session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
     project_id: str,
     owner_id: str,
     dialog_id: str,
+    *,
+    stale_run_seconds: int = 75,
 ) -> DialogDetailOut:
-    """Возвращает детальную ленту ходов диалога из единого снимка чтения."""
-    async with session.begin():
+    """Возвращает детальную ленту ходов диалога из единого SQLite BEGIN снимка чтения."""
+    async with begin_read_snapshot(session_factory) as session:
         dialog = await _get_owned_dialog(session, project_id, dialog_id, owner_id)
         msg_stmt = (
             select(Message)
@@ -374,52 +382,60 @@ async def get_dialog_detail(
         )
         runs = (await session.scalars(run_stmt)).all()
 
-    drafts_by_msg: dict[str, AiDraft] = {draft.message_id: draft for draft in drafts}
-    latest_run_status: dict[str, Literal["running", "succeeded", "failed"]] = {}
-    for run in runs:
-        if run.client_message_id not in latest_run_status and run.status in {
-            "running",
-            "succeeded",
-            "failed",
-        }:
-            latest_run_status[run.client_message_id] = cast(
-                Literal["running", "succeeded", "failed"], run.status
+        stale_cutoff = utc_now() - timedelta(seconds=stale_run_seconds)
+        drafts_by_msg: dict[str, AiDraft] = {draft.message_id: draft for draft in drafts}
+        latest_run_status: dict[str, Literal["running", "succeeded", "failed"]] = {}
+        for run in runs:
+            if run.client_message_id not in latest_run_status and run.status in {
+                "running",
+                "succeeded",
+                "failed",
+            }:
+                effective_status = cast(Literal["running", "succeeded", "failed"], run.status)
+                if effective_status == "running":
+                    created = (
+                        run.created_at.replace(tzinfo=UTC)
+                        if run.created_at.tzinfo is None
+                        else run.created_at.astimezone(UTC)
+                    )
+                    if created < stale_cutoff:
+                        effective_status = "failed"
+                latest_run_status[run.client_message_id] = effective_status
+
+        assistant_by_reply_to: dict[str, Message] = {}
+        for msg in messages:
+            if msg.role == "assistant" and msg.reply_to_id is not None:
+                assistant_by_reply_to[msg.reply_to_id] = msg
+
+        turns: list[TurnOut] = []
+        for msg in messages:
+            if msg.role != "user":
+                continue
+            assistant_msg = assistant_by_reply_to.get(msg.id)
+            assistant_out = (
+                _to_assistant_message_out(assistant_msg, drafts_by_msg.get(assistant_msg.id))
+                if assistant_msg is not None
+                else None
+            )
+            run_status: Literal["running", "succeeded", "failed"] | None = (
+                latest_run_status.get(msg.client_message_id) if msg.client_message_id else None
+            )
+            if run_status is None and assistant_out is not None:
+                run_status = "succeeded"
+            turns.append(
+                TurnOut(
+                    user_message=_to_user_message_out(msg),
+                    assistant_message=assistant_out,
+                    run_status=run_status,
+                )
             )
 
-    assistant_by_reply_to: dict[str, Message] = {}
-    for msg in messages:
-        if msg.role == "assistant" and msg.reply_to_id is not None:
-            assistant_by_reply_to[msg.reply_to_id] = msg
-
-    turns: list[TurnOut] = []
-    for msg in messages:
-        if msg.role != "user":
-            continue
-        assistant_msg = assistant_by_reply_to.get(msg.id)
-        assistant_out = (
-            _to_assistant_message_out(assistant_msg, drafts_by_msg.get(assistant_msg.id))
-            if assistant_msg is not None
-            else None
+        return DialogDetailOut(
+            id=dialog.id,
+            title=dialog.title,
+            module_type=cast(ArtifactModule | None, dialog.module_type),
+            turns=turns,
         )
-        run_status: Literal["running", "succeeded", "failed"] | None = (
-            latest_run_status.get(msg.client_message_id) if msg.client_message_id else None
-        )
-        if run_status is None and assistant_out is not None:
-            run_status = "succeeded"
-        turns.append(
-            TurnOut(
-                user_message=_to_user_message_out(msg),
-                assistant_message=assistant_out,
-                run_status=run_status,
-            )
-        )
-
-    return DialogDetailOut(
-        id=dialog.id,
-        title=dialog.title,
-        module_type=cast(ArtifactModule | None, dialog.module_type),
-        turns=turns,
-    )
 
 
 async def send_message(

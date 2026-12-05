@@ -2,9 +2,9 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
@@ -40,6 +40,13 @@ class Settings(BaseSettings):
         if "*" in origins:
             raise ValueError("CORS_ORIGINS не должен содержать '*' при allow_credentials=True")
         return value
+
+    @model_validator(mode="after")
+    def validate_stale_run_exceeds_deadline(self) -> Self:
+        """Гарантирует, что reaper не затронет активную генерацию в пределах дедлайна."""
+        if self.stale_run_seconds <= self.llm_turn_deadline_s:
+            raise ValueError("STALE_RUN_SECONDS должен быть строго больше LLM_TURN_DEADLINE_S")
+        return self
 
     @field_validator("jwt_secret")
     @classmethod

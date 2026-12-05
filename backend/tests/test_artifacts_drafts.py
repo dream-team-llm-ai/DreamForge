@@ -315,6 +315,7 @@ async def test_failures_retries_and_source_validation(
                 active_field=request.active_field,
                 requested_material_ids=request.requested_material_ids,
                 available_materials=request.available_materials,
+                materials_by_code=request.materials_by_code,
                 current_artifact_data=request.current_artifact_data,
                 current_artifact_version=request.current_artifact_version,
                 history=request.history,
@@ -484,6 +485,20 @@ async def test_concurrency_reaper_and_finalizer_guard(app: FastAPI, client: Asyn
                 created_at=utc_now() - timedelta(seconds=120),
             )
         )
+
+    # До нового POST опрос GET /dialogs/{id} уже возвращает run_status == "failed" для зависшего.
+    poll_stale = await client.get(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}",
+        headers=_headers(token),
+    )
+    assert poll_stale.status_code == 200
+    stale_turn = next(
+        t
+        for t in poll_stale.json()["turns"]
+        if t["user_message"]["client_message_id"] == "cm-stale-run"
+    )
+    assert stale_turn["assistant_message"] is None
+    assert stale_turn["run_status"] == "failed"
 
     recovered = await client.post(
         f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
