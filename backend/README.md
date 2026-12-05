@@ -20,7 +20,7 @@
    .\.venv\Scripts\python.exe -m app.seed
    .\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000 --workers 1
    ```
-3. Проверь все 6 локальных сенсоров из корня репозитория (`Pop-Location`):
+3. Во втором терминале из корня репозитория (пока `uvicorn` из шага 2 запущен) проверь все 6 локальных сенсоров:
    - `.\backend\.venv\Scripts\ruff.exe format --check backend`
    - `.\backend\.venv\Scripts\ruff.exe check backend`
    - `.\backend\.venv\Scripts\mypy.exe backend\app`
