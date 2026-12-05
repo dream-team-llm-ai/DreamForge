@@ -270,6 +270,12 @@ def _sanitize_agent_steps(
     return sanitized
 
 
+def _cleanup_timeout_s(deadline_s: float, started_monotonic: float) -> float:
+    """Ограничивает время cleanup остатком бюджета хода (но даёт >= 50 мс при свободной БД)."""
+    remaining = deadline_s - (time.monotonic() - started_monotonic)
+    return min(1.5, max(0.05, remaining))
+
+
 async def _mark_run_failed(
     session_factory: async_sessionmaker[AsyncSession],
     turn_id: str,
@@ -278,11 +284,17 @@ async def _mark_run_failed(
     *,
     timeout_s: float = 1.5,
 ) -> None:
-    # На пути ошибки ограничиваем запись коротким окном; при занятой БД статус очистит reaper.
+    # Ограничиваем ожидание блокировки на уровне SQLite, чтобы aiosqlite не держал пул до 5 с.
+    bounded_timeout_s = max(0.01, timeout_s)
+    sqlite_busy_ms = max(1, min(5000, int(bounded_timeout_s * 500)))
     try:
         async with (
-            asyncio.timeout(timeout_s),
-            begin_immediate(session_factory, max_attempts=1) as session,
+            asyncio.timeout(bounded_timeout_s),
+            begin_immediate(
+                session_factory,
+                max_attempts=1,
+                busy_timeout_ms=sqlite_busy_ms,
+            ) as session,
         ):
             await session.execute(
                 update(AgentRun)
@@ -516,7 +528,11 @@ async def send_message(
         try:
             async with (
                 asyncio.timeout(remaining_p1),
-                begin_immediate(session_factory) as session,
+                begin_immediate(
+                    session_factory,
+                    max_attempts=1 if remaining_p1 < 1.0 else 5,
+                    busy_timeout_ms=min(5000, max(1, int(remaining_p1 * 1000))),
+                ) as session,
             ):
                 await reap_stale_runs(session, settings.stale_run_seconds)
                 project = await get_owned_project(session, project_id, owner_id)
@@ -745,12 +761,24 @@ async def send_message(
             elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
             with contextlib.suppress(BaseException):
                 await asyncio.shield(
-                    _mark_run_failed(session_factory, turn_id, "LLM_CANCELLED", elapsed_ms)
+                    _mark_run_failed(
+                        session_factory,
+                        turn_id,
+                        "LLM_CANCELLED",
+                        elapsed_ms,
+                        timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+                    )
                 )
             raise
         except TimeoutError as exc:
             elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
-            await _mark_run_failed(session_factory, turn_id, "LLM_TIMEOUT", elapsed_ms)
+            await _mark_run_failed(
+                session_factory,
+                turn_id,
+                "LLM_TIMEOUT",
+                elapsed_ms,
+                timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+            )
             raise AppError(
                 code="LLM_TIMEOUT",
                 message="Превышено время ожидания ответа ИИ-тренера",
@@ -758,11 +786,23 @@ async def send_message(
             ) from exc
         except AppError as exc:
             elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
-            await _mark_run_failed(session_factory, turn_id, exc.code, elapsed_ms)
+            await _mark_run_failed(
+                session_factory,
+                turn_id,
+                exc.code,
+                elapsed_ms,
+                timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+            )
             raise
         except Exception as exc:
             elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
-            await _mark_run_failed(session_factory, turn_id, "LLM_PROVIDER_ERROR", elapsed_ms)
+            await _mark_run_failed(
+                session_factory,
+                turn_id,
+                "LLM_PROVIDER_ERROR",
+                elapsed_ms,
+                timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+            )
             raise AppError(
                 code="LLM_PROVIDER_ERROR",
                 message="Ошибка при обращении к провайдеру ИИ-тренера",
@@ -773,7 +813,13 @@ async def send_message(
         remaining_final = deadline_s - (time.monotonic() - started_monotonic)
         if remaining_final <= 0:
             elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
-            await _mark_run_failed(session_factory, turn_id, "LLM_TIMEOUT", elapsed_ms)
+            await _mark_run_failed(
+                session_factory,
+                turn_id,
+                "LLM_TIMEOUT",
+                elapsed_ms,
+                timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+            )
             raise AppError(
                 code="LLM_TIMEOUT",
                 message="Превышено время ожидания ответа ИИ-тренера",
@@ -783,7 +829,11 @@ async def send_message(
         try:
             async with (
                 asyncio.timeout(remaining_final),
-                begin_immediate(session_factory) as session,
+                begin_immediate(
+                    session_factory,
+                    max_attempts=1 if remaining_final < 1.0 else 5,
+                    busy_timeout_ms=min(5000, max(1, int(remaining_final * 1000))),
+                ) as session,
             ):
                 total_duration_ms = int((time.monotonic() - started_monotonic) * 1000)
                 update_stmt = (

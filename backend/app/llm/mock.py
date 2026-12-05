@@ -77,6 +77,7 @@ _PLANNING_PHRASES = (
     "придумай вопросы",
     "составь вопросы",
     "подготовь вопросы",
+    "подготовить вопросы",
     "список вопросов",
     "план интервью",
 )
@@ -121,9 +122,11 @@ def _resolve_mock_sources(
         )
         if explicit:
             candidates = explicit
-        elif request.active_field == "research_questions" and any(
-            phrase in text_lower for phrase in _PLANNING_PHRASES
-        ):
+        elif (
+            _select_target_field(request.mode, request.active_field, text_lower)
+            if request.mode != "general"
+            else request.active_field
+        ) == "research_questions" and any(phrase in text_lower for phrase in _PLANNING_PHRASES):
             return [], [], None
         else:
             wants_interview = any(phrase in text_lower for phrase in _INTERVIEW_SOURCE_PHRASES)
@@ -214,10 +217,19 @@ def _detect_hypothesis_index(text_lower: str) -> int | None:
     return None
 
 
-def _select_target_field(module: ArtifactModule, active_field: str | None) -> str:
+def _select_target_field(
+    module: ArtifactModule,
+    active_field: str | None,
+    text_lower: str = "",
+) -> str:
     allowed = ARTIFACT_TOP_LEVEL_KEYS[module]
     if active_field and active_field in allowed:
         return active_field
+    if module == "research_plan" and (
+        any(phrase in text_lower for phrase in _PLANNING_PHRASES)
+        or ("вопрос" in text_lower and "гипотез" not in text_lower)
+    ):
+        return "research_questions"
     defaults: dict[ArtifactModule, str] = {
         "ikr": "level_1_self_service",
         "research_plan": "hypotheses",
@@ -575,7 +587,9 @@ class MockLLMProvider:
         module_for_guard: ArtifactModule | None = None
         if request.mode != "general":
             module_for_guard = request.mode
-            target_field_guard = _select_target_field(module_for_guard, request.active_field)
+            target_field_guard = _select_target_field(
+                module_for_guard, request.active_field, text_lower
+            )
             if module_for_guard == "research_plan" and target_field_guard == "hypotheses":
                 requested_h_idx = _detect_hypothesis_index(text_lower)
                 existing_h = list(request.current_artifact_data.get("hypotheses") or [])
@@ -695,7 +709,7 @@ class MockLLMProvider:
             )
 
         module: ArtifactModule = request.mode
-        target_field = _select_target_field(module, request.active_field)
+        target_field = _select_target_field(module, request.active_field, text_lower)
         target_label, summary, patch = _build_field_patch(
             module,
             target_field,

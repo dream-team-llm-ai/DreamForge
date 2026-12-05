@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import timedelta
+from pathlib import Path
 
 from fastapi import FastAPI
 from httpx import AsyncClient
@@ -1731,3 +1732,63 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
     )
     assert edit_first.status_code == 200
     assert len(edit_first.json()["assistant_message"]["draft"]["patch"]["hypotheses"]) == 1
+
+    # 23. Запросы про вопросы интервью в research_plan без active_field идут в research_questions.
+    for idx, q_prompt in enumerate(
+        ("Придумай вопросы для интервью", "Подготовить вопросы"), start=1
+    ):
+        no_af_resp = await client.post(
+            f"/api/v1/projects/{pid_note_only}/dialogs/{dlg_note_only}/messages",
+            headers=_headers(tok_note_only),
+            json={
+                "client_message_id": f"cm-q-no-af-{idx}",
+                "content": q_prompt,
+                "mode": "research_plan",
+            },
+        )
+        assert no_af_resp.status_code == 200
+        q_draft = no_af_resp.json()["assistant_message"]["draft"]
+        assert q_draft is not None
+        assert q_draft["target_field"] == "research_questions"
+        assert no_af_resp.json()["assistant_message"]["cited_source_ids"] == []
+
+
+async def test_mark_run_failed_respects_timeout_under_real_sqlite_lock(
+    tmp_path: Path,
+) -> None:
+    """Проверяет, что _mark_run_failed не ждёт 5 с при реальной блокировке записи SQLite."""
+    import sqlite3
+    import time
+
+    from sqlalchemy import text
+
+    import app.services.trainer as trainer_mod
+    from app.storage.database import create_engine_and_factory, init_db
+
+    db_file = tmp_path / "real-lock.sqlite"
+    engine, session_factory = create_engine_and_factory(f"sqlite+aiosqlite:///{db_file.as_posix()}")
+    await init_db(engine)
+
+    raw_conn = sqlite3.connect(db_file, isolation_level=None)
+    try:
+        raw_conn.execute("BEGIN IMMEDIATE;")
+        started = time.monotonic()
+        await trainer_mod._mark_run_failed(
+            session_factory,
+            "turn-real-lock",
+            "LLM_TIMEOUT",
+            50,
+            timeout_s=0.05,
+        )
+        elapsed = time.monotonic() - started
+        assert elapsed < 0.5
+    finally:
+        raw_conn.execute("ROLLBACK;")
+        raw_conn.close()
+
+    try:
+        async with session_factory() as check_session:
+            restored_busy = await check_session.scalar(text("PRAGMA busy_timeout;"))
+            assert restored_busy == 5000
+    finally:
+        await engine.dispose()

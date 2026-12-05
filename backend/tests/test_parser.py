@@ -605,3 +605,46 @@ def test_parse_list_diff_guard_protects_siblings_and_allows_addition() -> None:
         )
     assert shift_exc.value.status_code == 502
     assert shift_exc.value.code == "LLM_INVALID_JSON"
+
+    # 10. Удаление B между сохранёнными A и C при росте [A,B,C]->[X,A,C,Y] отклоняется (502).
+    x_item = {
+        "statement": "Случайная гипотеза X",
+        "verification_method": "Опрос",
+        "success_criterion": "50%",
+        "status": "unverified",
+    }
+    y_item = {
+        "statement": "Случайная гипотеза Y",
+        "verification_method": "Опрос",
+        "success_criterion": "70%",
+        "status": "unverified",
+    }
+    deleted_middle_grow = _envelope_json(
+        {
+            "mode": "research_plan",
+            "draft": {
+                "artifact_type": "research_plan",
+                "scope": "field",
+                "target_field": "hypotheses",
+                "target_label": "Гипотезы",
+                "summary": "Потеря середины",
+                "patch": {
+                    "hypotheses": [
+                        x_item,
+                        existing_hypotheses[0],
+                        existing_hypotheses[2],
+                        y_item,
+                    ]
+                },
+            },
+        }
+    )
+    with pytest.raises(AppError) as del_grow_exc:
+        parse_and_validate_envelope(
+            raw_text=deleted_middle_grow,
+            requested_mode="research_plan",
+            read_source_codes=set(),
+            current_artifact_data=current_data,
+        )
+    assert del_grow_exc.value.status_code == 502
+    assert del_grow_exc.value.code == "LLM_INVALID_JSON"

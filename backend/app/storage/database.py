@@ -1,6 +1,7 @@
 """Инициализация асинхронной БД SQLite WAL, управление транзакциями и хелперы доступа."""
 
 import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
@@ -60,27 +61,41 @@ async def init_db(engine: AsyncEngine) -> None:
 async def begin_immediate(
     session_factory: async_sessionmaker[AsyncSession],
     max_attempts: int = 5,
+    busy_timeout_ms: int | None = None,
 ) -> AsyncIterator[AsyncSession]:
     """Открывает транзакцию записи с явным BEGIN IMMEDIATE и ограниченным повтором при lock."""
     async with session_factory() as session:
-        for attempt in range(max_attempts):
-            try:
-                await session.execute(text("BEGIN IMMEDIATE"))
-                break
-            except OperationalError as exc:
-                await session.rollback()
-                msg = str(exc).lower()
-                is_lock_error = "locked" in msg or "busy" in msg
-                if not is_lock_error or attempt == max_attempts - 1:
-                    raise
-                await asyncio.sleep(0.05 * (attempt + 1))
+        is_sqlite = False
+        if busy_timeout_ms is not None:
+            bind = session.get_bind()
+            is_sqlite = bind.dialect.name == "sqlite"
+            if is_sqlite:
+                bounded_ms = max(1, min(5000, int(busy_timeout_ms)))
+                await session.execute(text(f"PRAGMA busy_timeout={bounded_ms};"))
 
         try:
-            yield session
-            await session.commit()
-        except Exception:
-            await session.rollback()
-            raise
+            for attempt in range(max_attempts):
+                try:
+                    await session.execute(text("BEGIN IMMEDIATE"))
+                    break
+                except OperationalError as exc:
+                    await session.rollback()
+                    msg = str(exc).lower()
+                    is_lock_error = "locked" in msg or "busy" in msg
+                    if not is_lock_error or attempt == max_attempts - 1:
+                        raise
+                    await asyncio.sleep(0.05 * (attempt + 1))
+
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+        finally:
+            if is_sqlite:
+                with contextlib.suppress(BaseException):
+                    await session.execute(text("PRAGMA busy_timeout=5000;"))
 
 
 @asynccontextmanager

@@ -133,7 +133,7 @@ def _validate_list_diff_guard(
             return
 
         suff = _compute_suffix_positions(old_keys, new_keys)
-        if not any(pref[k] < suff[k + 1] for k in range(len(old_keys))):
+        if not any(pref[k] + 1 < suff[k + 1] for k in range(len(old_keys))):
             raise AppError(
                 code="LLM_INVALID_JSON",
                 message="Черновик перезаписал или переставил слишком много элементов списка",
