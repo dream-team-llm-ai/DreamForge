@@ -1,0 +1,29 @@
+.theory { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.theory-nav { flex: 0 0 193px; min-width: 0; overflow: auto; padding: 22px 16px; border-right: 1px solid var(--border); }
+.theory-nav h2 { font-size: 15px; line-height: 20px; font-weight: 600; }
+.theory-nav-group { display: grid; gap: 4px; margin-top: 16px; }
+.theory-nav-group h3 { margin: 0; color: var(--muted); font-size: 11px; line-height: 14px; font-weight: 500; text-transform: uppercase; }
+.theory-nav-item { display: flex; align-items: center; min-height: 32px; border-radius: 5px; }
+.theory-nav-item[data-active="true"] { background: #eef2ff; }
+.theory-nav-item > button:first-child {
+  flex: 1; min-width: 0; padding: 7px 3px 7px 0; border: 0; background: transparent;
+  color: var(--workspace-muted); font: inherit; font-size: 13px; line-height: 18px; text-align: left;
+}
+.theory-nav-item[data-active="true"] > button:first-child { color: var(--accent); }
+.theory-nav-item > .workspace-icon-button { width: 22px; opacity: 0; pointer-events: none; }
+.theory-nav-item:hover > .workspace-icon-button,
+.theory-nav-item > .workspace-icon-button:focus-visible { opacity: 1; pointer-events: auto; }
+.theory-article { flex: 1; min-width: 0; overflow: auto; padding: 0 48px 0 32px; color: var(--workspace-muted); }
+.theory-article section { display: grid; align-content: start; gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--border); }
+.theory-article section:first-child { padding-top: 28px; }
+.theory-article section:last-child { min-height: 100%; padding-bottom: 28px; border-bottom: 0; }
+.theory-article h1 { color: var(--workspace-text); font-size: 24px; line-height: 29px; font-weight: 600; }
+.theory-article h2 { color: var(--workspace-text); font-size: 18px; line-height: 22px; font-weight: 600; }
+.theory-article :is(p, ol, ul) { margin: 0; font-size: 14px; line-height: 18px; }
+.theory-article :is(ol, ul) { display: grid; gap: 12px; padding-left: 18px; }
+
+@container (max-width: 550px) {
+  .theory-nav { flex-basis: min(38%, 152px); padding: 16px 8px; }
+  .theory-article { padding-inline: 14px; }
+  .theory-article h1 { font-size: 20px; line-height: 25px; overflow-wrap: anywhere; }
+}
