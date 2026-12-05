@@ -2,18 +2,26 @@ import { useEffect, useState } from 'react'
 import { accountApi, type Profile } from './api/mockAccount'
 import { ProjectCreation } from './ProjectCreation'
 import { Registration } from './Registration'
+import { Login } from './Login'
 import { Onboarding } from './Onboarding'
 import { projectApi } from './api/mockProject'
 import { onboardingApi } from './api/mockOnboarding'
 import { Workspace } from './workspace/Workspace'
 
-type Screen = 'registration' | 'project' | 'onboarding' | 'workspace'
+type Screen = 'registration' | 'login' | 'project' | 'onboarding' | 'workspace'
 
 const titles: Record<Screen, string> = {
   registration: 'Регистрация',
+  login: 'Вход',
   project: 'Создание проекта',
   onboarding: 'Онбординг',
   workspace: 'ИИ-тренер',
+}
+
+function authScreen() {
+  if (location.hash === '#login') return 'login'
+  if (location.hash === '#register') return 'registration'
+  return undefined
 }
 
 function projectScreen(profile: Profile): Screen {
@@ -23,11 +31,28 @@ function projectScreen(profile: Profile): Screen {
 
 export function App() {
   const [profile, setProfile] = useState(accountApi.readProfile)
-  const [screen, setScreen] = useState<Screen>(() => profile ? projectScreen(profile) : 'registration')
+  const [screen, setScreen] = useState<Screen>(() => authScreen() ?? (profile ? projectScreen(profile) : 'registration'))
+
+  useEffect(() => {
+    function syncAuthScreen() {
+      setScreen(authScreen() ?? (profile ? projectScreen(profile) : 'registration'))
+    }
+
+    window.addEventListener('hashchange', syncAuthScreen)
+    return () => window.removeEventListener('hashchange', syncAuthScreen)
+  }, [profile])
 
   useEffect(() => {
     document.title = `${titles[screen]} · DreamForge`
   }, [screen])
+
+  function completeAuthentication(nextProfile: Profile) {
+    if (authScreen()) history.replaceState(history.state, '', location.pathname + location.search)
+    setProfile(nextProfile)
+    setScreen(projectScreen(nextProfile))
+  }
+
+  if (screen === 'login') return <Login onComplete={completeAuthentication} />
 
   if (profile && screen === 'project') {
     return <ProjectCreation profile={profile} onBack={() => setScreen('registration')}
@@ -44,8 +69,5 @@ export function App() {
     if (project) return <Workspace profile={profile} project={project} />
   }
 
-  return <Registration profile={profile} onComplete={nextProfile => {
-    setProfile(nextProfile)
-    setScreen(projectScreen(nextProfile))
-  }} />
+  return <Registration profile={profile} onComplete={completeAuthentication} />
 }

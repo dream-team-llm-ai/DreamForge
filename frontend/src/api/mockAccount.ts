@@ -27,4 +27,11 @@ export const accountApi = {
     localStorage.setItem(profileKey, JSON.stringify(profile))
     return profile
   },
+
+  async login(email: string, password: string): Promise<Profile | null> {
+    const profile = accountApi.readProfile()
+    // The local mock stores a profile only. Password validation is limited to format.
+    return profile && password.length >= 8 && profile.email.toLowerCase() === email.trim().toLowerCase()
+      ? profile : null
+  },
 }
