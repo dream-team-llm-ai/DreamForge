@@ -1,7 +1,7 @@
 # 0002. Выбор стека backend
 
 > [!NOTE]
-> ADR по задаче #14 (`area:backend`, `area:decisions`). Затрагивает команды `backend`, `frontend` и `ai`. Протокол взаимодействия с ИИ (переход от раннего SSE к `JSON-first + AgentRunner` на `httpx==0.29.0` до Sprint 2 и пин `sqlalchemy[asyncio]==2.1.9`) уточнён в проекте [ADR 0005](0005-llm-json-contract-and-providers.md).
+> ADR по задаче #14 (`area:backend`, `area:decisions`). Затрагивает команды `backend`, `frontend` и `ai`. Протокол взаимодействия с ИИ (`JSON-first + AgentRunner` на `httpx==0.29.0`), миграции **Alembic** в Волне 1 (`6–7.12`), одноворкерный режим SQLite WAL (`--workers 1` к защите `19.12`) и пин `sqlalchemy[asyncio]==2.1.9` уточнены в [ADR 0005](0005-llm-json-contract-and-providers.md) и [backend-architecture-and-plan.md](../../backend/docs/backend-architecture-and-plan.md).
 
 - **Статус:** принято
 - **Дата:** 2026-12-02
