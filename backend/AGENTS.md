@@ -7,7 +7,7 @@
 
 ## Актуальная спецификация и план
 
-Единый актуальный план архитектуры и сжатой дорожной карты (**`Stage 1` готов → защита MVP `19.12` (Волны 1–3) → `Post-MVP`**) находится в `docs/backend-architecture-and-plan.md`, пакет AI-агента — в `docs/ai-engineer-package-v2.md`.
+Единый актуальный план архитектуры и сжатой дорожной карты (**`Stage 1` готов → защита MVP `19.12` (Волны 1–3) → `Post-MVP`**) находится в `docs/backend-architecture-and-plan.md`, пакет AI-агента — в `docs/ai-engineer-package-v2.md`, инструкция VPS-деплоя (Docker + Caddy готовы в `PR #63`) — в [deploy/README.md](../deploy/README.md), CI — в [ci.yml](../.github/workflows/ci.yml) (`PR #62`).
 
 Ты **редактор** `contracts/backend-ai.md` (согласует `ai`).
 
@@ -18,5 +18,5 @@
 - Контракт для frontend фиксируется в `contracts/` (через автогенерируемый `contracts/openapi.json` в Stage 1); изменения — отдельным коммитом и с записью в status.
 - Промпты v2.1: редакционный канон (SSOT) ведётся в `ai/prompts/` (`dev/docs`), а в `backend/data/prompts/` поставляется runtime-копия для Docker/VPS.
 - Изменения `/api/v1` сохраняют обратную совместимость; при добавлении/изменении эндпоинта первым вливается PR `dev/backend → main` с обновлённым [contracts/openapi.json](../contracts/openapi.json) (отдельный коммит `docs(contracts): ...`), чтобы `dev/frontend` мог сразу синхронизироваться и подключить UI.
-- Перед коммитом прогонять детерминированные сенсоры из [backend/README.md](README.md) (`ruff format --check`, `ruff check`, `mypy backend\app`, `pytest backend\tests -q`, `hurl --test backend\tests\smoke.hurl` при правках HTTP/БД, `.\scripts\check-scope.ps1`).
+- Перед коммитом прогонять детерминированные сенсоры из [backend/README.md](README.md) (`ruff format --check`, `ruff check`, `mypy backend\app`, `mypy backend\scripts\load_test_3_accounts.py`, `pytest backend\tests -q`, `hurl --test backend\tests\smoke.hurl` при правках HTTP/БД, `.\scripts\check-scope.ps1`).
 - Секреты — только `.env.example`.
