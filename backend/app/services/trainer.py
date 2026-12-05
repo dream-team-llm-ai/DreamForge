@@ -312,6 +312,77 @@ async def _mark_run_failed(
         return
 
 
+def _log_trainer_turn(
+    *,
+    turn_id: str,
+    outcome: Literal["succeeded", "failed", "cancelled"],
+    duration_ms: int,
+    queue_wait_ms: int,
+    provider: str,
+    model_id: str | None = None,
+    error_code: str | None = None,
+    model_requests_cnt: int = 0,
+) -> None:
+    """Пишет структурированное событие завершения хода ИИ-тренера."""
+    log_fn = _logger.info if outcome == "succeeded" else _logger.warning
+    log_fn(
+        "trainer_turn %s (turn_id=%s, duration_ms=%s, error_code=%s)",
+        outcome,
+        turn_id,
+        duration_ms,
+        error_code,
+        extra={
+            "event": "trainer_turn",
+            "turn_id": turn_id,
+            "outcome": outcome,
+            "duration_ms": duration_ms,
+            "queue_wait_ms": queue_wait_ms,
+            "provider": provider,
+            "model_id": model_id,
+            "error_code": error_code,
+            "model_requests_cnt": model_requests_cnt,
+        },
+    )
+
+
+async def _enforce_daily_turn_budget(
+    session: AsyncSession,
+    *,
+    owner_id: str,
+    settings: Settings,
+) -> None:
+    """Проверяет дневной лимит ходов ИИ-тренера (на пользователя и глобальный) по UTC-суткам."""
+    checks: list[tuple[int, bool]] = []
+    if settings.daily_turn_limit_per_user is not None:
+        checks.append((settings.daily_turn_limit_per_user, True))
+    if settings.daily_turn_limit_global is not None:
+        checks.append((settings.daily_turn_limit_global, False))
+    if not checks:
+        return
+
+    now_utc = utc_now()
+    day_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+    next_day_start = day_start + timedelta(days=1)
+    retry_after_s = max(1, min(86400, int((next_day_start - now_utc).total_seconds()) + 1))
+
+    for limit, filter_by_owner in checks:
+        stmt = select(func.count(AgentRun.turn_id)).where(
+            AgentRun.status.in_(("running", "succeeded")),
+            AgentRun.created_at >= day_start,
+            AgentRun.created_at < next_day_start,
+        )
+        if filter_by_owner:
+            stmt = stmt.where(AgentRun.owner_id == owner_id)
+        used = int((await session.scalar(stmt)) or 0)
+        if used >= limit:
+            raise AppError(
+                code="LLM_BUDGET_EXCEEDED",
+                message="Дневной лимит обращений к ИИ-тренеру исчерпан",
+                status_code=429,
+                headers={"Retry-After": str(retry_after_s)},
+            )
+
+
 async def list_dialogs(
     session: AsyncSession,
     project_id: str,
@@ -642,6 +713,7 @@ async def _execute_locked_send_message(
     """Выполняет ход ИИ-тренера внутри уже захваченного user_turn_lock."""
     cached_response: SendMessageResponse | None = None
     turn_id = generate_uuid()
+    provider_name = getattr(llm_provider, "provider_name", settings.llm_provider)
     user_msg_id = ""
     user_msg_out: UserMessageOut | None = None
     base_revisions: dict[str, Any] = {"artifact": 0}
@@ -651,6 +723,14 @@ async def _execute_locked_send_message(
     # Фаза 1: reap зависших запусков, user_msg, AgentRun и снимок контекста (в дедлайне).
     remaining_p1 = deadline_s - (time.monotonic() - started_monotonic)
     if remaining_p1 <= 0:
+        _log_trainer_turn(
+            turn_id=turn_id,
+            outcome="failed",
+            duration_ms=int((time.monotonic() - started_monotonic) * 1000),
+            queue_wait_ms=0,
+            provider=provider_name,
+            error_code="LLM_TIMEOUT",
+        )
         raise AppError(
             code="LLM_TIMEOUT",
             message="Превышено время ожидания ответа ИИ-тренера",
@@ -704,6 +784,8 @@ async def _execute_locked_send_message(
                         message="Генерация ответа уже выполняется",
                         status_code=409,
                     )
+
+                await _enforce_daily_turn_budget(session, owner_id=owner_id, settings=settings)
 
                 if user_msg is None:
                     user_msg = Message(
@@ -840,8 +922,8 @@ async def _execute_locked_send_message(
                 )
 
     except asyncio.CancelledError:
+        elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
         if llm_request is not None:
-            elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
             with contextlib.suppress(BaseException):
                 await asyncio.shield(
                     _mark_run_failed(
@@ -852,10 +934,18 @@ async def _execute_locked_send_message(
                         timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
                     )
                 )
+        _log_trainer_turn(
+            turn_id=turn_id,
+            outcome="cancelled",
+            duration_ms=elapsed_ms,
+            queue_wait_ms=0,
+            provider=provider_name,
+            error_code="LLM_CANCELLED",
+        )
         raise
     except (TimeoutError, SQLAlchemyTimeoutError) as exc:
+        elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
         if llm_request is not None:
-            elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
             with contextlib.suppress(BaseException):
                 await _mark_run_failed(
                     session_factory,
@@ -864,6 +954,14 @@ async def _execute_locked_send_message(
                     elapsed_ms,
                     timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
                 )
+        _log_trainer_turn(
+            turn_id=turn_id,
+            outcome="failed",
+            duration_ms=elapsed_ms,
+            queue_wait_ms=0,
+            provider=provider_name,
+            error_code="LLM_TIMEOUT",
+        )
         raise AppError(
             code="LLM_TIMEOUT",
             message="Превышено время ожидания ответа ИИ-тренера",
@@ -877,6 +975,8 @@ async def _execute_locked_send_message(
 
     # Внешний вызов LLM строго вне транзакции БД; таймер очереди не перекрывается генерацией.
     queue_wait_ms = 0
+    resolved_model_id: str | None = None
+    model_requests_cnt = 0
     try:
         remaining_wait = deadline_s - (time.monotonic() - started_monotonic)
         if remaining_wait <= 0:
@@ -907,6 +1007,8 @@ async def _execute_locked_send_message(
             finally:
                 locks.llm_semaphore.release()
 
+        resolved_model_id = llm_result.model_id
+        model_requests_cnt = 1
         envelope = parse_and_validate_envelope(
             raw_text=llm_result.raw_text,
             requested_mode=norm_mode,
@@ -927,6 +1029,16 @@ async def _execute_locked_send_message(
                     timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
                 )
             )
+        _log_trainer_turn(
+            turn_id=turn_id,
+            outcome="cancelled",
+            duration_ms=elapsed_ms,
+            queue_wait_ms=queue_wait_ms,
+            provider=provider_name,
+            model_id=resolved_model_id,
+            error_code="LLM_CANCELLED",
+            model_requests_cnt=model_requests_cnt,
+        )
         raise
     except TimeoutError as exc:
         elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
@@ -936,6 +1048,16 @@ async def _execute_locked_send_message(
             "LLM_TIMEOUT",
             elapsed_ms,
             timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+        )
+        _log_trainer_turn(
+            turn_id=turn_id,
+            outcome="failed",
+            duration_ms=elapsed_ms,
+            queue_wait_ms=queue_wait_ms,
+            provider=provider_name,
+            model_id=resolved_model_id,
+            error_code="LLM_TIMEOUT",
+            model_requests_cnt=model_requests_cnt,
         )
         raise AppError(
             code="LLM_TIMEOUT",
@@ -951,6 +1073,16 @@ async def _execute_locked_send_message(
             elapsed_ms,
             timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
         )
+        _log_trainer_turn(
+            turn_id=turn_id,
+            outcome="failed",
+            duration_ms=elapsed_ms,
+            queue_wait_ms=queue_wait_ms,
+            provider=provider_name,
+            model_id=resolved_model_id,
+            error_code=exc.code,
+            model_requests_cnt=model_requests_cnt,
+        )
         raise
     except Exception as exc:
         elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
@@ -960,6 +1092,16 @@ async def _execute_locked_send_message(
             "LLM_PROVIDER_ERROR",
             elapsed_ms,
             timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+        )
+        _log_trainer_turn(
+            turn_id=turn_id,
+            outcome="failed",
+            duration_ms=elapsed_ms,
+            queue_wait_ms=queue_wait_ms,
+            provider=provider_name,
+            model_id=resolved_model_id,
+            error_code="LLM_PROVIDER_ERROR",
+            model_requests_cnt=model_requests_cnt,
         )
         raise AppError(
             code="LLM_PROVIDER_ERROR",
@@ -977,6 +1119,16 @@ async def _execute_locked_send_message(
             "LLM_TIMEOUT",
             elapsed_ms,
             timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+        )
+        _log_trainer_turn(
+            turn_id=turn_id,
+            outcome="failed",
+            duration_ms=elapsed_ms,
+            queue_wait_ms=queue_wait_ms,
+            provider=provider_name,
+            model_id=resolved_model_id,
+            error_code="LLM_TIMEOUT",
+            model_requests_cnt=model_requests_cnt,
         )
         raise AppError(
             code="LLM_TIMEOUT",
@@ -1076,11 +1228,30 @@ async def _execute_locked_send_message(
                 update(Dialog).where(Dialog.id == dialog_id).values(updated_at=utc_now())
             )
 
+            _log_trainer_turn(
+                turn_id=turn_id,
+                outcome="succeeded",
+                duration_ms=total_duration_ms,
+                queue_wait_ms=queue_wait_ms,
+                provider=provider_name,
+                model_id=llm_result.model_id,
+                model_requests_cnt=model_requests_cnt,
+            )
             return SendMessageResponse(
                 user_message=user_msg_out,
                 assistant_message=_to_assistant_message_out(assistant_msg, draft_row),
             )
-    except AppError:
+    except AppError as exc:
+        _log_trainer_turn(
+            turn_id=turn_id,
+            outcome="failed",
+            duration_ms=int((time.monotonic() - started_monotonic) * 1000),
+            queue_wait_ms=queue_wait_ms,
+            provider=provider_name,
+            model_id=resolved_model_id,
+            error_code=exc.code,
+            model_requests_cnt=model_requests_cnt,
+        )
         raise
     except asyncio.CancelledError:
         elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
@@ -1094,6 +1265,16 @@ async def _execute_locked_send_message(
                     timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
                 )
             )
+        _log_trainer_turn(
+            turn_id=turn_id,
+            outcome="cancelled",
+            duration_ms=elapsed_ms,
+            queue_wait_ms=queue_wait_ms,
+            provider=provider_name,
+            model_id=resolved_model_id,
+            error_code="LLM_CANCELLED",
+            model_requests_cnt=model_requests_cnt,
+        )
         raise
     except TimeoutError as exc:
         elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
@@ -1105,6 +1286,16 @@ async def _execute_locked_send_message(
                 elapsed_ms,
                 timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
             )
+        _log_trainer_turn(
+            turn_id=turn_id,
+            outcome="failed",
+            duration_ms=elapsed_ms,
+            queue_wait_ms=queue_wait_ms,
+            provider=provider_name,
+            model_id=resolved_model_id,
+            error_code="LLM_TIMEOUT",
+            model_requests_cnt=model_requests_cnt,
+        )
         raise AppError(
             code="LLM_TIMEOUT",
             message="Превышено время ожидания ответа ИИ-тренера",
@@ -1120,6 +1311,16 @@ async def _execute_locked_send_message(
                 elapsed_ms,
                 timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
             )
+        _log_trainer_turn(
+            turn_id=turn_id,
+            outcome="failed",
+            duration_ms=elapsed_ms,
+            queue_wait_ms=queue_wait_ms,
+            provider=provider_name,
+            model_id=resolved_model_id,
+            error_code="INTERNAL_ERROR",
+            model_requests_cnt=model_requests_cnt,
+        )
         raise AppError(
             code="INTERNAL_ERROR",
             message="Не удалось сохранить ответ ИИ-тренера",
