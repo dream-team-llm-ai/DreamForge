@@ -1,0 +1,74 @@
+.artifact {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 11px;
+  min-height: 0;
+  padding: 16px 19.8px 10.8px;
+  overflow: auto;
+}
+
+.artifact h1 { font-size: 20.805px; line-height: 29.6px; font-weight: 600; letter-spacing: -0.041px; }
+.artifact h2 { font-size: 14.805px; line-height: 21.384px; font-weight: 600; }
+.artifact-textarea {
+  display: block;
+  width: 100%;
+  min-height: 54px;
+  padding: 9px 11.7px;
+  border: 1px solid var(--border);
+  border-radius: 6.579px;
+  background: #f8fafc;
+  color: inherit;
+  font: inherit;
+  font-size: 12.663px;
+  line-height: 17.73px;
+  resize: vertical;
+}
+
+.artifact-textarea::placeholder { color: var(--muted); opacity: 1; }
+.artifact-textarea::-webkit-resizer { background: url('./icons/artifact-resize.svg') no-repeat right 2px bottom 2px; }
+.ikr-levels { display: grid; gap: 10px; padding-top: 9.9px; }
+.ikr-fields { display: grid; gap: 10.8px; padding-top: 5.4px; }
+.ikr-fields label { display: grid; gap: 4.5px; }
+.ikr-field-label { display: flex; gap: 11.5px; font-size: 13.158px; font-weight: 500; line-height: 18.423px; }
+.ikr-field-label > span { flex: 0 0 11.5px; color: var(--workspace-muted); }
+.ikr-fields .artifact-textarea { height: 54px; }
+.ikr-funnel { display: grid; gap: 10px; padding-top: 18px; }
+.ikr-funnel header { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 28.8px; }
+.ikr-funnel ol { display: grid; justify-items: center; gap: 5.4px; margin: 0; padding: 0; list-style: none; }
+.ikr-funnel li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: min(100%, 170px);
+  min-height: 36px;
+  padding: 0 16.4px 0 11.5px;
+  border-radius: 5px;
+  color: #526985;
+  font-size: 13.158px;
+  font-weight: 500;
+}
+
+.ikr-funnel li > span { min-width: 10px; margin-right: 7.8px; }
+.ikr-funnel li input { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--workspace-text); font-size: 12.825px; font-weight: 400; }
+.ikr-funnel li input::placeholder { color: var(--muted); opacity: 1; }
+.ikr-funnel li:hover { background: var(--workspace-strip); }
+.ikr-funnel li > .workspace-icon-button { width: 20px; height: 20px; opacity: 0; pointer-events: none; }
+.ikr-funnel li:hover > .workspace-icon-button,
+.ikr-funnel li > .workspace-icon-button:focus-visible { opacity: 1; pointer-events: auto; }
+.ikr-funnel [draggable="true"] { cursor: grab; }
+.ikr-funnel .ikr-funnel-dragged { opacity: 0.6; }
+.trainer--context { padding-bottom: 10.8px; }
+.trainer--context .trainer-composer { height: 41.4px; }
+.trainer--context .trainer-messages { font-size: 12.6px; line-height: 18.9px; }
+.trainer-context-prompts { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10.8px; }
+.trainer-context-prompts button {
+  min-height: 30.6px;
+  padding: 0 9.9px;
+  border: 0;
+  border-radius: 18px;
+  background: #eef2ff;
+  color: var(--accent);
+  font-size: 12.168px;
+  font-weight: 500;
+}

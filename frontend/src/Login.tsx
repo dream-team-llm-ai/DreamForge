@@ -1,0 +1,64 @@
+import { useState, type FormEvent } from 'react'
+import { AccountLayout, PasswordField, validAccountEmail } from './AccountLayout'
+import { accountApi, type Profile } from './api/mockAccount'
+import { Field, PrimaryButton } from './ui'
+
+export function Login({ onComplete }: { onComplete: (profile: Profile) => void }) {
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [submitted, setSubmitted] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [notice, setNotice] = useState('')
+  const emailError = validAccountEmail(email) ? undefined : 'Введите корректный адрес электронной почты.'
+  const passwordError = password.length >= 8 ? undefined : 'Введите пароль из 8 или более символов.'
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (saving) return
+
+    setSubmitted(true)
+    setNotice('')
+    if (emailError || passwordError) {
+      document.getElementById(emailError ? 'email' : 'password')?.focus()
+      return
+    }
+
+    setSaving(true)
+    try {
+      const profile = await accountApi.login(email, password)
+      if (profile) {
+        onComplete(profile)
+      } else {
+        setNotice('Аккаунт с такой почтой не найден в этом браузере.')
+      }
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <AccountLayout title="Войдите в аккаунт">
+      <form className="registration-form" noValidate onSubmit={submit}>
+        <Field id="email" label="Университетская почта" type="email" autoComplete="email" required
+          placeholder="name@university.ru" value={email} error={submitted ? emailError : undefined}
+          onChange={event => {
+            setEmail(event.target.value)
+            setNotice('')
+          }} />
+        <PasswordField autoComplete="current-password" placeholder="Введите пароль" value={password}
+          error={submitted ? passwordError : undefined}
+          onChange={event => {
+            setPassword(event.target.value)
+            setNotice('')
+          }} />
+        <div className="registration-submit">
+          <PrimaryButton type="submit" disabled={saving}>Войти</PrimaryButton>
+        </div>
+      </form>
+      <p className="registration-login">
+        Нет аккаунта? <a className="text-button" href="#register">Зарегистрироваться</a>
+      </p>
+      {notice && <p className="registration-notice" role="alert">{notice}</p>}
+    </AccountLayout>
+  )
+}
