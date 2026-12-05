@@ -346,8 +346,9 @@ def test_settings_reject_placeholder_jwt_and_fail_fast_non_mock(
         Settings(jwt_secret=base.jwt_secret, llm_turn_deadline_s=60, stale_run_seconds=60)
 
     import logging
+    import time
 
-    formatter = _RedactingFormatter("%(levelname)s %(message)s")
+    formatter = _RedactingFormatter("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%dT%H:%M:%SZ")
     try:
         raise ValueError("Authorization: Bearer secret-jwt-token password=leakpass")
     except ValueError as exc:
@@ -360,7 +361,9 @@ def test_settings_reject_placeholder_jwt_and_fail_fast_non_mock(
             args=(),
             exc_info=(type(exc), exc, exc.__traceback__),
         )
+        record.created = 0.0
         formatted = formatter.format(record)
+        assert formatted.startswith(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(0.0)))
         assert "secret-jwt-token" not in formatted
         assert "leakpass" not in formatted
 

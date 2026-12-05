@@ -176,6 +176,21 @@ def _has_text(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def _has_meaningful_content(value: Any) -> bool:
+    """Проверяет, что поле или вложенная структура содержат непустые данные."""
+    if _has_text(value):
+        return True
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int | float):
+        return True
+    if isinstance(value, dict):
+        return any(_has_meaningful_content(v) for v in value.values())
+    if isinstance(value, list | tuple):
+        return any(_has_meaningful_content(item) for item in value)
+    return False
+
+
 def compute_artifact_status(module: ArtifactModule, validated_data: dict[str, Any]) -> str:
     """Вычисляет прогресс артефакта: not_started, in_progress или done."""
     if module == "ikr":
@@ -184,7 +199,10 @@ def compute_artifact_status(module: ArtifactModule, validated_data: dict[str, An
             _has_text(validated_data.get("level_2_no_system")),
             _has_text(validated_data.get("level_3_no_need")),
         )
-        has_funnel = bool(validated_data.get("funnel_levels"))
+        has_funnel = any(
+            isinstance(item, dict) and _has_text(item.get("text"))
+            for item in (validated_data.get("funnel_levels") or [])
+        )
         if all(core_fields):
             return "done"
         if any(core_fields) or has_funnel:
@@ -192,17 +210,15 @@ def compute_artifact_status(module: ArtifactModule, validated_data: dict[str, An
         return "not_started"
 
     if module == "research_plan":
-        target_aud = validated_data.get("target_audience")
-        has_audience = _has_text(target_aud) or (isinstance(target_aud, dict) and bool(target_aud))
         core_sections = (
-            bool(validated_data.get("goals")),
-            bool(validated_data.get("research_questions")),
-            bool(validated_data.get("hypotheses")),
-            has_audience,
-            bool(validated_data.get("action_plan")),
+            _has_meaningful_content(validated_data.get("goals")),
+            _has_meaningful_content(validated_data.get("research_questions")),
+            _has_meaningful_content(validated_data.get("hypotheses")),
+            _has_meaningful_content(validated_data.get("target_audience")),
+            _has_meaningful_content(validated_data.get("action_plan")),
             _has_text(validated_data.get("expected_results")),
         )
-        has_methods = bool(validated_data.get("methods"))
+        has_methods = _has_meaningful_content(validated_data.get("methods"))
         if all(core_sections):
             return "done"
         if any(core_sections) or has_methods:

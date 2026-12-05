@@ -638,452 +638,208 @@ async def _execute_locked_send_message(
     norm_active_field: str | None,
     norm_material_ids: list[str],
 ) -> SendMessageResponse:
-    if True:
-        cached_response: SendMessageResponse | None = None
-        turn_id = generate_uuid()
-        user_msg_id = ""
-        user_msg_out: UserMessageOut | None = None
-        base_revisions: dict[str, Any] = {"artifact": 0}
-        current_artifact_data: dict[str, Any] = {}
-        llm_request: LLMRequest | None = None
+    """Выполняет ход ИИ-тренера внутри уже захваченного user_turn_lock."""
+    cached_response: SendMessageResponse | None = None
+    turn_id = generate_uuid()
+    user_msg_id = ""
+    user_msg_out: UserMessageOut | None = None
+    base_revisions: dict[str, Any] = {"artifact": 0}
+    current_artifact_data: dict[str, Any] = {}
+    llm_request: LLMRequest | None = None
 
-        # Фаза 1: reap зависших запусков, user_msg, AgentRun и снимок контекста (в дедлайне).
-        remaining_p1 = deadline_s - (time.monotonic() - started_monotonic)
-        if remaining_p1 <= 0:
-            raise AppError(
-                code="LLM_TIMEOUT",
-                message="Превышено время ожидания ответа ИИ-тренера",
-                status_code=504,
-            )
-        try:
-            async with (
-                asyncio.timeout(remaining_p1),
-                begin_immediate(
-                    session_factory,
-                    max_attempts=1 if remaining_p1 < 1.0 else 5,
-                    busy_timeout_ms=min(5000, max(1, int(remaining_p1 * 1000))),
-                ) as session,
-            ):
-                await reap_stale_runs(session, settings.stale_run_seconds)
-                project = await get_owned_project(session, project_id, owner_id)
-                dialog_check = await session.scalar(
-                    select(Dialog.id).where(Dialog.id == dialog_id, Dialog.project_id == project_id)
-                )
-                if dialog_check is None:
-                    raise AppError(code="NOT_FOUND", message="Диалог не найден", status_code=404)
-
-                user_msg = await session.scalar(
-                    select(Message).where(
-                        Message.dialog_id == dialog_id,
-                        Message.client_message_id == payload.client_message_id,
-                    )
-                )
-                if user_msg is not None:
-                    _assert_same_client_payload(
-                        user_msg,
-                        norm_content,
-                        norm_mode,
-                        norm_active_field,
-                        norm_material_ids,
-                    )
-                    cached_response = await _load_existing_turn_response(session, user_msg)
-
-                if cached_response is None:
-                    await _validate_project_materials(session, project_id, norm_material_ids)
-                    running_run = await session.scalar(
-                        select(AgentRun).where(
-                            AgentRun.dialog_id == dialog_id,
-                            AgentRun.client_message_id == payload.client_message_id,
-                            AgentRun.status == "running",
-                        )
-                    )
-                    if running_run is not None:
-                        raise AppError(
-                            code="GENERATION_IN_PROGRESS",
-                            message="Генерация ответа уже выполняется",
-                            status_code=409,
-                        )
-
-                    if user_msg is None:
-                        user_msg = Message(
-                            id=generate_uuid(),
-                            dialog_id=dialog_id,
-                            role="user",
-                            mode=norm_mode,
-                            content=norm_content,
-                            meta_json={
-                                "active_field": norm_active_field,
-                                "material_ids": norm_material_ids,
-                            },
-                            client_message_id=payload.client_message_id,
-                        )
-                        session.add(user_msg)
-                        await session.flush()
-
-                    user_msg_id = user_msg.id
-                    user_msg_out = _to_user_message_out(user_msg)
-
-                    max_attempt = await session.scalar(
-                        select(func.coalesce(func.max(AgentRun.attempt_no), 0)).where(
-                            AgentRun.dialog_id == dialog_id,
-                            AgentRun.client_message_id == payload.client_message_id,
-                        )
-                    )
-                    attempt_no = int(max_attempt or 0) + 1
-
-                    run = AgentRun(
-                        turn_id=turn_id,
-                        project_id=project_id,
-                        dialog_id=dialog_id,
-                        owner_id=owner_id,
-                        client_message_id=payload.client_message_id,
-                        attempt_no=attempt_no,
-                        active_stage=norm_mode,
-                        provider=getattr(llm_provider, "provider_name", settings.llm_provider),
-                        model_id="pending",
-                        prompt_version="v2",
-                        status="running",
-                    )
-                    session.add(run)
-
-                    current_artifact_version = 0
-                    if norm_mode != "general":
-                        artifact = await session.scalar(
-                            select(Artifact).where(
-                                Artifact.project_id == project_id,
-                                Artifact.module_type == norm_mode,
-                            )
-                        )
-                        if artifact is not None:
-                            current_artifact_version = artifact.current_version
-                            current_artifact_data = copy.deepcopy(artifact.data_json)
-
-                    base_revisions = {"artifact": current_artifact_version}
-
-                    catalog_rows = (
-                        await session.execute(
-                            select(
-                                Material.code,
-                                Material.title,
-                                Material.kind,
-                                func.length(Material.content),
-                            )
-                            .where(Material.project_id == project_id)
-                            .order_by(Material.code.asc())
-                        )
-                    ).all()
-                    catalog = [
-                        MaterialCatalogItem(
-                            code=code,
-                            title=title,
-                            kind=kind,
-                            chars=int(chars or 0),
-                        )
-                        for code, title, kind, chars in catalog_rows
-                    ]
-
-                    user_msg_alias = aliased(Message)
-                    recent_pairs = (
-                        await session.execute(
-                            select(user_msg_alias.content, Message.content)
-                            .join(
-                                user_msg_alias,
-                                (Message.reply_to_id == user_msg_alias.id)
-                                & (user_msg_alias.dialog_id == dialog_id)
-                                & (user_msg_alias.role == "user"),
-                            )
-                            .where(
-                                Message.dialog_id == dialog_id,
-                                Message.role == "assistant",
-                            )
-                            .order_by(Message.created_at.desc(), Message.id.desc())
-                            .limit(6)
-                        )
-                    ).all()
-                    history: list[dict[str, str]] = []
-                    for user_content, assistant_content in reversed(recent_pairs):
-                        history.append({"role": "user", "content": user_content})
-                        history.append({"role": "assistant", "content": assistant_content})
-
-                    async def _load_project_materials(codes: list[str]) -> dict[str, str]:
-                        clean_codes = sorted({c.strip().upper() for c in codes if c.strip()})
-                        if not clean_codes:
-                            return {}
-                        async with session_factory() as read_session:
-                            rows = (
-                                await read_session.execute(
-                                    select(Material.code, Material.content).where(
-                                        Material.project_id == project_id,
-                                        Material.code.in_(clean_codes),
-                                    )
-                                )
-                            ).all()
-                        return {code: content for code, content in rows}
-
-                    llm_request = LLMRequest(
-                        project_id=project_id,
-                        dialog_id=dialog_id,
-                        mode=norm_mode,
-                        user_message=norm_content,
-                        active_field=norm_active_field,
-                        requested_material_ids=norm_material_ids,
-                        available_materials=catalog,
-                        materials_by_code={},
-                        load_materials=_load_project_materials,
-                        current_artifact_data=copy.deepcopy(current_artifact_data),
-                        current_artifact_version=current_artifact_version,
-                        history=history,
-                        project_title=project.title,
-                        project_description=project.description,
-                        onboarding=copy.deepcopy(project.onboarding_json),
-                    )
-
-        except asyncio.CancelledError:
-            if llm_request is not None:
-                elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
-                with contextlib.suppress(BaseException):
-                    await asyncio.shield(
-                        _mark_run_failed(
-                            session_factory,
-                            turn_id,
-                            "LLM_CANCELLED",
-                            elapsed_ms,
-                            timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
-                        )
-                    )
-            raise
-        except (TimeoutError, SQLAlchemyTimeoutError) as exc:
-            if llm_request is not None:
-                elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
-                with contextlib.suppress(BaseException):
-                    await _mark_run_failed(
-                        session_factory,
-                        turn_id,
-                        "LLM_TIMEOUT",
-                        elapsed_ms,
-                        timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
-                    )
-            raise AppError(
-                code="LLM_TIMEOUT",
-                message="Превышено время ожидания ответа ИИ-тренера",
-                status_code=504,
-            ) from exc
-
-        if cached_response is not None:
-            return cached_response
-
-        assert llm_request is not None and user_msg_out is not None
-
-        # Внешний вызов LLM строго вне транзакции БД; таймер очереди не перекрывается генерацией.
-        queue_wait_ms = 0
-        try:
-            remaining_wait = deadline_s - (time.monotonic() - started_monotonic)
-            if remaining_wait <= 0:
-                raise TimeoutError("Истёк дедлайн хода")
-
-            wait_cap = min(10.0, remaining_wait)
-            wait_started = time.monotonic()
-            try:
-                async with asyncio.timeout(wait_cap):
-                    await locks.llm_semaphore.acquire()
-            except TimeoutError as exc:
-                raise AppError(
-                    code="LLM_BUSY",
-                    message="Сервис ИИ-тренера временно перегружен, повторите позже",
-                    status_code=429,
-                    headers={"Retry-After": "5"},
-                ) from exc
-
-            queue_wait_ms = int((time.monotonic() - wait_started) * 1000)
-            remaining_gen = deadline_s - (time.monotonic() - started_monotonic)
-            if remaining_gen <= 0:
-                locks.llm_semaphore.release()
-                raise TimeoutError("Истёк дедлайн хода")
-
-            async with asyncio.timeout(remaining_gen):
-                try:
-                    llm_result = await llm_provider.generate(llm_request)
-                finally:
-                    locks.llm_semaphore.release()
-
-            envelope = parse_and_validate_envelope(
-                raw_text=llm_result.raw_text,
-                requested_mode=norm_mode,
-                read_source_codes=llm_result.read_source_codes,
-                current_artifact_data=current_artifact_data,
-            )
-            draft_id = generate_uuid() if envelope.draft is not None else None
-            sanitized_steps = _sanitize_agent_steps(llm_result.agent_steps, draft_id)
-        except asyncio.CancelledError:
-            elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
-            with contextlib.suppress(BaseException):
-                await asyncio.shield(
-                    _mark_run_failed(
-                        session_factory,
-                        turn_id,
-                        "LLM_CANCELLED",
-                        elapsed_ms,
-                        timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
-                    )
-                )
-            raise
-        except TimeoutError as exc:
-            elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
-            await _mark_run_failed(
+    # Фаза 1: reap зависших запусков, user_msg, AgentRun и снимок контекста (в дедлайне).
+    remaining_p1 = deadline_s - (time.monotonic() - started_monotonic)
+    if remaining_p1 <= 0:
+        raise AppError(
+            code="LLM_TIMEOUT",
+            message="Превышено время ожидания ответа ИИ-тренера",
+            status_code=504,
+        )
+    try:
+        async with (
+            asyncio.timeout(remaining_p1),
+            begin_immediate(
                 session_factory,
-                turn_id,
-                "LLM_TIMEOUT",
-                elapsed_ms,
-                timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+                max_attempts=1 if remaining_p1 < 1.0 else 5,
+                busy_timeout_ms=min(5000, max(1, int(remaining_p1 * 1000))),
+            ) as session,
+        ):
+            await reap_stale_runs(session, settings.stale_run_seconds)
+            project = await get_owned_project(session, project_id, owner_id)
+            dialog_check = await session.scalar(
+                select(Dialog.id).where(Dialog.id == dialog_id, Dialog.project_id == project_id)
             )
-            raise AppError(
-                code="LLM_TIMEOUT",
-                message="Превышено время ожидания ответа ИИ-тренера",
-                status_code=504,
-            ) from exc
-        except AppError as exc:
-            elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
-            await _mark_run_failed(
-                session_factory,
-                turn_id,
-                exc.code,
-                elapsed_ms,
-                timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
-            )
-            raise
-        except Exception as exc:
-            elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
-            await _mark_run_failed(
-                session_factory,
-                turn_id,
-                "LLM_PROVIDER_ERROR",
-                elapsed_ms,
-                timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
-            )
-            raise AppError(
-                code="LLM_PROVIDER_ERROR",
-                message="Ошибка при обращении к провайдеру ИИ-тренера",
-                status_code=502,
-            ) from exc
+            if dialog_check is None:
+                raise AppError(code="NOT_FOUND", message="Диалог не найден", status_code=404)
 
-        # Фаза 2: условный перевод running -> succeeded и запись ответа в оставшемся бюджете.
-        remaining_final = deadline_s - (time.monotonic() - started_monotonic)
-        if remaining_final <= 0:
-            elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
-            await _mark_run_failed(
-                session_factory,
-                turn_id,
-                "LLM_TIMEOUT",
-                elapsed_ms,
-                timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+            user_msg = await session.scalar(
+                select(Message).where(
+                    Message.dialog_id == dialog_id,
+                    Message.client_message_id == payload.client_message_id,
+                )
             )
-            raise AppError(
-                code="LLM_TIMEOUT",
-                message="Превышено время ожидания ответа ИИ-тренера",
-                status_code=504,
-            )
+            if user_msg is not None:
+                _assert_same_client_payload(
+                    user_msg,
+                    norm_content,
+                    norm_mode,
+                    norm_active_field,
+                    norm_material_ids,
+                )
+                cached_response = await _load_existing_turn_response(session, user_msg)
 
-        try:
-            async with (
-                asyncio.timeout(remaining_final),
-                begin_immediate(
-                    session_factory,
-                    max_attempts=1 if remaining_final < 1.0 else 5,
-                    busy_timeout_ms=min(5000, max(1, int(remaining_final * 1000))),
-                ) as session,
-            ):
-                total_duration_ms = int((time.monotonic() - started_monotonic) * 1000)
-                update_stmt = (
-                    update(AgentRun)
-                    .where(AgentRun.turn_id == turn_id, AgentRun.status == "running")
-                    .values(
-                        status="succeeded",
-                        model_id=llm_result.model_id,
-                        prompt_version=llm_result.prompt_version,
-                        model_requests_cnt=1,
-                        queue_wait_ms=queue_wait_ms,
-                        total_duration_ms=total_duration_ms,
-                        finished_at=utc_now(),
+            if cached_response is None:
+                await _validate_project_materials(session, project_id, norm_material_ids)
+                running_run = await session.scalar(
+                    select(AgentRun).where(
+                        AgentRun.dialog_id == dialog_id,
+                        AgentRun.client_message_id == payload.client_message_id,
+                        AgentRun.status == "running",
                     )
                 )
-                update_result = await session.execute(update_stmt)
-                updated_rows = (
-                    int(update_result.rowcount or 0)
-                    if isinstance(update_result, CursorResult)
-                    else 0
-                )
-                if updated_rows != 1:
-                    current_run = await session.scalar(
-                        select(AgentRun).where(AgentRun.turn_id == turn_id)
-                    )
-                    if (
-                        current_run is not None
-                        and current_run.status == "failed"
-                        and current_run.error_code == "LLM_TIMEOUT"
-                    ):
-                        raise AppError(
-                            code="LLM_TIMEOUT",
-                            message="Превышено время ожидания ответа ИИ-тренера",
-                            status_code=504,
-                        )
+                if running_run is not None:
                     raise AppError(
                         code="GENERATION_IN_PROGRESS",
-                        message="Выполнение хода было прервано или уже завершено",
+                        message="Генерация ответа уже выполняется",
                         status_code=409,
                     )
 
-                assistant_msg_id = generate_uuid()
-                assistant_msg = Message(
-                    id=assistant_msg_id,
-                    dialog_id=dialog_id,
-                    role="assistant",
-                    mode=norm_mode,
-                    content=envelope.reply,
-                    meta_json={
-                        "turn_id": turn_id,
-                        "questions": list(envelope.questions),
-                        "quick_replies": list(envelope.quick_replies),
-                        "cited_source_ids": list(envelope.cited_source_ids),
-                        "evidence_quotes": [q.model_dump() for q in envelope.evidence_quotes],
-                        "agent_steps": sanitized_steps,
-                    },
-                    reply_to_id=user_msg_id,
-                )
-                session.add(assistant_msg)
-                await session.flush()
-
-                draft_row: AiDraft | None = None
-                if envelope.draft is not None and draft_id is not None:
-                    draft_row = AiDraft(
-                        id=draft_id,
-                        project_id=project_id,
+                if user_msg is None:
+                    user_msg = Message(
+                        id=generate_uuid(),
                         dialog_id=dialog_id,
-                        message_id=assistant_msg_id,
+                        role="user",
                         mode=norm_mode,
-                        artifact_type=envelope.draft.artifact_type,
-                        draft_scope=envelope.draft.scope,
-                        target_field=envelope.draft.target_field,
-                        target_label=envelope.draft.target_label,
-                        summary=envelope.draft.summary,
-                        base_revisions_json=copy.deepcopy(base_revisions),
-                        patch_json=copy.deepcopy(envelope.draft.patch),
-                        cited_source_ids_json=list(envelope.cited_source_ids),
-                        status="pending",
+                        content=norm_content,
+                        meta_json={
+                            "active_field": norm_active_field,
+                            "material_ids": norm_material_ids,
+                        },
+                        client_message_id=payload.client_message_id,
                     )
-                    session.add(draft_row)
+                    session.add(user_msg)
                     await session.flush()
 
-                await session.execute(
-                    update(Dialog).where(Dialog.id == dialog_id).values(updated_at=utc_now())
+                user_msg_id = user_msg.id
+                user_msg_out = _to_user_message_out(user_msg)
+
+                max_attempt = await session.scalar(
+                    select(func.coalesce(func.max(AgentRun.attempt_no), 0)).where(
+                        AgentRun.dialog_id == dialog_id,
+                        AgentRun.client_message_id == payload.client_message_id,
+                    )
+                )
+                attempt_no = int(max_attempt or 0) + 1
+
+                run = AgentRun(
+                    turn_id=turn_id,
+                    project_id=project_id,
+                    dialog_id=dialog_id,
+                    owner_id=owner_id,
+                    client_message_id=payload.client_message_id,
+                    attempt_no=attempt_no,
+                    active_stage=norm_mode,
+                    provider=getattr(llm_provider, "provider_name", settings.llm_provider),
+                    model_id="pending",
+                    prompt_version="v2",
+                    status="running",
+                )
+                session.add(run)
+
+                current_artifact_version = 0
+                if norm_mode != "general":
+                    artifact = await session.scalar(
+                        select(Artifact).where(
+                            Artifact.project_id == project_id,
+                            Artifact.module_type == norm_mode,
+                        )
+                    )
+                    if artifact is not None:
+                        current_artifact_version = artifact.current_version
+                        current_artifact_data = copy.deepcopy(artifact.data_json)
+
+                base_revisions = {"artifact": current_artifact_version}
+
+                catalog_rows = (
+                    await session.execute(
+                        select(
+                            Material.code,
+                            Material.title,
+                            Material.kind,
+                            func.length(Material.content),
+                        )
+                        .where(Material.project_id == project_id)
+                        .order_by(Material.code.asc())
+                    )
+                ).all()
+                catalog = [
+                    MaterialCatalogItem(
+                        code=code,
+                        title=title,
+                        kind=kind,
+                        chars=int(chars or 0),
+                    )
+                    for code, title, kind, chars in catalog_rows
+                ]
+
+                user_msg_alias = aliased(Message)
+                recent_pairs = (
+                    await session.execute(
+                        select(user_msg_alias.content, Message.content)
+                        .join(
+                            user_msg_alias,
+                            (Message.reply_to_id == user_msg_alias.id)
+                            & (user_msg_alias.dialog_id == dialog_id)
+                            & (user_msg_alias.role == "user"),
+                        )
+                        .where(
+                            Message.dialog_id == dialog_id,
+                            Message.role == "assistant",
+                        )
+                        .order_by(Message.created_at.desc(), Message.id.desc())
+                        .limit(6)
+                    )
+                ).all()
+                history: list[dict[str, str]] = []
+                for user_content, assistant_content in reversed(recent_pairs):
+                    history.append({"role": "user", "content": user_content})
+                    history.append({"role": "assistant", "content": assistant_content})
+
+                async def _load_project_materials(codes: list[str]) -> dict[str, str]:
+                    clean_codes = sorted({c.strip().upper() for c in codes if c.strip()})
+                    if not clean_codes:
+                        return {}
+                    async with session_factory() as read_session:
+                        rows = (
+                            await read_session.execute(
+                                select(Material.code, Material.content).where(
+                                    Material.project_id == project_id,
+                                    Material.code.in_(clean_codes),
+                                )
+                            )
+                        ).all()
+                    return {code: content for code, content in rows}
+
+                llm_request = LLMRequest(
+                    project_id=project_id,
+                    dialog_id=dialog_id,
+                    mode=norm_mode,
+                    user_message=norm_content,
+                    active_field=norm_active_field,
+                    requested_material_ids=norm_material_ids,
+                    available_materials=catalog,
+                    materials_by_code={},
+                    load_materials=_load_project_materials,
+                    current_artifact_data=copy.deepcopy(current_artifact_data),
+                    current_artifact_version=current_artifact_version,
+                    history=history,
+                    project_title=project.title,
+                    project_description=project.description,
+                    onboarding=copy.deepcopy(project.onboarding_json),
                 )
 
-                return SendMessageResponse(
-                    user_message=user_msg_out,
-                    assistant_message=_to_assistant_message_out(assistant_msg, draft_row),
-                )
-        except AppError:
-            raise
-        except asyncio.CancelledError:
+    except asyncio.CancelledError:
+        if llm_request is not None:
             elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
             with contextlib.suppress(BaseException):
                 await asyncio.shield(
@@ -1095,8 +851,9 @@ async def _execute_locked_send_message(
                         timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
                     )
                 )
-            raise
-        except TimeoutError as exc:
+        raise
+    except (TimeoutError, SQLAlchemyTimeoutError) as exc:
+        if llm_request is not None:
             elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
             with contextlib.suppress(BaseException):
                 await _mark_run_failed(
@@ -1106,26 +863,267 @@ async def _execute_locked_send_message(
                     elapsed_ms,
                     timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
                 )
+        raise AppError(
+            code="LLM_TIMEOUT",
+            message="Превышено время ожидания ответа ИИ-тренера",
+            status_code=504,
+        ) from exc
+
+    if cached_response is not None:
+        return cached_response
+
+    assert llm_request is not None and user_msg_out is not None
+
+    # Внешний вызов LLM строго вне транзакции БД; таймер очереди не перекрывается генерацией.
+    queue_wait_ms = 0
+    try:
+        remaining_wait = deadline_s - (time.monotonic() - started_monotonic)
+        if remaining_wait <= 0:
+            raise TimeoutError("Истёк дедлайн хода")
+
+        wait_cap = min(10.0, remaining_wait)
+        wait_started = time.monotonic()
+        try:
+            async with asyncio.timeout(wait_cap):
+                await locks.llm_semaphore.acquire()
+        except TimeoutError as exc:
             raise AppError(
-                code="LLM_TIMEOUT",
-                message="Превышено время ожидания ответа ИИ-тренера",
-                status_code=504,
+                code="LLM_BUSY",
+                message="Сервис ИИ-тренера временно перегружен, повторите позже",
+                status_code=429,
+                headers={"Retry-After": "5"},
             ) from exc
-        except Exception as exc:
-            elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
-            with contextlib.suppress(BaseException):
-                await _mark_run_failed(
+
+        queue_wait_ms = int((time.monotonic() - wait_started) * 1000)
+        remaining_gen = deadline_s - (time.monotonic() - started_monotonic)
+        if remaining_gen <= 0:
+            locks.llm_semaphore.release()
+            raise TimeoutError("Истёк дедлайн хода")
+
+        async with asyncio.timeout(remaining_gen):
+            try:
+                llm_result = await llm_provider.generate(llm_request)
+            finally:
+                locks.llm_semaphore.release()
+
+        envelope = parse_and_validate_envelope(
+            raw_text=llm_result.raw_text,
+            requested_mode=norm_mode,
+            read_source_codes=llm_result.read_source_codes,
+            current_artifact_data=current_artifact_data,
+        )
+        draft_id = generate_uuid() if envelope.draft is not None else None
+        sanitized_steps = _sanitize_agent_steps(llm_result.agent_steps, draft_id)
+    except asyncio.CancelledError:
+        elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
+        with contextlib.suppress(BaseException):
+            await asyncio.shield(
+                _mark_run_failed(
                     session_factory,
                     turn_id,
-                    "INTERNAL_ERROR",
+                    "LLM_CANCELLED",
                     elapsed_ms,
                     timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
                 )
-            raise AppError(
-                code="INTERNAL_ERROR",
-                message="Не удалось сохранить ответ ИИ-тренера",
-                status_code=500,
-            ) from exc
+            )
+        raise
+    except TimeoutError as exc:
+        elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
+        await _mark_run_failed(
+            session_factory,
+            turn_id,
+            "LLM_TIMEOUT",
+            elapsed_ms,
+            timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+        )
+        raise AppError(
+            code="LLM_TIMEOUT",
+            message="Превышено время ожидания ответа ИИ-тренера",
+            status_code=504,
+        ) from exc
+    except AppError as exc:
+        elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
+        await _mark_run_failed(
+            session_factory,
+            turn_id,
+            exc.code,
+            elapsed_ms,
+            timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+        )
+        raise
+    except Exception as exc:
+        elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
+        await _mark_run_failed(
+            session_factory,
+            turn_id,
+            "LLM_PROVIDER_ERROR",
+            elapsed_ms,
+            timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+        )
+        raise AppError(
+            code="LLM_PROVIDER_ERROR",
+            message="Ошибка при обращении к провайдеру ИИ-тренера",
+            status_code=502,
+        ) from exc
+
+    # Фаза 2: условный перевод running -> succeeded и запись ответа в оставшемся бюджете.
+    remaining_final = deadline_s - (time.monotonic() - started_monotonic)
+    if remaining_final <= 0:
+        elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
+        await _mark_run_failed(
+            session_factory,
+            turn_id,
+            "LLM_TIMEOUT",
+            elapsed_ms,
+            timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+        )
+        raise AppError(
+            code="LLM_TIMEOUT",
+            message="Превышено время ожидания ответа ИИ-тренера",
+            status_code=504,
+        )
+
+    try:
+        async with (
+            asyncio.timeout(remaining_final),
+            begin_immediate(
+                session_factory,
+                max_attempts=1 if remaining_final < 1.0 else 5,
+                busy_timeout_ms=min(5000, max(1, int(remaining_final * 1000))),
+            ) as session,
+        ):
+            total_duration_ms = int((time.monotonic() - started_monotonic) * 1000)
+            update_stmt = (
+                update(AgentRun)
+                .where(AgentRun.turn_id == turn_id, AgentRun.status == "running")
+                .values(
+                    status="succeeded",
+                    model_id=llm_result.model_id,
+                    prompt_version=llm_result.prompt_version,
+                    model_requests_cnt=1,
+                    queue_wait_ms=queue_wait_ms,
+                    total_duration_ms=total_duration_ms,
+                    finished_at=utc_now(),
+                )
+            )
+            update_result = await session.execute(update_stmt)
+            updated_rows = (
+                int(update_result.rowcount or 0) if isinstance(update_result, CursorResult) else 0
+            )
+            if updated_rows != 1:
+                current_run = await session.scalar(
+                    select(AgentRun).where(AgentRun.turn_id == turn_id)
+                )
+                if (
+                    current_run is not None
+                    and current_run.status == "failed"
+                    and current_run.error_code == "LLM_TIMEOUT"
+                ):
+                    raise AppError(
+                        code="LLM_TIMEOUT",
+                        message="Превышено время ожидания ответа ИИ-тренера",
+                        status_code=504,
+                    )
+                raise AppError(
+                    code="GENERATION_IN_PROGRESS",
+                    message="Выполнение хода было прервано или уже завершено",
+                    status_code=409,
+                )
+
+            assistant_msg_id = generate_uuid()
+            assistant_msg = Message(
+                id=assistant_msg_id,
+                dialog_id=dialog_id,
+                role="assistant",
+                mode=norm_mode,
+                content=envelope.reply,
+                meta_json={
+                    "turn_id": turn_id,
+                    "questions": list(envelope.questions),
+                    "quick_replies": list(envelope.quick_replies),
+                    "cited_source_ids": list(envelope.cited_source_ids),
+                    "evidence_quotes": [q.model_dump() for q in envelope.evidence_quotes],
+                    "agent_steps": sanitized_steps,
+                },
+                reply_to_id=user_msg_id,
+            )
+            session.add(assistant_msg)
+            await session.flush()
+
+            draft_row: AiDraft | None = None
+            if envelope.draft is not None and draft_id is not None:
+                draft_row = AiDraft(
+                    id=draft_id,
+                    project_id=project_id,
+                    dialog_id=dialog_id,
+                    message_id=assistant_msg_id,
+                    mode=norm_mode,
+                    artifact_type=envelope.draft.artifact_type,
+                    draft_scope=envelope.draft.scope,
+                    target_field=envelope.draft.target_field,
+                    target_label=envelope.draft.target_label,
+                    summary=envelope.draft.summary,
+                    base_revisions_json=copy.deepcopy(base_revisions),
+                    patch_json=copy.deepcopy(envelope.draft.patch),
+                    cited_source_ids_json=list(envelope.cited_source_ids),
+                    status="pending",
+                )
+                session.add(draft_row)
+                await session.flush()
+
+            await session.execute(
+                update(Dialog).where(Dialog.id == dialog_id).values(updated_at=utc_now())
+            )
+
+            return SendMessageResponse(
+                user_message=user_msg_out,
+                assistant_message=_to_assistant_message_out(assistant_msg, draft_row),
+            )
+    except AppError:
+        raise
+    except asyncio.CancelledError:
+        elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
+        with contextlib.suppress(BaseException):
+            await asyncio.shield(
+                _mark_run_failed(
+                    session_factory,
+                    turn_id,
+                    "LLM_CANCELLED",
+                    elapsed_ms,
+                    timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+                )
+            )
+        raise
+    except TimeoutError as exc:
+        elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
+        with contextlib.suppress(BaseException):
+            await _mark_run_failed(
+                session_factory,
+                turn_id,
+                "LLM_TIMEOUT",
+                elapsed_ms,
+                timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+            )
+        raise AppError(
+            code="LLM_TIMEOUT",
+            message="Превышено время ожидания ответа ИИ-тренера",
+            status_code=504,
+        ) from exc
+    except Exception as exc:
+        elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
+        with contextlib.suppress(BaseException):
+            await _mark_run_failed(
+                session_factory,
+                turn_id,
+                "INTERNAL_ERROR",
+                elapsed_ms,
+                timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+            )
+        raise AppError(
+            code="INTERNAL_ERROR",
+            message="Не удалось сохранить ответ ИИ-тренера",
+            status_code=500,
+        ) from exc
 
 
 async def apply_draft(

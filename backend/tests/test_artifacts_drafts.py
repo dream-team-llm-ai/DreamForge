@@ -2191,6 +2191,34 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
     assert hyp_imp_msg["draft"] is not None
     assert hyp_imp_msg["cited_source_ids"] == ["R02"]
 
+    # 38. Пустые элементы в research_plan не засчитывают модуль как done.
+    from app.schemas.artifact import compute_artifact_status
+
+    blank_rp = {
+        "goals": [""],
+        "research_questions": ["   "],
+        "hypotheses": [{"statement": "", "verification_method": "", "success_criterion": ""}],
+        "target_audience": {"segment": ""},
+        "action_plan": [{"action": "", "deadline": "", "owner": ""}],
+        "expected_results": "",
+    }
+    assert compute_artifact_status("research_plan", blank_rp) == "not_started"
+
+    # 39. «Не сочиняй результаты интервью; проанализируй интервью R02» читает R02.
+    negated_fab = await client.post(
+        f"/api/v1/projects/{pid_note_only}/dialogs/{rp_dlg_note_only}/messages",
+        headers=_headers(tok_note_only),
+        json={
+            "client_message_id": "cm-negated-fab-r02",
+            "content": "Не сочиняй результаты интервью; проанализируй интервью R02",
+            "mode": "research_plan",
+        },
+    )
+    assert negated_fab.status_code == 200
+    neg_msg = negated_fab.json()["assistant_message"]
+    assert neg_msg["draft"] is not None
+    assert neg_msg["cited_source_ids"] == ["R02"]
+
 
 async def test_mark_run_failed_respects_timeout_under_real_sqlite_lock(
     tmp_path: Path,

@@ -2,6 +2,7 @@
 
 import logging
 import re
+import time
 from typing import ClassVar
 
 
@@ -38,7 +39,9 @@ class SecretRedactingFilter(logging.Filter):
 
 
 class _RedactingFormatter(logging.Formatter):
-    """Форматтер логов, дополнительно маскирующий секреты в стектрейсах exc_info."""
+    """Форматтер логов (UTC), дополнительно маскирующий секреты в стектрейсах exc_info."""
+
+    converter = staticmethod(time.gmtime)
 
     def format(self, record: logging.LogRecord) -> str:
         return SecretRedactingFilter.redact(super().format(record))

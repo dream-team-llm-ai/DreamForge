@@ -20,6 +20,7 @@ _INTERVIEW_PLANNING_RE = re.compile(
 )
 
 _FABRICATION_VERB_RE = re.compile(
+    r"(\bне\s+)?"
     r"\b(?:придума[а-яё]*|выдума[а-яё]*|сгенериру[а-яё]*|сочин[а-яё]*|"
     r"сфабрику[а-яё]*|нафантазиру[а-яё]*)\b"
 )
@@ -43,10 +44,13 @@ _FABRICATED_INTERVIEW_PHRASE_RE = re.compile(
 def _is_fabricated_interview_request(text_lower: str) -> bool:
     if _EXPLICIT_FAKE_ADJECTIVE_RE.search(text_lower):
         return True
-    if not _FABRICATION_VERB_RE.search(text_lower):
-        return False
     cleaned = _SOURCE_INPUT_PHRASE_RE.sub(" ", text_lower)
-    if _FABRICATED_INTERVIEW_PHRASE_RE.search(cleaned):
+    affirmative_verbs = [m for m in _FABRICATION_VERB_RE.finditer(cleaned) if m.group(1) is None]
+    if not affirmative_verbs:
+        return False
+    # Проверяем только части фразы без отрицания (после последнего утвердительного глагола).
+    active_tail = cleaned[affirmative_verbs[0].start() :]
+    if _FABRICATED_INTERVIEW_PHRASE_RE.search(active_tail):
         return True
     if "интервью" in cleaned:
         return not _INTERVIEW_PLANNING_RE.search(text_lower)
