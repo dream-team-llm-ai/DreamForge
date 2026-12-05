@@ -13,7 +13,7 @@
 
 ## Быстрый старт (Stage 1 — `mock`)
 
-1. Подготовь окружение из [`.env.example`](.env.example) в `backend/.env`: задай уникальный `JWT_SECRET` (минимум 32 байта UTF-8, без префиксов `change-me*`/`placeholder*`) и оставь `LLM_PROVIDER=mock` *(для Stage 1 зафиксирован только `mock`; `gigachat` отклоняется на старте до Sprint 1)*, `LLM_ENV=dev`.
+1. Подготовь окружение из [`.env.example`](.env.example) в `backend/.env`: задай уникальный `JWT_SECRET` (минимум 32 байта UTF-8, без префиксов `change-me*`/`placeholder*`) и оставь `LLM_PROVIDER=mock` *(для Stage 1 зафиксирован только `mock`; `gigachat` отклоняется на старте до подключения адаптера в Волне 1)*, `LLM_ENV=dev`.
 2. Локально заполни демо-базу («Сканер подписок» + `M01`) и запусти сервер строго в 1 воркер **именно из папки `backend/`** (чтобы корректно импортировался пакет `app` и создавалась локальная относительная БД `./dreamforge.sqlite`):
    ```powershell
    Push-Location backend
@@ -21,10 +21,14 @@
    .\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000 --workers 1
    ```
    *(Команда `python -m app.seed` идемпотентна — безопасна при повторном локальном запуске в `LLM_ENV=dev`.)*
-3. Во втором терминале из корня репозитория (пока `uvicorn` из шага 2 запущен) проверь все 6 локальных сенсоров:
+3. Во втором терминале из корня репозитория (пока `uvicorn` из шага 2 запущен) проверь все 7 локальных сенсоров:
    - `.\backend\.venv\Scripts\ruff.exe format --check backend`
    - `.\backend\.venv\Scripts\ruff.exe check backend`
    - `.\backend\.venv\Scripts\mypy.exe backend\app`
-   - `.\backend\.venv\Scripts\pytest.exe backend\tests -q`
+   - `.\backend\.venv\Scripts\mypy.exe backend\scripts\load_test_3_accounts.py`
+   - `.\backend\.venv\Scripts\pytest.exe backend\tests -q` (`54` теста)
    - `hurl --test backend\tests\smoke.hurl`
    - `.\scripts\check-scope.ps1`
+
+> [!NOTE]
+> Инфраструктура CI (`.github/workflows/ci.yml`, `PR #62`) и деплой на VPS (`Docker + Caddy`, `PR #63`) уже готовы: см. [deploy/README.md](../deploy/README.md) и нагрузочный скрипт [`load_test_3_accounts.py`](scripts/load_test_3_accounts.py).

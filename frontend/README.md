@@ -8,7 +8,7 @@
 - **Контракты и стык с backend:**
   - Канонический HTTP-контракт (`/api/v1`, `21` операция): [contracts/openapi.json](../contracts/openapi.json)
   - Протокол агента (`JSON-first` + polling к защите **19 декабря**; потоковый SSE — в Post-MVP): [ADR 0002](../docs/decisions/0002-backend-stack.md) и проект [ADR 0005](../docs/decisions/0005-llm-json-contract-and-providers.md)
-  - Чеклист маппинга текущего прототипа на REST API и календарь Волн 1–3 до `19.12`: [backend/docs/backend-architecture-and-plan.md](../backend/docs/backend-architecture-and-plan.md) (разделы `6.1` и `8`)
+  - Чеклист маппинга текущего прототипа на REST API и календарь Волн 1–3 до `19.12` *(целевая стыковка UI с API перенесена на конец Волны 2 до заморозки `13.12`)*: [backend/docs/backend-architecture-and-plan.md](../backend/docs/backend-architecture-and-plan.md) (разделы `6.1` и `8`)
 
 ## Локальная стыковка с backend (2 терминала)
 
