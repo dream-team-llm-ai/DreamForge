@@ -1,12 +1,13 @@
 import { useEffect, useReducer, useRef, useState, type DragEvent, type PointerEvent } from 'react'
 import type { Profile } from '../api/mockAccount'
-import type { Project } from '../api/mockProject'
+import { projectApi, type Project } from '../api/mockProject'
 import { trainerApi, type Dialog, type Message } from '../api/mockTrainer'
 import { ProfileBadge } from '../ui'
 import { Icon, IconButton } from './Icon'
 import { initialLayout, updateLayout, type PanelId, type ToolId } from './panels'
 import { groups, toolIds, tools } from './tools'
 import { Trainer, type PromptId } from './Trainer'
+import { ProjectOverview } from './ProjectOverview'
 import './workspace.css'
 
 const tabTransferType = 'application/x-dreamforge-tab'
@@ -16,7 +17,8 @@ function clampSplit(value: number) {
   return Math.max(25, Math.min(75, value))
 }
 
-export function Workspace({ profile, project }: { profile: Profile; project: Project }) {
+export function Workspace({ profile, project: initialProject }: { profile: Profile; project: Project }) {
+  const [project, setProject] = useState(initialProject)
   const [layout, dispatch] = useReducer(updateLayout, initialLayout)
   const [stacked, setStacked] = useState(() => matchMedia(stackedPanels).matches)
   const [collapsed, setCollapsed] = useState(() => matchMedia(stackedPanels).matches)
@@ -197,7 +199,8 @@ export function Workspace({ profile, project }: { profile: Profile; project: Pro
                     <div className="workspace-tab-strip">
                       <div className="workspace-tabs" role="tablist" aria-label="Вкладки панели">
                         {panel.tabs.map(tool => (
-                          <div key={tool} className={panel.active === tool ? 'workspace-tab workspace-tab--active' : 'workspace-tab'}
+                          <div key={tool} data-tool={tool}
+                            className={panel.active === tool ? 'workspace-tab workspace-tab--active' : 'workspace-tab'}
                             draggable onDragStart={event => {
                               event.dataTransfer.setData(tabTransferType, tool)
                               event.dataTransfer.effectAllowed = 'move'
@@ -215,7 +218,7 @@ export function Workspace({ profile, project }: { profile: Profile; project: Pro
                                   dispatch({ type: 'move', panel: other.id, tool })
                                 }
                               }}>
-                              <Icon name={tools[tool].icon} /><span>{tools[tool].label}</span>
+                              <Icon name={tool === 'overview' ? 'overview-tab' : tools[tool].icon} /><span>{tools[tool].label}</span>
                             </button>
                             <IconButton icon="close" label={`Закрыть вкладку «${tools[tool].label}»`}
                               onClick={() => dispatch({ type: 'close-tab', panel: panel.id, tool })} />
@@ -293,6 +296,9 @@ export function Workspace({ profile, project }: { profile: Profile; project: Pro
                           {chatError && <p className="workspace-chat-error" role="alert">{chatError}</p>}
                         </div>
                       </div>
+                    ) : panel.active === 'overview' ? (
+                      <ProjectOverview project={project} onOpen={tool => openTool(tool, panel.id)}
+                        onSave={async next => setProject(await projectApi.saveProject(profile.email, next))} />
                     ) : (
                       <div className="workspace-placeholder">
                         {panel.active ? <><h1>{tools[panel.active].label}</h1><p>Инструмент пока в разработке.</p></>
