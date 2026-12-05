@@ -169,3 +169,11 @@
 - Изменены контракты/решения: перевыгружен [contracts/openapi.json](../../contracts/openapi.json) (`additionalProperties: false` в `ProjectUpdate`, `experience_level` maxLength `1000`), уточнён [contracts/backend-ai.md](../../contracts/backend-ai.md).
 - Нужно от других: `@adoroannegare` — учитывать раздел `6.1` плана backend при подключении Vite SPA к `/api/v1` в Sprint 1; `@shtukaturka228` — закрыть 3 старых комментария в Figma (`1:708`, `109:2`).
 - Дальше: интеграция фронта с `/api/v1` и реализация `AgentRunner` + `GigaChat PERS` в **Sprint 1**.
+
+## 2026-12-05 (синхронизация доков со свежей Figma: 17 экранов «К разработке» и страница «Черновик») — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано:
+  - после подключения Figma проверена свежая структура макета: страница `0:1` («К разработке») расширена до `17` экранов `1280×732` (добавлены клиентские «ИИ-тренер — выбор инструмента» `303:2` и «Теория — ИКР» `316:26`, пункт меню «Материалы» переименован в «Теория»), `4` ранних фрейма `1440×1024` (`294:3`, `294:359`, `294:684`, `294:906`) и черновые изображения перенесены на страницу `294:2` («Черновик»), 2 старых комментария закрыты (остался один на `109:2`);
+  - обновлены [README.md](../../README.md), [backend/docs/backend-architecture-and-plan.md](../../backend/docs/backend-architecture-and-plan.md), [backend/docs/ai-engineer-package-v2.md](../../backend/docs/ai-engineer-package-v2.md), [docs/decisions/0005-llm-json-contract-and-providers.md](../../docs/decisions/0005-llm-json-contract-and-providers.md) и [contracts/backend-ai.md](../../contracts/backend-ai.md), а также выровнено число тестов `pytest` (`43`);
+  - выполнена повторная синхронизация всех веток (`main`, `dev/backend`, `dev/docs`, `dev/frontend`) без затрагивания `frontend/`.
+- Изменены контракты/решения: обновлена описательная сноска экранов Figma в [contracts/backend-ai.md](../../contracts/backend-ai.md) и [ADR 0005](../../docs/decisions/0005-llm-json-contract-and-providers.md); HTTP-контракт [contracts/openapi.json](../../contracts/openapi.json) не менялся.
+- Дальше: связка Vite SPA с `/api/v1` и реализация `AgentRunner` + `GigaChat PERS` в **Sprint 1**.
