@@ -1,13 +1,16 @@
+import { smarterCriteria, smarterSuggestion, type CriterionId, type SmarterProposal } from './mockSmarter'
+
 export type Message = {
   role: 'user' | 'trainer'
   text: string
   attachment?: string
+  proposal?: SmarterProposal
 }
 
 export type Dialog = {
   id: string
   title: string
-  scope?: 'ikr'
+  scope?: 'ikr' | 'smarter'
   messages: Message[]
 }
 
@@ -32,6 +35,28 @@ function dialogKey(email: string) {
 }
 
 export const trainerApi = {
+  smarterDemo(projectName: string): Dialog {
+    const subscriptionDemo = /подпис/i.test(projectName)
+    return {
+      id: 'demo-smarter',
+      title: 'Измеримый критерий',
+      scope: 'smarter',
+      messages: [
+        {
+          role: 'user',
+          text: subscriptionDemo ? 'Помоги сформулировать измеримый критерий для сервиса поиска подписок.'
+            : `Помоги сформулировать измеримый критерий для проекта «${projectName}».`,
+        },
+        {
+          role: 'trainer',
+          text: subscriptionDemo ? 'Предлагаю использовать два показателя: точность определения подписок и скорость обработки выписки.'
+            : 'Предлагаю оценить, сколько пользователей смогут выполнить основной сценарий самостоятельно.',
+          proposal: smarterSuggestion('measurable', projectName),
+        },
+      ],
+    }
+  },
+
   readDialogs(email: string): Dialog[] {
     try {
       const saved = JSON.parse(localStorage.getItem(dialogKey(email)) ?? '[]')
@@ -45,8 +70,15 @@ export const trainerApi = {
     localStorage.setItem(dialogKey(email), JSON.stringify(dialogs))
   },
 
-  async reply(question: Message, projectName: string, topic?: Topic, scope?: Dialog['scope']): Promise<Message> {
+  async reply(question: Message, projectName: string, topic?: Topic, scope?: Dialog['scope'],
+    selectedCriterion?: CriterionId | null): Promise<Message> {
     const text = question.text.toLocaleLowerCase('ru')
+    if (scope === 'smarter') {
+      const criterion = [...smarterCriteria].reverse().find(item => text.includes(item.name.toLowerCase()) ||
+        text.includes(item.label.toLocaleLowerCase('ru').slice(0, 7)))?.id ?? selectedCriterion ?? 'measurable'
+      return { role: 'trainer', text: 'Вот формулировка для выбранного критерия SMARTER. Её можно применить и отредактировать в карточке.',
+        proposal: smarterSuggestion(criterion, projectName) }
+    }
     const inferred = topic
       ?? (text.includes('икр') ? 'idea' : undefined)
       ?? (text.includes('маршрут') ? 'route' : undefined)

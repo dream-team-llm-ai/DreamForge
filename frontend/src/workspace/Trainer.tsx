@@ -1,5 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { starterPrompts, type Dialog } from '../api/mockTrainer'
+import { smarterCriteria, type SmarterDraft, type SmarterProposal } from '../api/mockSmarter'
+import { PrimaryButton } from '../ui'
 import { Icon, IconButton } from './Icon'
 
 const promptIcons = ['prompt-idea', 'prompt-route', 'prompt-search', 'prompt-method']
@@ -14,9 +16,46 @@ type TrainerProps = {
   onDraft: (value: string) => void
   onAttachment: (name: string) => void
   onSend: (text: string, topic?: PromptId) => void
+  onApplySmarter: (proposal: SmarterProposal) => void
+  smarterValues: SmarterDraft['criteria']
 }
 
-export function Trainer({ dialog, draft, attachment, busy, scope, onDraft, onAttachment, onSend }: TrainerProps) {
+function ProposalCard({ proposal, applied, onApply }: {
+  proposal: SmarterProposal
+  applied: boolean
+  onApply: () => void
+}) {
+  const [copyStatus, setCopyStatus] = useState('')
+  const criterion = smarterCriteria.find(item => item.id === proposal.criterion)
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(proposal.text)
+      setCopyStatus('Скопировано')
+    } catch {
+      setCopyStatus('Не удалось скопировать')
+    }
+  }
+
+  return (
+    <div className="trainer-proposal">
+      <p className="trainer-proposal-label">{criterion?.letter} — {criterion?.label}</p>
+      <p>{proposal.text}</p>
+      <div className="trainer-proposal-actions">
+        <PrimaryButton type="button" onClick={onApply} disabled={applied}>
+          <Icon name="proposal-apply" />{applied ? 'Применено' : 'Применить'}
+        </PrimaryButton>
+        <button type="button" className="trainer-copy" onClick={copy}>
+          <Icon name="proposal-copy" />Копировать
+        </button>
+      </div>
+      {copyStatus && <p className="trainer-copy-status" role="status">{copyStatus}</p>}
+    </div>
+  )
+}
+
+export function Trainer({ dialog, draft, attachment, busy, scope, onDraft, onAttachment,
+  onSend, onApplySmarter, smarterValues }: TrainerProps) {
   const file = useRef<HTMLInputElement>(null)
   const end = useRef<HTMLDivElement>(null)
 
@@ -29,11 +68,18 @@ export function Trainer({ dialog, draft, attachment, busy, scope, onDraft, onAtt
       {dialog?.messages.length ? (
         <div className="trainer-messages" role="log" aria-label="Диалог с ИИ-тренером">
           {dialog.messages.map((message, index) => (
-            <div className={`trainer-message trainer-message--${message.role}`} key={index}>
+            <div className={`trainer-message trainer-message--${message.role}`} key={`${dialog.id}-${index}`}>
               {message.role === 'trainer' && <span className="trainer-avatar"><Icon name="trainer" /></span>}
               <div>
                 <p>{message.text}</p>
                 {message.attachment && <small>{message.attachment}</small>}
+                {message.proposal && (
+                  <ProposalCard proposal={message.proposal}
+                    applied={smarterValues[message.proposal.criterion] === message.proposal.text}
+                    onApply={() => {
+                      if (message.proposal) onApplySmarter(message.proposal)
+                    }} />
+                )}
               </div>
             </div>
           ))}
@@ -52,6 +98,13 @@ export function Trainer({ dialog, draft, attachment, busy, scope, onDraft, onAtt
                 ))}
               </div>
             </div>
+          </div>
+        </div>
+      ) : scope === 'smarter' ? (
+        <div className="trainer-messages">
+          <div className="trainer-message trainer-message--trainer">
+            <span className="trainer-avatar"><Icon name="trainer" /></span>
+            <p>Какой критерий SMARTER сформулируем? Откройте его в редакторе и задайте вопрос.</p>
           </div>
         </div>
       ) : (

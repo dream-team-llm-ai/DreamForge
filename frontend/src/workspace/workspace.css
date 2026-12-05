@@ -112,6 +112,17 @@
 
 .workspace-nav-item--ikr { font-weight: 600; color: var(--surface); }
 .workspace-nav-item--trainer { color: #c7bfff; }
+.workspace-nav-item--trainer[data-companion="true"]::after {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: auto;
+  margin-right: 9px;
+  border-radius: 50%;
+  background: #a5b4fc;
+  content: "";
+}
+.workspace--collapsed .workspace-nav-item--trainer::after { display: none; }
 .workspace-nav-item:hover, .workspace-nav-item[aria-current] { background: var(--workspace-nav-active); }
 .workspace-nav--footer { position: relative; flex: none; margin-top: auto; }
 .workspace-nav--footer::before {
