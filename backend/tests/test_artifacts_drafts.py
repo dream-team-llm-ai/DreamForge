@@ -1103,3 +1103,92 @@ async def test_review_regressions_versions_concurrent_apply_history_and_custom_m
             (demo_mats[1].id, "R01"),
         ]
         assert m02_second.material_id == DEMO_MATERIAL_ID
+
+    # 11. Точечная правка второй гипотезы заменяет элемент [1], планирование вопросов интервью
+    # не требует M01, а демо-цитата сида встречается в тексте M01 дословно.
+    h1 = {
+        "statement": "Первая гипотеза остаётся без изменений",
+        "verification_method": "Опрос",
+        "success_criterion": "50%",
+    }
+    h2 = {
+        "statement": "Черновая вторая гипотеза для уточнения",
+        "verification_method": "Тест",
+        "success_criterion": "40%",
+    }
+    put_h = await client.put(
+        f"/api/v1/projects/{project_id}/artifacts/research_plan",
+        headers=_headers(owner_token),
+        json={"expected_version": 2, "data": {"hypotheses": [h1, h2]}},
+    )
+    assert put_h.status_code == 200
+
+    refine_h2 = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(owner_token),
+        json={
+            "client_message_id": "cm-refine-h2",
+            "content": "Уточни вторую гипотезу по интервью M01",
+            "mode": "research_plan",
+            "active_field": "hypotheses",
+        },
+    )
+    assert refine_h2.status_code == 200
+    patched_h = refine_h2.json()["assistant_message"]["draft"]["patch"]["hypotheses"]
+    assert len(patched_h) == 2
+    assert patched_h[0] == put_h.json()["data"]["hypotheses"][0]
+    assert patched_h[1]["statement"] != h2["statement"]
+
+    # Планирование будущего интервью (в проекте без M01) не должно требовать материал.
+    _, clean_pid = await _register_and_create_project(client, email="planq@example.com")
+    clean_tok = (
+        await client.post(
+            "/api/v1/auth/login",
+            json={"email": "planq@example.com", "password": "strong-pass-123"},
+        )
+    ).json()["access_token"]
+    q_dlg_id = (
+        await client.get(
+            f"/api/v1/projects/{clean_pid}/modules/research_plan/dialog",
+            headers=_headers(clean_tok),
+        )
+    ).json()["id"]
+    plan_q_resp = await client.post(
+        f"/api/v1/projects/{clean_pid}/dialogs/{q_dlg_id}/messages",
+        headers=_headers(clean_tok),
+        json={
+            "client_message_id": "cm-plan-q",
+            "content": "Составь вопросы для будущего интервью",
+            "mode": "research_plan",
+            "active_field": "research_questions",
+        },
+    )
+    assert plan_q_resp.status_code == 200
+    assert plan_q_resp.json()["assistant_message"]["draft"] is not None
+    assert plan_q_resp.json()["assistant_message"]["cited_source_ids"] == []
+
+    # Проверка дословности демо-цитаты по реальному тексту сида M01.
+    from app.seed import DEMO_MATERIAL_CONTENT, DEMO_MATERIAL_TITLE
+
+    add_seed_m01 = await client.post(
+        f"/api/v1/projects/{clean_pid}/materials",
+        headers=_headers(clean_tok),
+        json={"title": DEMO_MATERIAL_TITLE, "kind": "note", "content": DEMO_MATERIAL_CONTENT},
+    )
+    assert add_seed_m01.status_code == 201
+    assert add_seed_m01.json()["code"] == "M01"
+
+    seed_turn = await client.post(
+        f"/api/v1/projects/{clean_pid}/dialogs/{q_dlg_id}/messages",
+        headers=_headers(clean_tok),
+        json={
+            "client_message_id": "cm-seed-quote",
+            "content": "Уточни гипотезу по заметке M01",
+            "mode": "research_plan",
+            "active_field": "hypotheses",
+        },
+    )
+    assert seed_turn.status_code == 200
+    seed_quotes = seed_turn.json()["assistant_message"]["evidence_quotes"]
+    assert len(seed_quotes) == 1
+    assert seed_quotes[0]["quote"] in " ".join(DEMO_MATERIAL_CONTENT.split())

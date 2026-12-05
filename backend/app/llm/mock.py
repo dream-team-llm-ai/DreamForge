@@ -21,10 +21,39 @@ def _is_fabricated_interview_request(text_lower: str) -> bool:
 
 
 def _mentions_material_m01(request: LLMRequest, text_lower: str) -> bool:
-    if "M01" in request.requested_material_ids:
+    if "M01" in request.requested_material_ids or "m01" in text_lower:
         return True
-    keywords = ("m01", "заметк", "интервью", "выписк")
-    return any(keyword in text_lower for keyword in keywords)
+    if request.active_field == "research_questions" and any(
+        phrase in text_lower
+        for phrase in ("вопросы для", "составь вопросы", "подготовь вопросы", "план интервью")
+    ):
+        return False
+    source_phrases = (
+        "по заметк",
+        "из заметк",
+        "по материал",
+        "из материал",
+        "по выписк",
+        "из выписк",
+        "по результатам интервью",
+        "на основе интервью",
+        "по интервью",
+        "заметк",
+    )
+    return any(phrase in text_lower for phrase in source_phrases)
+
+
+def _detect_hypothesis_index(text_lower: str) -> int | None:
+    """Определяет 0-базный индекс гипотезы для точечной замены элемента списка."""
+    if "гипотез" not in text_lower:
+        return None
+    if any(marker in text_lower for marker in ("перв", "1-ю", "1ю", "гипотеза 1", "гипотезу 1")):
+        return 0
+    if any(marker in text_lower for marker in ("втор", "2-ю", "2ю", "гипотеза 2", "гипотезу 2")):
+        return 1
+    if any(marker in text_lower for marker in ("трет", "3-ю", "3ю", "гипотеза 3", "гипотезу 3")):
+        return 2
+    return None
 
 
 def _select_target_field(module: ArtifactModule, active_field: str | None) -> str:
@@ -46,6 +75,7 @@ def _build_field_patch(
     *,
     with_m01: bool,
     m01_excerpt: str | None = None,
+    user_message: str = "",
 ) -> tuple[str, str, dict[str, Any]]:
     """Формирует валидный точечный патч (с сохранением списков) для «Сканера подписок»."""
     if module == "ikr":
@@ -131,15 +161,20 @@ def _build_field_patch(
                 stmt_text = (
                     "Не менее 60% студентов за последние 3 месяца забывали отменить подписку."
                 )
-            existing_h.append(
-                {
-                    "statement": stmt_text,
-                    "verification_method": "Полуструктурированное интервью и разбор наблюдений",
-                    "success_criterion": "Не менее 60% подтверждённых случаев за последний квартал",
-                    "status": "unverified",
-                }
-            )
-            return label, f"Предложение для поля «{label}»", {"hypotheses": existing_h}
+            new_item = {
+                "statement": stmt_text,
+                "verification_method": "Полуструктурированное интервью и разбор наблюдений",
+                "success_criterion": "Не менее 60% подтверждённых случаев за последний квартал",
+                "status": "unverified",
+            }
+            target_idx = _detect_hypothesis_index(user_message.lower())
+            if target_idx is not None and 0 <= target_idx < len(existing_h):
+                existing_h[target_idx] = new_item
+                summary = f"Уточнение гипотезы {target_idx + 1}"
+            else:
+                existing_h.append(new_item)
+                summary = f"Предложение для поля «{label}»"
+            return label, summary, {"hypotheses": existing_h}
 
         if target_field == "action_plan":
             existing_ap = copy.deepcopy(list(current_data.get("action_plan") or []))
@@ -357,7 +392,10 @@ class MockLLMProvider:
             m01_text = request.materials_by_code.get("M01", "")
             compact = " ".join(m01_text.split())
             if compact == _SEED_DEMO_NORMALIZED:
-                quote_text = "Студент вручную проверяет списания по выписке."
+                quote_text = (
+                    "Студент вручную проверяет списания по выписке раз в месяц "
+                    "и тратит около 10 минут."
+                )
             elif compact:
                 # Берём фактический фрагмент материала вместо шаблонного текста.
                 quote_text = compact[:140]
@@ -430,6 +468,7 @@ class MockLLMProvider:
             request.current_artifact_data,
             with_m01=with_m01,
             m01_excerpt=m01_custom_excerpt,
+            user_message=request.user_message,
         )
 
         next_seq = len(steps) + 1
