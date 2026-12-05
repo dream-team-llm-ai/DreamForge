@@ -1,6 +1,7 @@
 """Сервис чтения и версионированного сохранения проектных артефактов."""
 
 import copy
+from typing import Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -47,6 +48,52 @@ async def get_artifact(
     )
 
 
+async def persist_artifact_version(
+    session: AsyncSession,
+    *,
+    project_id: str,
+    module: ArtifactModule,
+    artifact: Artifact | None,
+    current_version: int,
+    candidate_data: dict[str, Any],
+    source: Literal["manual", "ai_draft"],
+    created_by: str,
+    draft_id: str | None = None,
+) -> tuple[Artifact, dict[str, Any]]:
+    """Валидирует данные артефакта, обновляет текущую версию и пишет снимок в историю."""
+    validated_data = validate_artifact_data(module, candidate_data)
+    new_status = compute_artifact_status(module, validated_data)
+    new_version = current_version + 1
+
+    if artifact is None:
+        artifact = Artifact(
+            project_id=project_id,
+            module_type=module,
+            status=new_status,
+            current_version=new_version,
+            data_json=copy.deepcopy(validated_data),
+        )
+        session.add(artifact)
+        await session.flush()
+    else:
+        artifact.status = new_status
+        artifact.current_version = new_version
+        # Присваиваем новый словарь, чтобы SQLAlchemy гарантированно отследил изменение JSON.
+        artifact.data_json = copy.deepcopy(validated_data)
+        artifact.updated_at = utc_now()
+
+    version_row = ArtifactVersion(
+        artifact_id=artifact.id,
+        version_number=new_version,
+        data_json=copy.deepcopy(validated_data),
+        source=source,
+        draft_id=draft_id,
+        created_by=created_by,
+    )
+    session.add(version_row)
+    return artifact, validated_data
+
+
 async def put_artifact(
     session_factory: async_sessionmaker[AsyncSession],
     project_id: str,
@@ -75,36 +122,17 @@ async def put_artifact(
                 },
             )
 
-        validated_data = validate_artifact_data(module, payload.data)
-        new_status = compute_artifact_status(module, validated_data)
-        new_version = current_version + 1
-
-        if artifact is None:
-            artifact = Artifact(
-                project_id=project_id,
-                module_type=module,
-                status=new_status,
-                current_version=new_version,
-                data_json=copy.deepcopy(validated_data),
-            )
-            session.add(artifact)
-            await session.flush()
-        else:
-            artifact.status = new_status
-            artifact.current_version = new_version
-            # Присваиваем новый словарь, чтобы SQLAlchemy гарантированно отследил изменение JSON.
-            artifact.data_json = copy.deepcopy(validated_data)
-            artifact.updated_at = utc_now()
-
-        version_row = ArtifactVersion(
-            artifact_id=artifact.id,
-            version_number=new_version,
-            data_json=copy.deepcopy(validated_data),
+        artifact, _validated_data = await persist_artifact_version(
+            session,
+            project_id=project_id,
+            module=module,
+            artifact=artifact,
+            current_version=current_version,
+            candidate_data=payload.data,
             source="manual",
-            draft_id=None,
             created_by=owner_id,
+            draft_id=None,
         )
-        session.add(version_row)
 
         return ArtifactOut(
             id=artifact.id,

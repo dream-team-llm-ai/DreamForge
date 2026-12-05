@@ -396,3 +396,20 @@ async def test_messages_history_query_uses_composite_index(app: FastAPI) -> None
         plan_text = " ".join(str(row[-1]) for row in plan_rows)
         assert "ix_messages_dialog_role_created_id" in plan_text
         assert "TEMP B-TREE" not in plan_text
+
+
+def test_secret_redacting_filter_masks_quoted_passwords_with_spaces() -> None:
+    """Гарантирует полное скрытие паролей и токенов в кавычках с пробелами и экранированием."""
+    double_quoted = SecretRedactingFilter.redact(
+        '{"password": "alpha \\"secret\\" phrase", "count": 1}'
+    )
+    single_quoted = SecretRedactingFilter.redact("token='beta \\'secret\\' phrase' user=ok")
+    assert "alpha" not in double_quoted
+    assert "secret" not in double_quoted
+    assert "phrase" not in double_quoted
+    assert '"count": 1' in double_quoted
+    assert "[REDACTED]" in double_quoted
+    assert "beta" not in single_quoted
+    assert "secret" not in single_quoted
+    assert "phrase" not in single_quoted
+    assert "user=ok" in single_quoted

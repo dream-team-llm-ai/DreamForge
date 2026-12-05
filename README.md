@@ -1,71 +1,103 @@
 # DreamForge
 
-> [!NOTE]
-> Витрина проекта для команды: где ведутся задачи, кто за что отвечает и как сдать результат. Правила для ИИ-агентов — в [AGENTS.md](AGENTS.md).
+![Backend](https://img.shields.io/badge/Backend-Python_3.12%2B_%7C_FastAPI-009688?style=flat-square)
+![Frontend](https://img.shields.io/badge/Frontend-React_19_%7C_TypeScript_%7C_Vite-3178C6?style=flat-square)
+![DB](https://img.shields.io/badge/DB-SQLite_WAL_%E2%86%92_PostgreSQL-4479A1?style=flat-square)
+![LLM](https://img.shields.io/badge/LLM-GigaChat_%E2%86%92_Cloud.ru-6366F1?style=flat-square)
 
-**DreamForge** — AI-native PDLC тренер (проект УНЦ ИИ 5, УрФУ, ИРИТ-РТФ). ИИ-наставник, который обучает студентов агентной разработке и сопровождает команду от поиска идеи продукта и исследования потребностей до целей по SMARTER, Canvas, User Story Map, бэклога, планирования спринтов и командных встреч (Daily, Demo, Retro).
+**DreamForge** — AI-native PDLC-тренер и рабочее пространство для студенческих продуктовых команд (**УНЦ ИИ 5, УрФУ, ИРИТ-РТФ**). Сервис ведёт команду от поиска идеи и исследования потребностей пользователей до целей **SMARTER**, **Lean Canvas**, **User Story Map**, бэклога продукта и планирования спринта.
+
+Ключевой принцип — **ИИ как наставник + Human-in-the-Loop (HITL)**: агент не подменяет команду шаблонной генерацией, а задаёт наводящие вопросы, опирается на материалы проекта с цитированием источников и предлагает структурированные черновики с подтверждением кнопкой **«✓ Применить»** и проверкой актуальности версии.
 
 ---
 
-## Работаешь без ИИ? Начни здесь (2 шага)
+## Возможности и маршрут PDLC
 
-Все задачи и бэклог команды ведутся на **[доске Miro](https://miro.com/app/board/uXjVEHRi8WA=/)**.
-Тебе **не нужен терминал и команды Git**, если ты делаешь документы, макеты, промпты или планирование.
-
-**Шаг 1 — найди свою папку и роль:**
-
-| Твоя роль | Твоя папка на сайте | Участник |
+| Этап | Модули и инструменты | Назначение в продукте |
 |---|---|---|
-| **Аналитик** | [`docs/product/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/docs/product) (ветка `dev/docs`) | @kwistren |
-| **Дизайнер** | [`design/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/design) (ветка `dev/docs`) | @shtukaturka228 |
-| **AI-инженер** | [`ai/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/ai) (ветка `dev/docs`) | @salkaroo |
-| **Тимлид** | [`docs/management/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/docs/docs/management) (ветка `dev/docs`) | @kirillku-02 |
-| **Frontend** | [`frontend/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/frontend/frontend) (ветка `dev/frontend`) | @adoroannegare |
-| **Backend** | [`backend/`](https://github.com/dream-team-llm-ai/DreamForge/tree/dev/backend/backend) (ветка `dev/backend`) | @Gupkagrop |
-
-Наставник команды: Кирилл (@geekiot-hub, доступ `triage`). Подробности: [team/roles.md](team/roles.md).
-
-**Шаг 2 — сдай результат любым удобным способом:**
-1. **Через сайт GitHub (3 клика):** открой свою папку из таблицы выше → нажми на нужный `.md`-файл и карандаш (или «Add file → Upload files» для картинок/макетов до 10 МБ) → сохрани изменения с обычным русским описанием, выбрав **«Commit directly to the `dev/docs` branch»** (создание новых веток закрыто). PR открывать не обязательно — достаточно сохранить в `dev/docs`.
-2. **Через командный чат (вообще без GitHub):** скинь готовый текст, промпты или ссылку на Figma / Google Doc в чат команды — Денис перенесёт их в репозиторий.
-
-**Связка Miro ↔ GitHub:** взял задачу в Miro → сдал результат в GitHub (или чат) → прикрепил ссылку на файл/PR в карточке Miro и перенёс её в «Готово».
-
-*Важно: не прикрепляй пароли, API-ключи и файлы `.env` — репозиторий публичный.*
+| **Старт и навигация** | Регистрация и вход · Создание проекта · Онбординг (3 шага) · Обзор проекта | Сбор контекста (*Идея → Команда → Опыт*), визуализация прогресса по трём фазам и расчёт «Рекомендованного шага» |
+| **Исследование** | ИКР · План исследования (6 разделов) | Формулировка идеального конечного результата (3 уровня + воронка) и проверяемых гипотез аудитории |
+| **Проектирование** | SMARTER (7 критериев) · Lean Canvas (9 блоков) · User Story Map | Декомпозиция целей, бизнес-модели и пользовательских сценариев первой версии продукта |
+| **Разработка** | Бэклог продукта · Планирование спринта | Переход от сценариев к оценённым задачам (`SP`/часы), цели спринта, ёмкости команды и Definition of Done |
+| **Сквозные инструменты** | ИИ-тренер · Материалы проекта | Разделяемые split-панели с перетаскиваемыми вкладками, история диалогов, шаги агента и цитирование материалов |
 
 ---
 
-## Быстрые ссылки
+## Архитектура и технологический стек
 
-- [Доска задач (Miro)](https://miro.com/app/board/uXjVEHRi8WA=/) — общий бэклог и статусы по ролям
-- [План Sprint 0](team/sprints/sprint-0.md) · [Контракты](contracts/README.md) · [Решения (ADR)](docs/decisions/README.md) · [Безопасность](SECURITY.md)
+```mermaid
+flowchart LR
+    UI["React 19 + TypeScript (Vite SPA)"] -->|"REST API (JSON + JWT)"| API["FastAPI Backend"]
+    API --> DB[("SQLite WAL → PostgreSQL + pgvector")]
+    API --> LLM["LLM Gateway (Mock / GigaChat / Cloud.ru)"]
+```
+
+| Слой | Технологии и решения |
+|---|---|
+| **Frontend** | `React 19`, `TypeScript 5.9` (`strict`), `Vite 7`, `@fontsource/inter`, многовкладочное рабочее пространство со split-панелями и drag-and-drop |
+| **Backend** | `Python 3.12+`, `FastAPI`, `Pydantic v2`, `SQLAlchemy (async)`, `SQLite (WAL)` с масштабированием на `PostgreSQL + pgvector`, аутентификация `JWT` + `Argon2`, `OpenAPI 3.1` |
+| **ИИ-контур** | Протокол `JSON-first`, агентный цикл с инструментами чтения проектных материалов, контролем версий черновиков (`HITL`) и единым шлюзом провайдеров (`Mock`, `Sber GigaChat`, `Cloud.ru Evolution Foundation Models`) |
+| **Качество кода** | `ruff`, `mypy --strict`, `pytest`, `Hurl`, GitHub Actions |
 
 ---
 
-<details>
-<summary>Для разработчиков с ИИ-агентом или терминалом (нажмите, чтобы раскрыть)</summary>
+## Реализовано и планы развития
 
-1. Прими приглашение в организацию `dream-team-llm-ai`.
-2. Клонируй репозиторий и выполни первичную настройку один раз (подключит `.githooks/pre-commit`, переключит на ветку роли):
+### Реализовано сейчас
+
+- **Дизайн в Figma:** `17` экранов на странице «К разработке» (`1280×732`, включая вход, регистрацию, онбординг, меню вкладок выбора инструмента, справочник «Теория» и все рабочие модули) и `4` ранних детализированных макета (`1440×1024`) на странице «Черновик».
+- **Серверная часть (`FastAPI` + `SQLite WAL`):** `9` таблиц БД, `21` HTTP-операция `/api/v1` (аутентификация, проекты, онбординг, обзор, материалы, артефакты ИКР / План исследования / SMARTER, диалоги и атомарное применение черновиков), сценарный `mock`-провайдер, демо-сид, автотесты (`43` `pytest`, live `Hurl` smoke `10/10`, `ruff`, `mypy --strict`).
+- **Интерактивный прототип веб-интерфейса:** экраны регистрации, создания проекта, 3-шагового онбординга, разделяемого рабочего пространства, обзора проекта, чата ИИ-тренера с историей, ИКР и SMARTER (на клиентских моках).
+- **Интеграция с LLM:** на живом Sber GigaChat API подтверждены авторизация, нативный вызов инструментов, структурированный JSON и кэширование контекста.
+
+### Запланировано к финальному этапу
+
+- Сквозная связка веб-интерфейса с REST API и JWT-авторизацией.
+- Подключение живого ИИ-агента (`Sber GigaChat` → масштабирование на `Cloud.ru Evolution Foundation Models`), полнотекстовый и векторный поиск по материалам (`FTS5` / `pgvector`) и потоковые ответы (`SSE`).
+- Полный набор интерактивных модулей: План исследования, Lean Canvas, User Story Map, Бэклог продукта, Планирование спринта, загрузка/экспорт материалов и история версий артефактов.
+- Миграция БД на `PostgreSQL`, настройка `Alembic` и публикация сервиса на сервере.
+
+---
+
+## Локальный запуск
+
+### Backend
+
+1. Создайте `backend/.env` на основе [backend/.env.example](backend/.env.example), задайте уникальный `JWT_SECRET` (минимум 32 байта UTF-8, без префиксов `change-me*`/`placeholder*`) и `LLM_PROVIDER=mock`, `LLM_ENV=dev`.
+2. Установите зависимости и запустите сервер:
    ```powershell
-   git clone https://github.com/dream-team-llm-ai/DreamForge.git
-   cd DreamForge
-   .\scripts\setup.ps1 <твоя_роль>    # Windows PowerShell (backend | frontend | ai | design | analytics | teamlead)
-   # bash scripts/setup.sh <твоя_роль> # macOS / Linux / Git Bash
+   python -m venv backend\.venv
+   .\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+   Push-Location backend
+   .\.venv\Scripts\python.exe -m app.seed
+   .\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000 --workers 1
    ```
-3. Открой папку в своей IDE / агенте (Antigravity, Codex, Claude Code, Cursor) и используй готовые запросы:
-   - **Начать работу:**
-     > `Моя роль — <роль>. Прочитай AGENTS.md и AGENTS.md моей зоны, выполни стартовую синхронизацию и покажи, что сейчас актуально.`
-   - **Узнать, что сделали другие:**
-     > `Запусти team-sync и кратко расскажи, что нового у команды и что влияет на мою роль.`
-   - **Сдать задачу и открыть PR:**
-     > `Проверь изменения через check-scope, обнови team/status/<роль>.md, закоммить, запушь и помоги открыть PR в main.`
-4. *(Опционально)* Для автоматической работы агента с PR установи `gh` CLI (`winget install --id GitHub.cli -e --source winget` / `brew install gh`) и выполни `gh auth login -h github.com -s repo`.
+3. Swagger UI откроется на `http://127.0.0.1:8000/docs` (демо-вход: `demo@dreamforge.local` / `DemoPass123!`).
 
-</details>
+### Frontend
 
-## Документы
+```powershell
+cd frontend
+npm ci
+npm run dev
+```
 
-- [CONTRIBUTING.md](CONTRIBUTING.md) — краткая памятка по работе с репозиторием
-- [AGENTS.md](AGENTS.md) — правила для ИИ-агентов
-- [SECURITY.md](SECURITY.md) — правила безопасности (ключи, данные, уязвимости)
+---
+
+## Команда
+
+| Роль | Участники |
+|---|---|
+| **Backend** | Денис (@Gupkagrop) |
+| **Frontend** | @adoroannegare, @shtukaturka228 |
+| **AI-инженер** | @salkaroo |
+| **Дизайнер** | @shtukaturka228 |
+| **Аналитик** | @kwistren |
+| **Тимлид** | @kirillku-02 |
+| **Наставник** | Кирилл (@geekiot-hub) |
+
+---
+
+> [!NOTE]
+> - Для участников команды (процессы, ветки, работа с репозиторием): [CONTRIBUTING.md](CONTRIBUTING.md)
+> - Для ИИ-агентов (регламент и границы зон): [AGENTS.md](AGENTS.md)
