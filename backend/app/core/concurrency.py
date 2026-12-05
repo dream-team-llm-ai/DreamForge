@@ -35,9 +35,10 @@ class RuntimeLocks:
         lock = self.get_user_lock(user_id)
         if lock.locked():
             raise AppError(
-                code="GENERATION_IN_PROGRESS",
-                message="Предыдущий запрос пользователя ещё выполняется",
-                status_code=409,
+                code="LLM_BUSY",
+                message="Предыдущий запрос пользователя ещё выполняется, повторите чуть позже",
+                status_code=429,
+                headers={"Retry-After": "2"},
             )
         await lock.acquire()
         try:

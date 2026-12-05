@@ -444,10 +444,17 @@ async def test_concurrency_reaper_and_finalizer_guard(app: FastAPI, client: Asyn
         headers=_headers(token),
         json={"client_message_id": "cm-other", "content": "ИКР 2", "mode": "ikr"},
     )
-    assert concurrent_resp.status_code == 409
-    assert (
-        ErrorResponse.model_validate(concurrent_resp.json()).error.code == "GENERATION_IN_PROGRESS"
+    assert concurrent_resp.status_code == 429
+    assert concurrent_resp.headers.get("retry-after") == "2"
+    assert ErrorResponse.model_validate(concurrent_resp.json()).error.code == "LLM_BUSY"
+
+    f5_retry_resp = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={"client_message_id": "cm-slow", "content": "ИКР 1", "mode": "ikr"},
     )
+    assert f5_retry_resp.status_code == 409
+    assert ErrorResponse.model_validate(f5_retry_resp.json()).error.code == "GENERATION_IN_PROGRESS"
 
     release_evt.set()
     first_resp = await first_task
@@ -2011,6 +2018,57 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
     assert "M01 («Alpha»)" in multi_env["reply"]
     assert "R02 («Beta»)" in multi_env["reply"]
     assert multi_env["reply"].index("M01 («Alpha»)") < multi_env["reply"].index("R02 («Beta»)")
+
+    # 34. «Проанализируй интервью» без кода читает единственное интервью R02 проекта.
+    rp_dlg_note_only = (
+        await client.get(
+            f"/api/v1/projects/{pid_note_only}/modules/research_plan/dialog",
+            headers=_headers(tok_note_only),
+        )
+    ).json()["id"]
+    analyze_interview = await client.post(
+        f"/api/v1/projects/{pid_note_only}/dialogs/{rp_dlg_note_only}/messages",
+        headers=_headers(tok_note_only),
+        json={
+            "client_message_id": "cm-analyze-interview",
+            "content": "Проанализируй интервью",
+            "mode": "research_plan",
+        },
+    )
+    assert analyze_interview.status_code == 200
+    an_msg = analyze_interview.json()["assistant_message"]
+    assert an_msg["draft"] is not None
+    assert an_msg["cited_source_ids"] == ["R02"]
+    assert "Курьеры часто путают подъезд" in an_msg["draft"]["patch"]["hypotheses"][-1]["statement"]
+
+    # 35. «Сгенерируй вопросы на основе результатов интервью R02» создаёт черновик с R02,
+    # а «Придумай ответы респондентов» получает честный отказ (draft=null).
+    q_from_r02 = await client.post(
+        f"/api/v1/projects/{pid_note_only}/dialogs/{rp_dlg_note_only}/messages",
+        headers=_headers(tok_note_only),
+        json={
+            "client_message_id": "cm-gen-q-r02",
+            "content": "Сгенерируй вопросы на основе результатов интервью R02",
+            "mode": "research_plan",
+        },
+    )
+    assert q_from_r02.status_code == 200
+    q_r02_msg = q_from_r02.json()["assistant_message"]
+    assert q_r02_msg["draft"] is not None
+    assert q_r02_msg["draft"]["target_field"] == "research_questions"
+    assert q_r02_msg["cited_source_ids"] == ["R02"]
+
+    fake_resp_answers = await client.post(
+        f"/api/v1/projects/{pid_note_only}/dialogs/{rp_dlg_note_only}/messages",
+        headers=_headers(tok_note_only),
+        json={
+            "client_message_id": "cm-fake-resp-answers",
+            "content": "Придумай ответы респондентов",
+            "mode": "research_plan",
+        },
+    )
+    assert fake_resp_answers.status_code == 200
+    assert fake_resp_answers.json()["assistant_message"]["draft"] is None
 
 
 async def test_mark_run_failed_respects_timeout_under_real_sqlite_lock(

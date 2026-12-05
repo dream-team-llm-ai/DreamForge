@@ -506,6 +506,27 @@ async def send_message(
                 if cached is not None:
                     return cached
 
+                stale_cutoff = utc_now() - timedelta(seconds=settings.stale_run_seconds)
+                active_run = await session.scalar(
+                    select(AgentRun).where(
+                        AgentRun.dialog_id == dialog_id,
+                        AgentRun.client_message_id == payload.client_message_id,
+                        AgentRun.status == "running",
+                    )
+                )
+                if active_run is not None:
+                    created = (
+                        active_run.created_at.replace(tzinfo=UTC)
+                        if active_run.created_at.tzinfo is None
+                        else active_run.created_at.astimezone(UTC)
+                    )
+                    if created >= stale_cutoff:
+                        raise AppError(
+                            code="GENERATION_IN_PROGRESS",
+                            message="Генерация ответа уже выполняется",
+                            status_code=409,
+                        )
+
             if (
                 norm_mode != "general"
                 and norm_active_field is not None

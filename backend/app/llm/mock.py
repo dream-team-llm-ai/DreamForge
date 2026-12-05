@@ -28,8 +28,12 @@ _EXPLICIT_FAKE_ADJECTIVE_RE = re.compile(
     r"\bвыдуманн[а-яё]*\s+(?:интервью|ответ[а-яё]*|результат[а-яё]*|данн[а-яё]*)\b"
 )
 
+_SOURCE_INPUT_PHRASE_RE = re.compile(
+    r"\b(?:по|из|на\s+основе|на\s+базе)\s+(?:результат[а-яё]*|итог[а-яё]*|данн[а-яё]*)\s+интервью\b"
+)
+
 _FABRICATED_INTERVIEW_PHRASE_RE = re.compile(
-    r"(?<!по\s)\b(?:результат[а-яё]*\s+интервью|итог[а-яё]*\s+интервью|транскрипт[а-яё]*\s+интервью|"
+    r"\b(?:результат[а-яё]*\s+интервью|итог[а-яё]*\s+интервью|транскрипт[а-яё]*\s+интервью|"
     r"ответ[а-яё]*\s+(?:на\s+(?:вопрос[а-яё]*\s+)?)?(?:интервью|респондент[а-яё]*|участник[а-яё]*)|"
     r"цитат[а-яё]*\s+(?:из\s+интервью|респондент[а-яё]*)|"
     r"наблюдени[а-яё]*\s+(?:из\s+интервью|респондент[а-яё]*))\b"
@@ -41,7 +45,8 @@ def _is_fabricated_interview_request(text_lower: str) -> bool:
         return True
     if not _FABRICATION_VERB_RE.search(text_lower):
         return False
-    if _FABRICATED_INTERVIEW_PHRASE_RE.search(text_lower):
+    cleaned = _SOURCE_INPUT_PHRASE_RE.sub(" ", text_lower)
+    if _FABRICATED_INTERVIEW_PHRASE_RE.search(cleaned):
         return True
     if "интервью" in text_lower:
         return not _INTERVIEW_PLANNING_RE.search(text_lower)
@@ -91,10 +96,11 @@ _PLANNING_PHRASES = (
     "план интервью",
 )
 
-_INTERVIEW_SOURCE_PHRASES = (
-    "по результатам интервью",
-    "на основе интервью",
-    "по интервью",
+_INTERVIEW_SOURCE_RE = re.compile(
+    r"\b(?:по\s+результатам\s+интервью|на\s+основе\s+(?:результатов\s+)?интервью|"
+    r"по\s+интервью|анализ\s+(?:результатов\s+)?интервью|итог[а-яё]*\s+интервью|"
+    r"(?:проанализиру[а-яё]*|разбер[а-яё]*|изуч[а-яё]*|оцен[а-яё]*|"
+    r"суммиру[а-яё]*|обобщ[а-яё]*)\s+(?:результат[а-яё]*\s+|итог[а-яё]*\s+)?интервью)\b"
 )
 
 _NOTE_SOURCE_PHRASES = (
@@ -105,9 +111,10 @@ _NOTE_SOURCE_PHRASES = (
     "заметк",
 )
 
-_GENERIC_SOURCE_PHRASES = (
-    "по материал",
-    "из материал",
+_GENERIC_SOURCE_RE = re.compile(
+    r"\b(?:по\s+материал[а-яё]*|из\s+материал[а-яё]*|"
+    r"(?:проанализиру[а-яё]*|разбер[а-яё]*|изуч[а-яё]*|оцен[а-яё]*|"
+    r"суммиру[а-яё]*|обобщ[а-яё]*)\s+материал[а-яё]*)\b"
 )
 
 
@@ -138,9 +145,9 @@ def _resolve_mock_sources(
         ) == "research_questions" and any(phrase in text_lower for phrase in _PLANNING_PHRASES):
             return [], [], None
         else:
-            wants_interview = any(phrase in text_lower for phrase in _INTERVIEW_SOURCE_PHRASES)
+            wants_interview = _INTERVIEW_SOURCE_RE.search(text_lower) is not None
             wants_note = any(phrase in text_lower for phrase in _NOTE_SOURCE_PHRASES)
-            wants_generic = any(phrase in text_lower for phrase in _GENERIC_SOURCE_PHRASES)
+            wants_generic = _GENERIC_SOURCE_RE.search(text_lower) is not None
             if not (wants_interview or wants_note or wants_generic):
                 return [], [], None
 
