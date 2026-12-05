@@ -1752,11 +1752,42 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
         assert q_draft["target_field"] == "research_questions"
         assert no_af_resp.json()["assistant_message"]["cited_source_ids"] == []
 
+    # 24. Прикрепление интервью (не про подписки) к ИКР/SMARTER опирается на текст интервью.
+    courier_r02_text = "Курьеры часто путают подъезд и корпус при ночной доставке заказов."
+    courier_r02 = await client.post(
+        f"/api/v1/projects/{pid_note_only}/materials",
+        headers=_headers(tok_note_only),
+        json={"title": "Интервью курьера", "kind": "interview", "content": courier_r02_text},
+    )
+    assert courier_r02.status_code == 201 and courier_r02.json()["code"] == "R02"
+    ikr_dlg = (
+        await client.get(
+            f"/api/v1/projects/{pid_note_only}/modules/ikr/dialog",
+            headers=_headers(tok_note_only),
+        )
+    ).json()["id"]
+    ikr_r02 = await client.post(
+        f"/api/v1/projects/{pid_note_only}/dialogs/{ikr_dlg}/messages",
+        headers=_headers(tok_note_only),
+        json={
+            "client_message_id": "cm-ikr-r02",
+            "content": "Сформулируй ИКР по результатам интервью",
+            "mode": "ikr",
+            "active_field": "level_1_self_service",
+            "material_ids": ["R02"],
+        },
+    )
+    assert ikr_r02.status_code == 200
+    ikr_msg = ikr_r02.json()["assistant_message"]
+    assert ikr_msg["cited_source_ids"] == ["R02"]
+    assert "Курьеры часто путают подъезд" in ikr_msg["draft"]["patch"]["level_1_self_service"]
+    assert "выписке" not in ikr_msg["draft"]["patch"]["level_1_self_service"]
+
 
 async def test_mark_run_failed_respects_timeout_under_real_sqlite_lock(
     tmp_path: Path,
 ) -> None:
-    """Проверяет, что _mark_run_failed не ждёт 5 с при реальной блокировке записи SQLite."""
+    """Проверяет SQLite busy_timeout на одном и нескольких соединениях пула и cleanup дедлайн."""
     import sqlite3
     import time
 
@@ -1787,8 +1818,24 @@ async def test_mark_run_failed_respects_timeout_under_real_sqlite_lock(
         raw_conn.close()
 
     try:
-        async with session_factory() as check_session:
-            restored_busy = await check_session.scalar(text("PRAGMA busy_timeout;"))
-            assert restored_busy == 5000
+        # Запись через закреплённое соединение с busy_timeout_ms фиксирует данные и сбрасывает 5000.
+        async with begin_immediate(session_factory, max_attempts=1, busy_timeout_ms=150) as session:
+            session.add(
+                User(
+                    id="u-pinned",
+                    name="Pinned",
+                    email="pinned@example.com",
+                    password_hash="hash-placeholder",
+                )
+            )
+        async with session_factory() as s1, session_factory() as s2:
+            b1 = await s1.scalar(text("PRAGMA busy_timeout;"))
+            b2 = await s2.scalar(text("PRAGMA busy_timeout;"))
+            assert b1 == 5000 and b2 == 5000
+            persisted = await s1.scalar(select(User.id).where(User.id == "u-pinned"))
+            assert persisted == "u-pinned"
     finally:
         await engine.dispose()
+
+    assert trainer_mod._cleanup_timeout_s(60.0, time.monotonic() - 100.0) == 0.05
+    assert 0.4 < trainer_mod._cleanup_timeout_s(1.0, time.monotonic() - 0.5) <= 0.55

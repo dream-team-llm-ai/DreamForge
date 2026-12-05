@@ -64,38 +64,67 @@ async def begin_immediate(
     busy_timeout_ms: int | None = None,
 ) -> AsyncIterator[AsyncSession]:
     """Открывает транзакцию записи с явным BEGIN IMMEDIATE и ограниченным повтором при lock."""
+    bind = session_factory.kw.get("bind")
+    if (
+        busy_timeout_ms is not None
+        and isinstance(bind, AsyncEngine)
+        and bind.dialect.name == "sqlite"
+    ):
+        bounded_ms = max(1, min(5000, int(busy_timeout_ms)))
+        # Закрепляем одно соединение пула; PRAGMA выполняем в AUTOCOMMIT без открытия транзакции.
+        async with bind.connect() as conn:
+            autocommit_conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+            try:
+                for attempt in range(max_attempts):
+                    await autocommit_conn.execute(text(f"PRAGMA busy_timeout={bounded_ms};"))
+                    async with AsyncSession(
+                        bind=conn,
+                        expire_on_commit=False,
+                        autoflush=False,
+                        join_transaction_mode="control_fully",
+                    ) as session:
+                        try:
+                            await session.execute(text("BEGIN IMMEDIATE"))
+                        except OperationalError as exc:
+                            await session.rollback()
+                            msg = str(exc).lower()
+                            is_lock_error = "locked" in msg or "busy" in msg
+                            if not is_lock_error or attempt == max_attempts - 1:
+                                raise
+                            await asyncio.sleep(0.05 * (attempt + 1))
+                            continue
+
+                        try:
+                            yield session
+                            await session.commit()
+                        except Exception:
+                            await session.rollback()
+                            raise
+                        return
+            finally:
+                with contextlib.suppress(BaseException):
+                    await autocommit_conn.execute(text("PRAGMA busy_timeout=5000;"))
+        return
+
     async with session_factory() as session:
-        is_sqlite = False
-        if busy_timeout_ms is not None:
-            bind = session.get_bind()
-            is_sqlite = bind.dialect.name == "sqlite"
-            if is_sqlite:
-                bounded_ms = max(1, min(5000, int(busy_timeout_ms)))
-                await session.execute(text(f"PRAGMA busy_timeout={bounded_ms};"))
+        for attempt in range(max_attempts):
+            try:
+                await session.execute(text("BEGIN IMMEDIATE"))
+                break
+            except OperationalError as exc:
+                await session.rollback()
+                msg = str(exc).lower()
+                is_lock_error = "locked" in msg or "busy" in msg
+                if not is_lock_error or attempt == max_attempts - 1:
+                    raise
+                await asyncio.sleep(0.05 * (attempt + 1))
 
         try:
-            for attempt in range(max_attempts):
-                try:
-                    await session.execute(text("BEGIN IMMEDIATE"))
-                    break
-                except OperationalError as exc:
-                    await session.rollback()
-                    msg = str(exc).lower()
-                    is_lock_error = "locked" in msg or "busy" in msg
-                    if not is_lock_error or attempt == max_attempts - 1:
-                        raise
-                    await asyncio.sleep(0.05 * (attempt + 1))
-
-            try:
-                yield session
-                await session.commit()
-            except Exception:
-                await session.rollback()
-                raise
-        finally:
-            if is_sqlite:
-                with contextlib.suppress(BaseException):
-                    await session.execute(text("PRAGMA busy_timeout=5000;"))
+            yield session
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
 
 
 @asynccontextmanager

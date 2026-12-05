@@ -930,13 +930,25 @@ async def send_message(
             elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
             with contextlib.suppress(BaseException):
                 await asyncio.shield(
-                    _mark_run_failed(session_factory, turn_id, "LLM_CANCELLED", elapsed_ms)
+                    _mark_run_failed(
+                        session_factory,
+                        turn_id,
+                        "LLM_CANCELLED",
+                        elapsed_ms,
+                        timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+                    )
                 )
             raise
         except TimeoutError as exc:
             elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
             with contextlib.suppress(BaseException):
-                await _mark_run_failed(session_factory, turn_id, "LLM_TIMEOUT", elapsed_ms)
+                await _mark_run_failed(
+                    session_factory,
+                    turn_id,
+                    "LLM_TIMEOUT",
+                    elapsed_ms,
+                    timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+                )
             raise AppError(
                 code="LLM_TIMEOUT",
                 message="Превышено время ожидания ответа ИИ-тренера",
@@ -945,7 +957,13 @@ async def send_message(
         except Exception as exc:
             elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
             with contextlib.suppress(BaseException):
-                await _mark_run_failed(session_factory, turn_id, "INTERNAL_ERROR", elapsed_ms)
+                await _mark_run_failed(
+                    session_factory,
+                    turn_id,
+                    "INTERNAL_ERROR",
+                    elapsed_ms,
+                    timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+                )
             raise AppError(
                 code="INTERNAL_ERROR",
                 message="Не удалось сохранить ответ ИИ-тренера",

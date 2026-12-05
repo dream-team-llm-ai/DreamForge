@@ -247,7 +247,7 @@ def _build_field_patch(
     source_excerpt: str | None = None,
     user_message: str = "",
 ) -> tuple[str, str, dict[str, Any]]:
-    """Формирует валидный точечный патч (с сохранением списков) для «Сканера подписок»."""
+    """Формирует валидный точечный патч с опорой на реальный фрагмент материала при его наличии."""
     if module == "ikr":
         labels = {
             "level_1_self_service": "Уровень 1 — система сама решает задачу",
@@ -258,31 +258,47 @@ def _build_field_patch(
         if target_field == "funnel_levels":
             existing = list(current_data.get("funnel_levels") or [])
             next_order = len(existing) + 1
-            existing.append(
-                {
-                    "order": next_order,
-                    "text": (
-                        "Студент сразу видит неиспользуемые регулярные списания без ручного поиска."
-                    ),
-                }
+            funnel_text = (
+                f"По {source_code} («{source_excerpt}»): система автоматически устраняет "
+                "зафиксированную проблему без ручной проверки."
+                if source_code and source_excerpt is not None
+                else "Студент сразу видит неиспользуемые регулярные списания без ручного поиска."
             )
+            existing.append({"order": next_order, "text": funnel_text})
             patch: dict[str, Any] = {"funnel_levels": existing}
         else:
-            values = {
-                "level_1_self_service": (
-                    "Сервис сам находит регулярные списания в выписке "
-                    "и подсвечивает забытые подписки."
-                ),
-                "level_2_no_system": (
-                    "Сервис не нужен: студент всегда помнит о каждом списании "
-                    "и отменяет его вовремя."
-                ),
-                "level_3_no_need": (
-                    "Банки и площадки автоматически прекращают неиспользуемые подписки "
-                    "без участия студента."
-                ),
-            }
-            patch = {target_field: values[target_field]}
+            if source_code and source_excerpt is not None:
+                grounded_ikr = {
+                    "level_1_self_service": (
+                        f"По {source_code} («{source_excerpt}»): сервис сам решает "
+                        "обнаруженную проблему без лишних действий пользователя."
+                    ),
+                    "level_2_no_system": (
+                        f"По {source_code} («{source_excerpt}»): нужный результат достигается "
+                        "сценарием пользователя без запуска отдельного сервиса."
+                    ),
+                    "level_3_no_need": (
+                        f"По {source_code} («{source_excerpt}»): причина сложности устранена "
+                        "в среде до обращения пользователя."
+                    ),
+                }
+                patch = {target_field: grounded_ikr[target_field]}
+            else:
+                values = {
+                    "level_1_self_service": (
+                        "Сервис сам находит регулярные списания в выписке "
+                        "и подсвечивает забытые подписки."
+                    ),
+                    "level_2_no_system": (
+                        "Сервис не нужен: студент всегда помнит о каждом списании "
+                        "и отменяет его вовремя."
+                    ),
+                    "level_3_no_need": (
+                        "Банки и площадки автоматически прекращают неиспользуемые подписки "
+                        "без участия студента."
+                    ),
+                }
+                patch = {target_field: values[target_field]}
         label = labels[target_field]
         return label, f"Предложение для поля «{label}»", patch
 
@@ -316,7 +332,12 @@ def _build_field_patch(
 
         if target_field == "research_questions":
             existing_q = list(current_data.get("research_questions") or [])
-            existing_q.append("Когда вы в последний раз проверяли регулярные списания в выписке?")
+            q_text = (
+                f"Что именно происходило в сценарии из {source_code} («{source_excerpt}»)?"
+                if source_code and source_excerpt is not None
+                else "Когда вы в последний раз проверяли регулярные списания в выписке?"
+            )
+            existing_q.append(q_text)
             return label, f"Предложение для поля «{label}»", {"research_questions": existing_q}
 
         if target_field == "hypotheses":
@@ -349,9 +370,14 @@ def _build_field_patch(
 
         if target_field == "action_plan":
             existing_ap = copy.deepcopy(list(current_data.get("action_plan") or []))
+            action_text = (
+                f"Проверить наблюдение из {source_code} («{source_excerpt}») на новых интервью"
+                if source_code and source_excerpt is not None
+                else "Провести 5 интервью со студентами о поиске забытых подписок"
+            )
             existing_ap.append(
                 {
-                    "action": "Провести 5 интервью со студентами о поиске забытых подписок",
+                    "action": action_text,
                     "deadline": "5 дек.",
                     "owner": "Команда",
                     "status": "plan",
@@ -361,30 +387,32 @@ def _build_field_patch(
 
         if target_field == "methods":
             existing_m = list(current_data.get("methods") or [])
-            existing_m.append("Глубинное интервью по последнему случаю списания")
+            method_text = (
+                f"Разбор наблюдений по {source_code} («{source_excerpt}») и глубинное интервью"
+                if source_code and source_excerpt is not None
+                else "Глубинное интервью по последнему случаю списания"
+            )
+            existing_m.append(method_text)
             return label, f"Предложение для поля «{label}»", {"methods": existing_m}
 
         if target_field == "target_audience":
-            return (
-                label,
-                f"Предложение для поля «{label}»",
-                {
-                    "target_audience": (
-                        "Студенты 18–23 лет с 3+ платными подписками, "
-                        "оплачивающие сервисы с банковской карты."
-                    )
-                },
-            )
-
-        return (
-            label,
-            f"Предложение для поля «{label}»",
-            {
-                "expected_results": (
-                    "Подтверждённый список сценариев поиска подписок и критерии точности для MVP."
+            aud_text = (
+                f"Респонденты с ситуацией из {source_code} («{source_excerpt}»)."
+                if source_code and source_excerpt is not None
+                else (
+                    "Студенты 18–23 лет с 3+ платными подписками, "
+                    "оплачивающие сервисы с банковской карты."
                 )
-            },
+            )
+            return label, f"Предложение для поля «{label}»", {"target_audience": aud_text}
+
+        exp_text = (
+            f"Подтвердить или опровергнуть наблюдение {source_code} («{source_excerpt}») "
+            "и зафиксировать критерии MVP."
+            if source_code and source_excerpt is not None
+            else "Подтверждённый список сценариев поиска подписок и критерии точности для MVP."
         )
+        return label, f"Предложение для поля «{label}»", {"expected_results": exp_text}
 
     # smarter
     labels_sm = {
@@ -398,10 +426,42 @@ def _build_field_patch(
         "final_statement": "Итоговая формулировка",
     }
     if source_code and source_excerpt is not None:
-        measurable_value = (
-            f"По {source_code} («{source_excerpt}») зафиксировать целевую метрику качества >= 90%."
+        smarter_value_map = {
+            "specific": (
+                f"По {source_code} («{source_excerpt}») автоматизировать целевой сценарий."
+            ),
+            "measurable": (
+                f"По {source_code} («{source_excerpt}») "
+                "зафиксировать целевую метрику качества >= 90%."
+            ),
+            "achievable": (
+                f"Реализуемо на данных {source_code} («{source_excerpt}») без сложной интеграции."
+            ),
+            "relevant": (
+                f"Закрывает проблему, зафиксированную в {source_code} («{source_excerpt}»)."
+            ),
+            "time_bound": (
+                f"Проверить решение для кейса {source_code} («{source_excerpt}») до защиты проекта."
+            ),
+            "evaluate": (
+                f"Сверять качество обработки на кейсах уровня {source_code} («{source_excerpt}»)."
+            ),
+            "reevaluate": (
+                f"Пересмотреть пороги после обратной связи по {source_code} («{source_excerpt}»)."
+            ),
+            "final_statement": (
+                f"Устранить проблему из {source_code} («{source_excerpt}») "
+                "к защите проекта с качеством >= 90%."
+            ),
+        }
+        label = labels_sm[target_field]
+        return (
+            label,
+            f"Предложение для поля «{label}»",
+            {target_field: smarter_value_map[target_field]},
         )
-    elif source_code:
+
+    if source_code:
         measurable_value = (
             f"По {source_code} снизить время ручной проверки выписки с 10 мин до <= 1 мин "
             "при точности >= 90%."
@@ -644,6 +704,9 @@ class MockLLMProvider:
                 quote_text, is_seed = _extract_source_quote(code, raw_text)
                 evidence_quotes.append({"source_id": code, "quote": quote_text})
                 if idx == 0 and not (is_seed and code == "M01"):
+                    source_excerpt = quote_text
+                elif idx == 0 and is_seed and code == "M01":
+                    # Храним исходную формулировку демо-цитаты только для case M01.
                     source_excerpt = quote_text
 
             step_label = (
