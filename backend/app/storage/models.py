@@ -185,6 +185,13 @@ class Message(Base):
     __table_args__ = (
         UniqueConstraint("dialog_id", "client_message_id", name="uq_messages_dialog_client_msg"),
         UniqueConstraint("reply_to_id", name="uq_messages_reply_to"),
+        Index(
+            "ix_messages_dialog_role_created_id",
+            "dialog_id",
+            "role",
+            "created_at",
+            "id",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)

@@ -1680,3 +1680,54 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
     assert [m["content"] for m in seen_hist[0] if m["role"] == "user"] == [
         f"Шаг диалога {idx}" for idx in range(3, 9)
     ]
+
+    # 22. «Добавь первую гипотезу» в пустом и непустом плане добавляет гипотезу (не заменяет).
+    add_first_empty = await client.post(
+        f"/api/v1/projects/{pid_note_only}/dialogs/{dlg_note_only}/messages",
+        headers=_headers(tok_note_only),
+        json={
+            "client_message_id": "cm-add-first-empty",
+            "content": "Добавь первую гипотезу",
+            "mode": "research_plan",
+            "active_field": "hypotheses",
+        },
+    )
+    assert add_first_empty.status_code == 200
+    first_draft = add_first_empty.json()["assistant_message"]["draft"]
+    assert first_draft is not None
+    assert len(first_draft["patch"]["hypotheses"]) == 1
+
+    apply_first = await client.post(
+        f"/api/v1/projects/{pid_note_only}/drafts/{first_draft['id']}/apply",
+        headers=_headers(tok_note_only),
+    )
+    assert apply_first.status_code == 200
+
+    add_first_existing = await client.post(
+        f"/api/v1/projects/{pid_note_only}/dialogs/{dlg_note_only}/messages",
+        headers=_headers(tok_note_only),
+        json={
+            "client_message_id": "cm-add-first-again",
+            "content": "Добавь первую гипотезу ещё раз",
+            "mode": "research_plan",
+            "active_field": "hypotheses",
+        },
+    )
+    assert add_first_existing.status_code == 200
+    second_draft = add_first_existing.json()["assistant_message"]["draft"]
+    assert second_draft is not None
+    assert len(second_draft["patch"]["hypotheses"]) == 2
+    assert second_draft["patch"]["hypotheses"][0] == first_draft["patch"]["hypotheses"][0]
+
+    edit_first = await client.post(
+        f"/api/v1/projects/{pid_note_only}/dialogs/{dlg_note_only}/messages",
+        headers=_headers(tok_note_only),
+        json={
+            "client_message_id": "cm-edit-first",
+            "content": "Уточни первую гипотезу",
+            "mode": "research_plan",
+            "active_field": "hypotheses",
+        },
+    )
+    assert edit_first.status_code == 200
+    assert len(edit_first.json()["assistant_message"]["draft"]["patch"]["hypotheses"]) == 1

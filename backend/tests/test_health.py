@@ -327,11 +327,13 @@ async def test_current_user_dependency(app_client_factory: ClientOpener) -> None
 def test_settings_reject_placeholder_jwt_and_fail_fast_non_mock(
     test_settings_factory: Callable[..., Settings],
 ) -> None:
-    """Отклоняет заглушки JWT_SECRET, небезопасный CORS/лимиты и gigachat на Stage 1."""
-    with pytest.raises(ValidationError):
+    """Отклоняет заглушки JWT_SECRET (без утечки значения), CORS/лимиты и gigachat на Stage 1."""
+    with pytest.raises(ValidationError) as stub_exc:
         Settings(jwt_secret="change-me-at-least-32-bytes-secret-key")
-    with pytest.raises(ValidationError):
+    assert "change-me-at-least-32-bytes-secret-key" not in str(stub_exc.value)
+    with pytest.raises(ValidationError) as short_exc:
         Settings(jwt_secret="short-secret")
+    assert "short-secret" not in str(short_exc.value)
 
     base = test_settings_factory()
     with pytest.raises(ValidationError):
@@ -370,3 +372,24 @@ def test_settings_reject_placeholder_jwt_and_fail_fast_non_mock(
     )
     with pytest.raises(RuntimeError, match="Sprint 1"):
         create_app(settings=non_mock)
+
+
+async def test_messages_history_query_uses_composite_index(app: FastAPI) -> None:
+    """Проверяет, что выборка последних 6 ходов диалога идёт по индексу без TEMP B-TREE."""
+    async with app.state.session_factory() as session:
+        plan_rows = (
+            await session.execute(
+                text(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT m_u.content, m_a.content "
+                    "FROM messages m_a "
+                    "JOIN messages m_u ON m_a.reply_to_id = m_u.id "
+                    "AND m_u.dialog_id = 'd1' AND m_u.role = 'user' "
+                    "WHERE m_a.dialog_id = 'd1' AND m_a.role = 'assistant' "
+                    "ORDER BY m_a.created_at DESC, m_a.id DESC LIMIT 6"
+                )
+            )
+        ).all()
+        plan_text = " ".join(str(row[-1]) for row in plan_rows)
+        assert "ix_messages_dialog_role_created_id" in plan_text
+        assert "TEMP B-TREE" not in plan_text

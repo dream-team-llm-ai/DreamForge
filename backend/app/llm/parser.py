@@ -109,6 +109,18 @@ def _validate_list_diff_guard(
         normalized_new = _normalize_list_field(module, target_field, new_value)
         old_keys = [_canonical_json(item) for item in normalized_old]
         new_keys = [_canonical_json(item) for item in normalized_new]
+        if len(new_keys) == len(old_keys):
+            changed_indices = sum(
+                1 for old_key, new_key in zip(old_keys, new_keys, strict=True) if old_key != new_key
+            )
+            if changed_indices > 1:
+                raise AppError(
+                    code="LLM_INVALID_JSON",
+                    message="Черновик изменил или сдвинул слишком много элементов списка",
+                    status_code=502,
+                )
+            return
+
         pref = _compute_prefix_positions(old_keys, new_keys)
         retained_total = sum((Counter(old_keys) & Counter(new_keys)).values())
         if retained_total >= len(old_keys):

@@ -570,3 +570,38 @@ def test_parse_list_diff_guard_protects_siblings_and_allows_addition() -> None:
     elapsed_large = time.monotonic() - started_large
     assert parsed_large.draft is not None
     assert elapsed_large < 0.5
+
+    # 9. Сдвиг соседнего элемента при той же длине [A, B, C] -> [B, X, C] отклоняется (502).
+    shifted_same_len = _envelope_json(
+        {
+            "mode": "research_plan",
+            "draft": {
+                "artifact_type": "research_plan",
+                "scope": "field",
+                "target_field": "hypotheses",
+                "target_label": "Гипотезы",
+                "summary": "Сдвиг с заменой",
+                "patch": {
+                    "hypotheses": [
+                        existing_hypotheses[1],
+                        {
+                            "statement": "Случайная гипотеза X",
+                            "verification_method": "Опрос",
+                            "success_criterion": "50%",
+                            "status": "unverified",
+                        },
+                        existing_hypotheses[2],
+                    ]
+                },
+            },
+        }
+    )
+    with pytest.raises(AppError) as shift_exc:
+        parse_and_validate_envelope(
+            raw_text=shifted_same_len,
+            requested_mode="research_plan",
+            read_source_codes=set(),
+            current_artifact_data=current_data,
+        )
+    assert shift_exc.value.status_code == 502
+    assert shift_exc.value.code == "LLM_INVALID_JSON"

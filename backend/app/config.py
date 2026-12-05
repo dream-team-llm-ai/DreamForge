@@ -18,6 +18,7 @@ class Settings(BaseSettings):
         env_file=_ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     llm_env: Literal["dev", "prod"] = "dev"

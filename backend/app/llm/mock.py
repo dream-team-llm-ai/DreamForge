@@ -62,6 +62,14 @@ _HYPOTHESIS_BEFORE_WORD_RE = re.compile(
 # воспринималось как замена гипотезы №2.
 _HYPOTHESIS_BEFORE_NUM_RE = re.compile(r"\b(\d+)(?:-[юяй]|(?=[юя]\b)[юя])\s+гипотез[а-яё]*\b")
 _HYPOTHESIS_AFTER_NUM_RE = re.compile(r"\bгипотез[а-яё]*\s*(?:(?:№|#)\s*)?(\d+)\b")
+_ADD_HYPOTHESIS_INTENT_RE = re.compile(
+    r"\b(?:добав[а-яё]*|дополн[а-яё]*|предлож[а-яё]*|состав[а-яё]*|"
+    r"придума[а-яё]*|сдела[а-яё]*|напиш[а-яё]*|сформулиру[а-яё]*|созда[а-яё]*)\b"
+)
+_EDIT_HYPOTHESIS_INTENT_RE = re.compile(
+    r"\b(?:уточн[а-яё]*|исправ[а-яё]*|измен[а-яё]*|замен[а-яё]*|"
+    r"поправ[а-яё]*|переформулиру[а-яё]*|обнов[а-яё]*|отредактиру[а-яё]*|скорректиру[а-яё]*)\b"
+)
 
 _PLANNING_PHRASES = (
     "вопросы для",
@@ -189,7 +197,11 @@ def _extract_source_quote(code: str, raw_text: str) -> tuple[str, bool]:
 
 
 def _detect_hypothesis_index(text_lower: str) -> int | None:
-    """Определяет 0-базный индекс гипотезы по произвольному номеру рядом со словом «гипотеза»."""
+    """Определяет 0-базный индекс гипотезы для точечной правки, отличая её от добавления."""
+    if _ADD_HYPOTHESIS_INTENT_RE.search(text_lower) and not _EDIT_HYPOTHESIS_INTENT_RE.search(
+        text_lower
+    ):
+        return None
     word_match = _HYPOTHESIS_BEFORE_WORD_RE.search(text_lower)
     if word_match is not None:
         return _ORDINAL_WORD_INDEX[word_match.group(1)]
