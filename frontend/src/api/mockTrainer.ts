@@ -1,5 +1,6 @@
 import { smarterCriteria, smarterSuggestion, type CriterionId, type SmarterProposal } from './mockSmarter'
 import { researchSuggestion, type Hypothesis } from './mockResearch'
+import type { StageId } from '../workspace/panels'
 
 export type Message = {
   role: 'user' | 'trainer'
@@ -13,7 +14,7 @@ export type Message = {
 export type Dialog = {
   id: string
   title: string
-  scope?: 'ikr' | 'smarter' | 'research'
+  scope?: StageId
   messages: Message[]
 }
 
@@ -31,6 +32,34 @@ const replies: Record<Topic, string> = {
   route: 'Маршрут состоит из трёх этапов. В исследовании сформулируем ИКР и проверим проблему. В проектировании уточним цель, модель продукта и пользовательские сценарии. В разработке соберём бэклог и спланируем спринт. С какого этапа вы хотите начать?',
   search: 'Начнём с аудитории и проблемы. Кто сталкивается с ней чаще всего? Вспомните конкретную ситуацию и расскажите, как этот человек решает задачу сегодня.',
   method: 'Методики помогают перейти от идеи к проверяемому плану. ИКР описывает ценность продукта, SMARTER уточняет цель, а User Story Map показывает путь пользователя и помогает выбрать задачи для первой версии. Какую методику разберём на примере?',
+}
+
+export const stagePrompts = {
+  canvas: {
+    greeting: 'Начнём с Lean Canvas. Опишите, кто ваш пользователь и какую проблему он пытается решить.',
+    prompt: 'Помоги начать Lean Canvas',
+    reply: 'Запишите один сегмент пользователей, его главную проблему и то, как он решает её сейчас. Затем сформулируйте ценностное предложение одной фразой.',
+  },
+  stories: {
+    greeting: 'Построим карту пользовательских историй. Какую цель хочет достичь ваш пользователь?',
+    prompt: 'Помоги составить карту',
+    reply: 'Выберите одну роль и её цель. Разложите путь пользователя на действия и выделите самый короткий сценарий, который принесёт пользу в первой версии.',
+  },
+  backlog: {
+    greeting: 'Соберём бэклог. Какие задачи нужны, чтобы проверить главную гипотезу проекта?',
+    prompt: 'Помоги расставить приоритеты',
+    reply: 'Сначала выделите задачи, необходимые для ключевого сценария. Для каждой запишите результат, критерий приёмки и зависимости. Остальное можно вынести за пределы MVP.',
+  },
+  sprints: {
+    greeting: 'Спланируем спринт. Какой проверяемый результат команда хочет получить к его концу?',
+    prompt: 'Помоги спланировать спринт',
+    reply: 'Сформулируйте одну цель спринта, оцените доступность команды и выберите из бэклога задачи, которые можно закончить к демонстрации.',
+  },
+}
+
+export function stagePrompt(scope?: StageId) {
+  return scope === 'canvas' || scope === 'stories' || scope === 'backlog' || scope === 'sprints'
+    ? stagePrompts[scope] : undefined
 }
 
 function dialogKey(email: string) {
@@ -106,6 +135,8 @@ export const trainerApi = {
       return { role: 'trainer', text: 'Вот формулировка для выбранного критерия SMARTER. Её можно применить и отредактировать в карточке.',
         proposal: smarterSuggestion(criterion, projectName) }
     }
+    const stage = stagePrompt(scope)
+    if (stage) return { role: 'trainer', text: stage.reply }
     const inferred = topic
       ?? (text.includes('икр') ? 'idea' : undefined)
       ?? (text.includes('маршрут') ? 'route' : undefined)

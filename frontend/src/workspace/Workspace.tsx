@@ -4,7 +4,7 @@ import { projectApi, type Project } from '../api/mockProject'
 import { trainerApi, type Dialog, type Message } from '../api/mockTrainer'
 import { AppHeader } from '../ui'
 import { Icon, IconButton } from './Icon'
-import { isTheoryTab, tabCount, tabLimit, theorySection, theoryTab, updateLayout,
+import { isTheoryTab, stageIds, tabCount, tabLimit, theorySection, theoryTab, updateLayout,
   type PanelId, type StageId, type ToolId } from './panels'
 import { groups, pickerToolIds, toolIds, tools } from './tools'
 import { Trainer, type PromptId } from './Trainer'
@@ -16,7 +16,7 @@ import { Smarter } from './Smarter'
 import { Research } from './Research'
 import { researchApi, type Hypothesis, type ResearchPlan } from '../api/mockResearch'
 import { Theory } from './Theory'
-import { readWorkspace, saveWorkspace } from './workspaceStorage'
+import { readWorkspace, saveWorkspace, type DialogSelection } from './workspaceStorage'
 import './workspace.css'
 
 const tabTransferType = 'application/x-dreamforge-tab'
@@ -46,7 +46,7 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
   const [tabLimitNotice, setTabLimitNotice] = useState(false)
   const [draggedTab, setDraggedTab] = useState<ToolId | null>(null)
   const [dialogs, setDialogs] = useState(() => trainerApi.readDialogs(profile.email))
-  const [activeDialogs, setActiveDialogs] = useState<Partial<Record<'general' | NonNullable<Dialog['scope']>, string | null>>>({})
+  const [activeDialogs, setActiveDialogs] = useState<DialogSelection>(initialWorkspace.activeDialogs)
   const [draft, setDraft] = useState('')
   const [attachment, setAttachment] = useState('')
   const [pendingDialog, setPendingDialog] = useState<string>()
@@ -58,29 +58,27 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
   const visiblePanels = layout.panels.filter(panel => !layout.maximized || panel.id === layout.maximized)
   const smarterDemo = useMemo(() => trainerApi.smarterDemo(project.name), [project.name])
   const researchDemo = useMemo(trainerApi.researchDemo, [])
-  const activeStages = layout.panels.map(({ active }) => active && isTheoryTab(active) ? theorySection(layout, active) : active)
-  const scope = activeStages.includes('research') ? 'research' : activeStages.includes('smarter')
-    ? 'smarter' : activeStages.includes('ikr') ? 'ikr' : undefined
+  const trainerPanel = layout.panels.find(panel => panel.active === 'trainer')
+  const editor = layout.panels.find(panel => panel.id !== trainerPanel?.id)?.active
+  const context = editor && isTheoryTab(editor) ? theorySection(layout, editor) : editor
+  const scope = layout.panels.length === 1 && trainerPanel ? layout.trainerStage : stageIds.find(stage => stage === context)
   const dialogScope = scope ?? 'general'
-  const scopedDialogs = dialogs.filter(dialog => dialog.scope === scope)
-  if (scope === 'smarter' && !scopedDialogs.some(dialog => dialog.id === smarterDemo.id)) {
-    scopedDialogs.push(smarterDemo)
-  }
-  if (scope === 'research' && !scopedDialogs.some(dialog => dialog.id === researchDemo.id)) {
-    scopedDialogs.push(researchDemo)
-  }
-  const activeDialog = activeDialogs[dialogScope] === undefined ? scopedDialogs[0]?.id : activeDialogs[dialogScope]
-  const trainerDialog = scopedDialogs.find(dialog => dialog.id === activeDialog)
+  const demoDialogs = [smarterDemo, researchDemo].filter(demo =>
+    demo.scope && (demo.scope === scope || layout.visited.includes(demo.scope)) && !dialogs.some(dialog => dialog.id === demo.id))
+  const historyDialogs = [...dialogs, ...demoDialogs]
+  const savedSelection = activeDialogs[dialogScope]
+  const trainerDialog = savedSelection === null ? undefined
+    : historyDialogs.find(dialog => dialog.id === savedSelection) ?? historyDialogs.find(dialog => dialog.scope === scope)
   const selectedTool = layout.panels.find(panel => panel.id === layout.focused)?.active
   const tabsAtLimit = tabCount(layout) >= tabLimit
 
   useEffect(() => {
     try {
-      saveWorkspace(profile.email, { layout, split, collapsed, projectExpanded, historyOpen })
+      saveWorkspace(profile.email, { layout, split, collapsed, projectExpanded, historyOpen, activeDialogs })
     } catch {
       // The current workspace remains usable if local storage is unavailable.
     }
-  }, [profile.email, layout, split, collapsed, projectExpanded, historyOpen])
+  }, [profile.email, layout, split, collapsed, projectExpanded, historyOpen, activeDialogs])
 
   useEffect(() => {
     const query = matchMedia(stackedPanels)
@@ -203,7 +201,7 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
     ])
 
     try {
-      const reply = await trainerApi.reply(message, project.name, topic, scope, smarter.expanded)
+      const reply = await trainerApi.reply(message, project.name, topic, current.scope, smarter.expanded)
       setDialogs(existing => existing.map(dialog => dialog.id === current.id
         ? { ...dialog, messages: [...dialog.messages, reply] }
         : dialog))
@@ -311,6 +309,7 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                 <section className={draggedTab ? 'workspace-panel workspace-panel--drop' : 'workspace-panel'}
                   aria-label={panel.id === 'left' ? 'Первая панель' : 'Вторая панель'}
                   onPointerDown={() => dispatch({ type: 'focus', panel: panel.id })}
+                  onFocusCapture={() => dispatch({ type: 'focus', panel: panel.id })}
                   onDragOver={allowDrop} onDrop={event => dropTab(event, panel.id)}>
                   <div className="workspace-toolbar">
                     <div className="workspace-tab-strip">
@@ -407,10 +406,10 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                               <IconButton icon="new-dialog" label="Новый диалог" onClick={() => selectDialog()} />
                             </header>
                             <ul className="trainer-history-list">
-                              {scopedDialogs.map(dialog => (
+                              {historyDialogs.map(dialog => (
                                 <li key={dialog.id}>
                                   <button type="button" title={dialog.title}
-                                    aria-current={activeDialog === dialog.id ? 'true' : undefined}
+                                    aria-current={trainerDialog?.id === dialog.id ? 'true' : undefined}
                                     onClick={() => selectDialog(dialog.id)}>{dialog.title}</button>
                                 </li>
                               ))}
@@ -436,9 +435,10 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                       <Research plan={research} onChange={saveResearch} error={researchError} />
                     ) : panel.active && isTheoryTab(panel.active) ? (
                       <Theory key={panel.active} section={theorySection(layout, panel.active)}
-                        onSection={section => {
+                        scrollTop={layout.theoryScroll[panel.active]}
+                        onPosition={(section, scrollTop) => {
                           const tool = panel.active
-                          if (tool && isTheoryTab(tool)) dispatch({ type: 'theory-section', tool, section })
+                          if (tool && isTheoryTab(tool)) dispatch({ type: 'theory-section', tool, section, scrollTop })
                         }}
                         onOpenTab={section => openTool(theoryTab(section), panel.id, section)} />
                     ) : (

@@ -27,6 +27,8 @@ export type Layout = {
   maximized: PanelId | null
   visited: StageId[]
   theory: Partial<Record<TheoryTab, StageId>>
+  theoryScroll: Partial<Record<TheoryTab, number>>
+  trainerStage?: StageId
 }
 
 export const initialLayout: Layout = {
@@ -35,12 +37,13 @@ export const initialLayout: Layout = {
   maximized: null,
   visited: [],
   theory: {},
+  theoryScroll: {},
 }
 
 export type LayoutAction =
   | { type: 'focus' | 'split' | 'maximize' | 'close-panel'; panel: PanelId }
   | { type: 'open'; tool: ToolId; panel?: PanelId; section?: StageId }
-  | { type: 'theory-section'; tool: TheoryTab; section: StageId }
+  | { type: 'theory-section'; tool: TheoryTab; section: StageId; scrollTop: number }
   | { type: 'close-tab'; panel: PanelId; tool: ToolId }
   | { type: 'move'; panel: PanelId; tool: ToolId; before?: ToolId }
 
@@ -51,7 +54,8 @@ function withoutTab(panel: Panel, tool: ToolId): Panel {
 }
 
 function showPanel(layout: Layout, panel: PanelId): Layout {
-  return { ...layout, focused: panel, maximized: layout.maximized ? panel : null }
+  if (layout.focused === panel && (!layout.maximized || layout.maximized === panel)) return layout
+  return { ...layout, focused: panel, maximized: layout.maximized === panel ? panel : null }
 }
 
 function openTab(layout: Layout, tool: ToolId, requested?: PanelId, section?: StageId): Layout {
@@ -69,8 +73,12 @@ function openTab(layout: Layout, tool: ToolId, requested?: PanelId, section?: St
     : panel)
   let next = { ...showPanel(layout, target.id), panels }
 
-  if (section && isTheoryTab(tab)) next = { ...next, theory: { ...next.theory, [tab]: section } }
-  if (!isStage(tool) || layout.visited.includes(tool)) return next
+  if (section && isTheoryTab(tab) && theorySection(layout, tab) !== section) {
+    next = { ...next, theory: { ...next.theory, [tab]: section }, theoryScroll: { ...next.theoryScroll, [tab]: undefined } }
+  }
+  if (!isStage(tool)) return next
+  next = { ...next, trainerStage: tool }
+  if (layout.visited.includes(tool)) return next
 
   next = { ...next, visited: [...next.visited, tool] }
   const companion = theoryTab(tool)
@@ -106,13 +114,18 @@ export function updateLayout(layout: Layout, action: LayoutAction): Layout {
     case 'open':
       return openTab(layout, action.tool, action.panel, action.section)
     case 'theory-section':
-      return theorySection(layout, action.tool) === action.section ? layout
-        : { ...layout, theory: { ...layout.theory, [action.tool]: action.section } }
+      return theorySection(layout, action.tool) === action.section && layout.theoryScroll[action.tool] === action.scrollTop
+        ? layout
+        : {
+          ...layout,
+          theory: { ...layout.theory, [action.tool]: action.section },
+          theoryScroll: { ...layout.theoryScroll, [action.tool]: action.scrollTop },
+        }
     case 'close-tab': {
       const current = layout.panels.find(panel => panel.id === action.panel)
       if (!current?.tabs.includes(action.tool)) return layout
       const updated = withoutTab(current, action.tool)
-      if (updated.tabs.length) {
+      if (updated.tabs.length || layout.panels.length === 1) {
         return { ...showPanel(layout, action.panel), panels: layout.panels.map(panel => panel.id === updated.id ? updated : panel) }
       }
       const panels = layout.panels.filter(panel => panel.id !== action.panel)
@@ -144,12 +157,17 @@ export function updateLayout(layout: Layout, action: LayoutAction): Layout {
       const tabs = destination.tabs.filter(tab => tab !== action.tool)
       const index = action.before ? tabs.indexOf(action.before) : -1
       tabs.splice(index < 0 ? tabs.length : index, 0, action.tool)
+      const focused = showPanel(layout, destination.id)
       return {
-        ...showPanel(layout, destination.id),
-        panels: layout.panels.map(panel => {
+        ...focused,
+        panels: layout.panels.flatMap(panel => {
           if (panel.id === destination.id) return { ...panel, tabs, active: action.tool }
-          return panel.id === source.id ? withoutTab(panel, action.tool) : panel
+          if (panel.id !== source.id) return panel
+          const updated = withoutTab(panel, action.tool)
+          return updated.tabs.length ? [updated] : []
         }),
+        maximized: source.id !== destination.id && source.tabs.length === 1
+          ? null : focused.maximized,
       }
     }
   }

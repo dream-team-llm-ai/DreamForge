@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { starterPrompts, type Dialog } from '../api/mockTrainer'
+import { stagePrompt, starterPrompts, type Dialog } from '../api/mockTrainer'
 import { smarterCriteria, type SmarterDraft, type SmarterProposal } from '../api/mockSmarter'
 import type { Hypothesis } from '../api/mockResearch'
 import { PrimaryButton } from '../ui'
@@ -66,6 +66,7 @@ function ProposalCard({ title, text, method, criterion, applied, onApply }: {
 
 export function Trainer({ dialog, draft, attachment, busy, scope, onDraft, onAttachment,
   onSend, onApplySmarter, smarterValues, onApplyResearch, hypotheses }: TrainerProps) {
+  const stage = stagePrompt(scope)
   const file = useRef<HTMLInputElement>(null)
   const end = useRef<HTMLDivElement>(null)
 
@@ -137,6 +138,18 @@ export function Trainer({ dialog, draft, attachment, busy, scope, onDraft, onAtt
           <div className="trainer-message trainer-message--trainer">
             <span className="trainer-avatar"><Icon name="trainer" /></span>
             <p>Опишите, что хотите проверить в исследовании. Я помогу уточнить гипотезу, способ проверки и критерий.</p>
+          </div>
+        </div>
+      ) : stage ? (
+        <div className="trainer-messages">
+          <div className="trainer-message trainer-message--trainer">
+            <span className="trainer-avatar"><Icon name="trainer" /></span>
+            <div>
+              <p>{stage.greeting}</p>
+              <div className="trainer-context-prompts">
+                <button type="button" disabled={busy} onClick={() => onSend(stage.prompt)}>{stage.prompt}</button>
+              </div>
+            </div>
           </div>
         </div>
       ) : (

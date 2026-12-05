@@ -28,9 +28,10 @@ function theoryBlock(text: string, index: number) {
   return <p key={index}>{formatInline(text)}</p>
 }
 
-export function Theory({ section, onSection, onOpenTab }: {
+export function Theory({ section, scrollTop, onPosition, onOpenTab }: {
   section: StageId
-  onSection: (section: StageId) => void
+  scrollTop?: number
+  onPosition: (section: StageId, scrollTop: number) => void
   onOpenTab: (section: StageId) => void
 }) {
   const article = useRef<HTMLDivElement>(null)
@@ -47,8 +48,9 @@ export function Theory({ section, onSection, onOpenTab }: {
   useLayoutEffect(() => {
     if (reported.current === section) return
     reported.current = section
-    scrollTo(section)
-  }, [section])
+    if (article.current && scrollTop !== undefined) article.current.scrollTop = scrollTop
+    else scrollTo(section)
+  }, [section, scrollTop])
 
   function updateSection() {
     const scroll = article.current
@@ -60,9 +62,8 @@ export function Theory({ section, onSection, onOpenTab }: {
       if (top === undefined || top > line) break
       active = id
     }
-    if (reported.current === active) return
     reported.current = active
-    onSection(active)
+    onPosition(active, scroll.scrollTop)
   }
 
   return (
@@ -81,7 +82,7 @@ export function Theory({ section, onSection, onOpenTab }: {
                     } else {
                       reported.current = id
                       scrollTo(id)
-                      onSection(id)
+                      onPosition(id, article.current?.scrollTop ?? 0)
                     }
                   }}>{tools[id].label}</button>
                 <IconButton icon="plus" label={`Открыть «${tools[id].label}» в отдельной вкладке`}
