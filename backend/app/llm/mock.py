@@ -783,6 +783,8 @@ class MockLLMProvider:
                 ]
             )
 
+        project_title = request.project_title.strip() or "Сканер подписок"
+
         if request.mode == "general":
             if len(evidence_quotes) > 1:
                 pairs_text = "; ".join(
@@ -800,11 +802,11 @@ class MockLLMProvider:
                 reply_text = (
                     f"Изучил материал {primary_code}: "
                     "в нём видно ручную проверку списаний по выписке. "
-                    "Обсудим следующий шаг для «Сканера подписок»."
+                    f"Обсудим следующий шаг для проекта «{project_title}»."
                 )
             else:
                 reply_text = (
-                    "Начнём с проблемы проекта «Сканер подписок»: "
+                    f"Начнём с проблемы проекта «{project_title}»: "
                     "как пользователи сейчас замечают лишние списания?"
                 )
             general_payload: dict[str, Any] = {
@@ -853,7 +855,7 @@ class MockLLMProvider:
         draft_payload: dict[str, Any] = {
             "mode": module,
             "reply": (
-                f"{reply_prefix}черновик для поля «{target_label}» в проекте «Сканер подписок»."
+                f"{reply_prefix}черновик для поля «{target_label}» в проекте «{project_title}»."
             ),
             "questions": ["Применим этот вариант или скорректируем формулировку?"],
             "quick_replies": ["Уточнить формулировку", "Перейти к следующему полю"],

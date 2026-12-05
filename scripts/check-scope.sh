@@ -152,7 +152,7 @@ for f in "${FILES[@]}"; do
   base="$(basename "$f")"
   case "$base" in
     .env.example) ;;
-    .env|.env.*|*.key|*.pem|*.p12|*.pfx|id_rsa*|secrets.*|credentials*.json|.npmrc|.pypirc|*.sqlite|*.db)
+    .env|.env.*|*.key|*.pem|*.p12|*.pfx|*.crt|*.cer|id_rsa*|secrets.*|credentials*.json|.npmrc|.pypirc|*.sqlite|*.sqlite-wal|*.sqlite-shm|*.db|*.db-wal|*.db-shm)
       SECRET_VIOLATIONS+=("$f")
       ;;
   esac

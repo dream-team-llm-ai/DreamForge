@@ -1,7 +1,7 @@
 # 0002. Выбор стека backend
 
 > [!NOTE]
-> ADR по задаче #14 (`area:backend`, `area:decisions`). Затрагивает команды `backend`, `frontend` и `ai`.
+> ADR по задаче #14 (`area:backend`, `area:decisions`). Затрагивает команды `backend`, `frontend` и `ai`. Протокол взаимодействия с ИИ (переход от раннего SSE к `JSON-first + AgentRunner` на `httpx==0.29.0` до Sprint 2 и пин `sqlalchemy[asyncio]==2.1.9`) уточнён в проекте [ADR 0005](0005-llm-json-contract-and-providers.md).
 
 - **Статус:** принято
 - **Дата:** 2026-12-02

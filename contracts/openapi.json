@@ -768,7 +768,7 @@
         "properties": {
           "experience_level": {
             "default": "",
-            "maxLength": 100,
+            "maxLength": 1000,
             "title": "Experience Level",
             "type": "string"
           },
@@ -969,6 +969,7 @@
         "type": "object"
       },
       "ProjectUpdate": {
+        "additionalProperties": false,
         "description": "Частичное обновление названия и описания проекта без затирания отсутствующих полей.",
         "properties": {
           "description": {
