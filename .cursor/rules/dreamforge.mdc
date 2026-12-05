@@ -8,6 +8,6 @@ alwaysApply: true
 Инварианты:
 1. Определи роль человека и сверь с веткой (`dev/backend`, `dev/frontend` или `dev/docs`). Если не совпадает или ветка `main` — остановись и уточни у человека.
 2. В начале сессии подтяни `origin/main` (и `origin/dev/docs`, если работаешь в `dev/docs`), запусти `.\scripts\team-sync.ps1` (Windows) или `bash scripts/team-sync.sh` (macOS/Linux) и проверь `team/status/*.md`, `contracts/`, `docs/decisions/`.
-3. Меняй файлы только в зоне своей роли (см. `team/scopes.conf`) и свой файл `team/status/<роль>.md`. Код пишется только в `dev/backend` и `dev/frontend`.
+3. Меняй файлы по `team/scopes.conf`: для `dev/backend` — всё кроме `frontend/` и `team/status/frontend.md`; для `dev/frontend` — всё кроме `backend/` и `team/status/backend.md`; для ролей в `dev/docs` — только свою папку и `team/status/<роль>.md`. Код пишется только в `dev/backend` и `dev/frontend`, новые ветки на GitHub доступны только `backend`, `frontend` и `maintainers`.
 4. Не коммить секреты, ключи и не выдумывай данные исследований.
 5. Перед коммитом проверь зону: `.\scripts\check-scope.ps1` / `bash scripts/check-scope.sh`, обнови `team/status/<роль>.md` и добавляй в коммит `Agent: cursor`.
