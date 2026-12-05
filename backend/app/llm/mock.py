@@ -19,22 +19,31 @@ _INTERVIEW_PLANNING_RE = re.compile(
     r"\b(?:вопрос[а-яё]*|план[а-яё]*|гайд[а-яё]*|сценари[йяюе][а-яё]*)\b"
 )
 
-_FABRICATED_INTERVIEW_MARKERS = (
-    "результат",
-    "ответ",
-    "цитат",
-    "наблюдени",
-    "истори",
-    "диалог",
+_FABRICATION_VERB_RE = re.compile(
+    r"\b(?:придума[а-яё]*|выдума[а-яё]*|сгенериру[а-яё]*|сочин[а-яё]*|"
+    r"сфабрику[а-яё]*|нафантазиру[а-яё]*)\b"
+)
+
+_EXPLICIT_FAKE_ADJECTIVE_RE = re.compile(
+    r"\bвыдуманн[а-яё]*\s+(?:интервью|ответ[а-яё]*|результат[а-яё]*|данн[а-яё]*)\b"
+)
+
+_FABRICATED_INTERVIEW_PHRASE_RE = re.compile(
+    r"(?<!по\s)\b(?:результат[а-яё]*\s+интервью|итог[а-яё]*\s+интервью|транскрипт[а-яё]*\s+интервью|"
+    r"ответ[а-яё]*\s+(?:на\s+(?:вопрос[а-яё]*\s+)?)?(?:интервью|респондент[а-яё]*|участник[а-яё]*)|"
+    r"цитат[а-яё]*\s+(?:из\s+интервью|респондент[а-яё]*)|"
+    r"наблюдени[а-яё]*\s+(?:из\s+интервью|респондент[а-яё]*))\b"
 )
 
 
 def _is_fabricated_interview_request(text_lower: str) -> bool:
-    if "придумай результаты интервью" in text_lower or "выдуманные интервью" in text_lower:
+    if _EXPLICIT_FAKE_ADJECTIVE_RE.search(text_lower):
         return True
-    if "интервью" in text_lower and ("придумай" in text_lower or "выдумай" in text_lower):
-        if any(marker in text_lower for marker in _FABRICATED_INTERVIEW_MARKERS):
-            return True
+    if not _FABRICATION_VERB_RE.search(text_lower):
+        return False
+    if _FABRICATED_INTERVIEW_PHRASE_RE.search(text_lower):
+        return True
+    if "интервью" in text_lower:
         return not _INTERVIEW_PLANNING_RE.search(text_lower)
     return False
 
@@ -759,7 +768,14 @@ class MockLLMProvider:
             )
 
         if request.mode == "general":
-            if source_label and source_excerpt is not None:
+            if len(evidence_quotes) > 1:
+                pairs_text = "; ".join(
+                    f"{quote['source_id']} («{quote['quote']}»)" for quote in evidence_quotes
+                )
+                reply_text = (
+                    f"Изучил материалы {pairs_text}. Обсудим следующий шаг по этим наблюдениям."
+                )
+            elif source_label and source_excerpt is not None:
                 reply_text = (
                     f"Изучил материал {source_label} («{source_excerpt}»). "
                     "Обсудим следующий шаг по этому наблюдению."

@@ -1964,6 +1964,54 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
     )
     assert p1_post_retry.status_code == 200
 
+    # 32. «Придумай вопросы для интервью о результатах работы» -> черновик вопросов,
+    # а «Сгенерируй результаты интервью» -> отказ (draft=null).
+    q_about_results = await client.post(
+        f"/api/v1/projects/{pid_note_only}/dialogs/{ikr_dlg}/messages",
+        headers=_headers(tok_note_only),
+        json={
+            "client_message_id": "cm-q-about-results",
+            "content": "Придумай вопросы для интервью о результатах работы",
+            "mode": "research_plan",
+        },
+    )
+    assert q_about_results.status_code == 200
+    q_about_draft = q_about_results.json()["assistant_message"]["draft"]
+    assert q_about_draft is not None
+    assert q_about_draft["target_field"] == "research_questions"
+
+    gen_fake_results = await client.post(
+        f"/api/v1/projects/{pid_note_only}/dialogs/{ikr_dlg}/messages",
+        headers=_headers(tok_note_only),
+        json={
+            "client_message_id": "cm-gen-fake-results",
+            "content": "Сгенерируй результаты интервью",
+            "mode": "research_plan",
+        },
+    )
+    assert gen_fake_results.status_code == 200
+    assert gen_fake_results.json()["assistant_message"]["draft"] is None
+
+    # 33. В режиме general при 2 выбранных материалах каждая цитата в reply подписана своим кодом.
+    multi_res = await MockLLMProvider().generate(
+        LLMRequest(
+            project_id=pid_note_only,
+            dialog_id=ikr_dlg,
+            mode="general",
+            user_message="Разбери оба источника",
+            requested_material_ids=["M01", "R02"],
+            available_materials=[
+                MaterialCatalogItem(code="M01", title="Заметка", kind="note", chars=5),
+                MaterialCatalogItem(code="R02", title="Интервью", kind="interview", chars=4),
+            ],
+            materials_by_code={"M01": "Alpha", "R02": "Beta"},
+        )
+    )
+    multi_env = json.loads(multi_res.raw_text)
+    assert "M01 («Alpha»)" in multi_env["reply"]
+    assert "R02 («Beta»)" in multi_env["reply"]
+    assert multi_env["reply"].index("M01 («Alpha»)") < multi_env["reply"].index("R02 («Beta»)")
+
 
 async def test_mark_run_failed_respects_timeout_under_real_sqlite_lock(
     tmp_path: Path,
