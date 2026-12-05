@@ -1783,6 +1783,39 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
     assert "Курьеры часто путают подъезд" in ikr_msg["draft"]["patch"]["level_1_self_service"]
     assert "выписке" not in ikr_msg["draft"]["patch"]["level_1_self_service"]
 
+    # 25. Повтор сохранённого client_message_id с битым material_ids/active_field -> 409 CONFLICT.
+    conflict_mat = await client.post(
+        f"/api/v1/projects/{pid_note_only}/dialogs/{ikr_dlg}/messages",
+        headers=_headers(tok_note_only),
+        json={
+            "client_message_id": "cm-ikr-r02",
+            "content": "Сформулируй ИКР по результатам интервью",
+            "mode": "ikr",
+            "active_field": "level_1_self_service",
+            "material_ids": ["M99"],
+        },
+    )
+    assert conflict_mat.status_code == 409
+    assert ErrorResponse.model_validate(conflict_mat.json()).error.code == (
+        "CLIENT_MESSAGE_ID_CONFLICT"
+    )
+
+    conflict_field = await client.post(
+        f"/api/v1/projects/{pid_note_only}/dialogs/{ikr_dlg}/messages",
+        headers=_headers(tok_note_only),
+        json={
+            "client_message_id": "cm-ikr-r02",
+            "content": "Сформулируй ИКР по результатам интервью",
+            "mode": "ikr",
+            "active_field": "nonexistent_field",
+            "material_ids": ["R02"],
+        },
+    )
+    assert conflict_field.status_code == 409
+    assert ErrorResponse.model_validate(conflict_field.json()).error.code == (
+        "CLIENT_MESSAGE_ID_CONFLICT"
+    )
+
 
 async def test_mark_run_failed_respects_timeout_under_real_sqlite_lock(
     tmp_path: Path,

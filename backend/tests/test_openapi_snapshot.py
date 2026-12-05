@@ -42,6 +42,14 @@ def test_openapi_matches_committed_snapshot(app: FastAPI) -> None:
     assert live_schema == committed_schema
     assert "ErrorResponse" in live_schema["components"]["schemas"]
 
+    project_update_schema = live_schema["components"]["schemas"]["ProjectUpdate"]
+    assert project_update_schema.get("required") in (None, [])
+    for field_name in ("title", "description"):
+        prop = project_update_schema["properties"][field_name]
+        assert prop["type"] == "string"
+        assert "anyOf" not in prop
+        assert "default" not in prop
+
     actual_endpoints = {
         (method.upper(), path)
         for path, methods in live_schema["paths"].items()

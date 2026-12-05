@@ -1,9 +1,9 @@
 """Pydantic-схемы проектов, онбординга и обзора фаз PDLC."""
 
 from datetime import datetime
-from typing import Literal, Self
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, WithJsonSchema, field_validator, model_validator
 
 OverviewModuleStatus = Literal["not_started", "in_progress", "done"]
 
@@ -39,11 +39,31 @@ class ProjectCreate(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
 
+def _drop_default(schema: dict[str, Any]) -> None:
+    """Убирает default=null из OpenAPI-схемы необязательных non-null PATCH-полей."""
+    schema.pop("default", None)
+
+
 class ProjectUpdate(BaseModel):
     """Частичное обновление названия и описания проекта без затирания отсутствующих полей."""
 
-    title: str | None = Field(default=None, min_length=1, max_length=200)
-    description: str | None = Field(default=None, max_length=500)
+    title: Annotated[
+        str | None,
+        WithJsonSchema({"type": "string", "minLength": 1, "maxLength": 200, "title": "Title"}),
+    ] = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        json_schema_extra=_drop_default,
+    )
+    description: Annotated[
+        str | None,
+        WithJsonSchema({"type": "string", "maxLength": 500, "title": "Description"}),
+    ] = Field(
+        default=None,
+        max_length=500,
+        json_schema_extra=_drop_default,
+    )
 
     @field_validator("title", mode="before")
     @classmethod

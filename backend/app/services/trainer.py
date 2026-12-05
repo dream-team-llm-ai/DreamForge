@@ -475,21 +475,10 @@ async def send_message(
     started_monotonic = time.monotonic()
     deadline_s = float(settings.llm_turn_deadline_s)
     norm_content, norm_mode, norm_active_field, norm_material_ids = _normalize_send_payload(payload)
-    if (
-        norm_mode != "general"
-        and norm_active_field is not None
-        and norm_active_field not in ARTIFACT_TOP_LEVEL_KEYS[norm_mode]
-    ):
-        raise AppError(
-            code="VALIDATION_ERROR",
-            message=f"Недопустимое поле active_field='{norm_active_field}' для режима {norm_mode}",
-            status_code=422,
-        )
 
-    # Быстрый путь проверки владения, материалов и готового ответа до lock и очереди LLM.
+    # Быстрый путь проверки владения, конфликта client_message_id и готового ответа до lock.
     async with session_factory() as session:
         await _get_owned_dialog(session, project_id, dialog_id, owner_id)
-        await _validate_project_materials(session, project_id, norm_material_ids)
         existing_msg = await session.scalar(
             select(Message).where(
                 Message.dialog_id == dialog_id,
@@ -507,6 +496,20 @@ async def send_message(
             cached = await _load_existing_turn_response(session, existing_msg)
             if cached is not None:
                 return cached
+
+    if (
+        norm_mode != "general"
+        and norm_active_field is not None
+        and norm_active_field not in ARTIFACT_TOP_LEVEL_KEYS[norm_mode]
+    ):
+        raise AppError(
+            code="VALIDATION_ERROR",
+            message=f"Недопустимое поле active_field='{norm_active_field}' для режима {norm_mode}",
+            status_code=422,
+        )
+
+    async with session_factory() as session:
+        await _validate_project_materials(session, project_id, norm_material_ids)
 
     async with locks.user_turn_lock(owner_id):
         cached_response: SendMessageResponse | None = None
@@ -541,7 +544,6 @@ async def send_message(
                 )
                 if dialog_check is None:
                     raise AppError(code="NOT_FOUND", message="Диалог не найден", status_code=404)
-                await _validate_project_materials(session, project_id, norm_material_ids)
 
                 user_msg = await session.scalar(
                     select(Message).where(
@@ -560,6 +562,7 @@ async def send_message(
                     cached_response = await _load_existing_turn_response(session, user_msg)
 
                 if cached_response is None:
+                    await _validate_project_materials(session, project_id, norm_material_ids)
                     running_run = await session.scalar(
                         select(AgentRun).where(
                             AgentRun.dialog_id == dialog_id,
