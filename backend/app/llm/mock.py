@@ -8,6 +8,11 @@ from app.core.errors import AppError
 from app.llm.base import LLMRequest, LLMResult
 from app.schemas.artifact import ARTIFACT_TOP_LEVEL_KEYS, ArtifactModule
 
+_SEED_DEMO_NORMALIZED = (
+    "Студент вручную проверяет списания по выписке раз в месяц и тратит около 10 минут. "
+    "Мелкие регулярные подписки на 199–399 ₽ часто теряются среди обычных покупок."
+)
+
 
 def _is_fabricated_interview_request(text_lower: str) -> bool:
     if "придумай результаты интервью" in text_lower or "выдуманные интервью" in text_lower:
@@ -350,12 +355,11 @@ class MockLLMProvider:
             read_codes.add("M01")
             cited_ids = ["M01"]
             m01_text = request.materials_by_code.get("M01", "")
-            m01_lower = m01_text.lower()
-            if "студент вручную проверяет списания по выписке" in m01_lower:
+            compact = " ".join(m01_text.split())
+            if compact == _SEED_DEMO_NORMALIZED:
                 quote_text = "Студент вручную проверяет списания по выписке."
-            elif m01_text.strip():
-                # Берём короткий фрагмент реального M01 вместо выдуманной банковской цитаты.
-                compact = " ".join(m01_text.split())
+            elif compact:
+                # Берём фактический фрагмент материала вместо шаблонного текста.
                 quote_text = compact[:140]
                 m01_custom_excerpt = quote_text
             else:

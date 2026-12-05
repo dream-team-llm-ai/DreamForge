@@ -29,6 +29,7 @@ DEMO_ONBOARDING: dict[str, object] = {
     "team_info": "Учебная продуктовая команда (PM, аналитик, frontend, backend, AI).",
     "experience_level": "junior",
 }
+DEMO_MATERIAL_ID = str(uuid5(NAMESPACE_DNS, "dreamforge.seed.material.m01"))
 DEMO_MATERIAL_TITLE = "Заметка: разбор выписки студента"
 DEMO_MATERIAL_CONTENT = (
     "Студент вручную проверяет списания по выписке раз в месяц и тратит около 10 минут. "
@@ -110,7 +111,7 @@ async def seed_demo_data(session_factory: async_sessionmaker[AsyncSession]) -> S
         material = await session.scalar(
             select(Material).where(
                 Material.project_id == project.id,
-                Material.code == "M01",
+                (Material.id == DEMO_MATERIAL_ID) | (Material.title == DEMO_MATERIAL_TITLE),
             )
         )
         if material is None:
@@ -119,6 +120,7 @@ async def seed_demo_data(session_factory: async_sessionmaker[AsyncSession]) -> S
             project.next_material_no = material_no + 1
             project.updated_at = utc_now()
             material = Material(
+                id=DEMO_MATERIAL_ID,
                 project_id=project.id,
                 code=code,
                 title=DEMO_MATERIAL_TITLE,

@@ -120,10 +120,10 @@ def _validate_draft(
         _validate_list_diff_guard(draft.artifact_type, target_field, old_value, new_value)
         candidate_data[target_field] = copy.deepcopy(new_value)
     else:
-        if draft.target_field is not None:
+        if draft.target_field is not None or draft.target_label is not None:
             raise AppError(
                 code="LLM_INVALID_JSON",
-                message="При scope='full' поле target_field должно быть null",
+                message="При scope='full' поля target_field и target_label должны быть null",
                 status_code=502,
             )
         for key, new_value in draft.patch.items():

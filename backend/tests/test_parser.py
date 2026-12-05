@@ -400,3 +400,27 @@ def test_parse_list_diff_guard_protects_siblings_and_allows_addition() -> None:
         )
     assert full_exc.value.status_code == 502
     assert full_exc.value.code == "LLM_INVALID_JSON"
+
+    # 5. scope='full' отклоняет непустой target_label (502).
+    full_with_label = _envelope_json(
+        {
+            "mode": "research_plan",
+            "draft": {
+                "artifact_type": "research_plan",
+                "scope": "full",
+                "target_field": None,
+                "target_label": "Гипотезы",
+                "summary": "Обновление плана",
+                "patch": {"hypotheses": current_data["hypotheses"]},
+            },
+        }
+    )
+    with pytest.raises(AppError) as label_exc:
+        parse_and_validate_envelope(
+            raw_text=full_with_label,
+            requested_mode="research_plan",
+            read_source_codes=set(),
+            current_artifact_data=current_data,
+        )
+    assert label_exc.value.status_code == 502
+    assert label_exc.value.code == "LLM_INVALID_JSON"

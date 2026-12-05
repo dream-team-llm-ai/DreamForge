@@ -721,8 +721,8 @@ async def test_review_regressions_versions_concurrent_apply_history_and_custom_m
         client, email="rev2@example.com"
     )
 
-    # 1. Кастомный M01 не должен получать выдуманную банковскую цитату (даже со словом "подписки").
-    custom_note = "Мои подписки на облачные сервисы не требуют анализа выписки."
+    # 1. Кастомный M01 (в т.ч. отрицание демо-фразы) цитируется дословно без подмены шаблоном.
+    custom_note = "Неверно, что студент вручную проверяет списания по выписке: он не открывает её."
     mat = await client.post(
         f"/api/v1/projects/{project_id}/materials",
         headers=_headers(owner_token),
@@ -924,3 +924,182 @@ async def test_review_regressions_versions_concurrent_apply_history_and_custom_m
     )
     with pytest.raises(RuntimeError, match="LLM_ENV=prod"):
         await run_seed(prod_settings)
+
+    # 8. Ошибка финализации (битый seq в agent_steps И исключение внутри Фазы 2) переводит run
+    # в failed и не блокирует повтор с тем же client_message_id.
+    class _BrokenStepsProvider(MockLLMProvider):
+        async def generate(self, request: LLMRequest) -> LLMResult:
+            res = await super().generate(request)
+            return LLMResult(
+                raw_text=res.raw_text,
+                model_id=res.model_id,
+                prompt_version=res.prompt_version,
+                read_source_codes=res.read_source_codes,
+                agent_steps=[{"type": "draft_ready", "seq": "bad-int"}],
+            )
+
+    app.state.llm_provider = _BrokenStepsProvider()
+    broken_fin = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(owner_token),
+        json={"client_message_id": "cm-fin-err", "content": "ИКР 1", "mode": "ikr"},
+    )
+    assert broken_fin.status_code == 502
+    app.state.llm_provider = MockLLMProvider()
+
+    retry_fin = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(owner_token),
+        json={"client_message_id": "cm-fin-err", "content": "ИКР 1", "mode": "ikr"},
+    )
+    assert retry_fin.status_code == 200
+
+    # Исключение внутри транзакции Фазы 2 также переводит run в failed без залипания на 409.
+    from typing import Any
+
+    import app.services.trainer as trainer_mod
+
+    orig_begin_imm = trainer_mod.begin_immediate
+    phase_calls = 0
+
+    class _FailSecondBegin:
+        def __init__(self, factory: Any) -> None:
+            self._cm = orig_begin_imm(factory)
+
+        async def __aenter__(self) -> Any:
+            nonlocal phase_calls
+            phase_calls += 1
+            if phase_calls == 2:
+                raise RuntimeError("DB failure in Phase 2")
+            return await self._cm.__aenter__()
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> bool | None:
+            return await self._cm.__aexit__(exc_type, exc, tb)
+
+    trainer_mod.begin_immediate = _FailSecondBegin
+    try:
+        db_fin_err = await client.post(
+            f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+            headers=_headers(owner_token),
+            json={"client_message_id": "cm-fin-db-err", "content": "ИКР 2", "mode": "ikr"},
+        )
+        assert db_fin_err.status_code == 500
+    finally:
+        trainer_mod.begin_immediate = orig_begin_imm
+
+    retry_db_fin = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(owner_token),
+        json={"client_message_id": "cm-fin-db-err", "content": "ИКР 2", "mode": "ikr"},
+    )
+    assert retry_db_fin.status_code == 200
+
+    # 9. Порядок истории для модели при повторе упавшего хода A после успешного хода B:
+    # A(user_fail) -> B(done) -> A(retried_done) => model history должна видеть [B, A].
+    order_dlg = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs",
+        headers=_headers(owner_token),
+        json={"title": "Проверка порядка истории"},
+    )
+    order_dlg_id = order_dlg.json()["id"]
+
+    fail_a = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{order_dlg_id}/messages",
+        headers=_headers(owner_token),
+        json={"client_message_id": "cm-ord-a", "content": "Вопрос A #timeout", "mode": "general"},
+    )
+    assert fail_a.status_code == 504
+
+    ok_b = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{order_dlg_id}/messages",
+        headers=_headers(owner_token),
+        json={"client_message_id": "cm-ord-b", "content": "Вопрос B", "mode": "general"},
+    )
+    assert ok_b.status_code == 200
+
+    class _CleanRetryProvider(MockLLMProvider):
+        async def generate(self, request: LLMRequest) -> LLMResult:
+            cleaned = LLMRequest(
+                project_id=request.project_id,
+                dialog_id=request.dialog_id,
+                mode=request.mode,
+                user_message=request.user_message.replace("#timeout", "").strip(),
+                active_field=request.active_field,
+                requested_material_ids=request.requested_material_ids,
+                available_materials=request.available_materials,
+                materials_by_code=request.materials_by_code,
+                current_artifact_data=request.current_artifact_data,
+                current_artifact_version=request.current_artifact_version,
+                history=request.history,
+                project_title=request.project_title,
+                project_description=request.project_description,
+                onboarding=request.onboarding,
+            )
+            return await super().generate(cleaned)
+
+    app.state.llm_provider = _CleanRetryProvider()
+    retry_a = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{order_dlg_id}/messages",
+        headers=_headers(owner_token),
+        json={"client_message_id": "cm-ord-a", "content": "Вопрос A #timeout", "mode": "general"},
+    )
+    assert retry_a.status_code == 200
+
+    captured_order: list[list[dict[str, str]]] = []
+
+    class _SpyOrderProvider(MockLLMProvider):
+        async def generate(self, request: LLMRequest) -> LLMResult:
+            captured_order.append(list(request.history))
+            return await super().generate(request)
+
+    app.state.llm_provider = _SpyOrderProvider()
+    probe_c = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{order_dlg_id}/messages",
+        headers=_headers(owner_token),
+        json={"client_message_id": "cm-ord-c", "content": "Вопрос C", "mode": "general"},
+    )
+    assert probe_c.status_code == 200
+    assert len(captured_order) == 1
+    user_contents = [m["content"] for m in captured_order[0] if m["role"] == "user"]
+    assert user_contents == ["Вопрос B", "Вопрос A #timeout"]
+    app.state.llm_provider = MockLLMProvider()
+
+    # 10. Если в проекте сида первый номер уже занят (демо-заметка получила M02),
+    # повторный сид переиспользует именно её и не создаёт M03.
+    from sqlalchemy import delete
+
+    from app.seed import DEMO_MATERIAL_ID
+
+    demo_pid = second_seed.project_id
+    async with begin_immediate(app.state.session_factory) as session:
+        await session.execute(delete(Material).where(Material.id == DEMO_MATERIAL_ID))
+        session.add(
+            Material(
+                project_id=demo_pid,
+                code="R01",
+                title="Раннее интервью",
+                kind="interview",
+                content="Текст R01",
+            )
+        )
+        await session.execute(
+            update(Project).where(Project.id == demo_pid).values(next_material_no=2)
+        )
+
+    m02_first = await seed_demo_data(app.state.session_factory)
+    m02_second = await seed_demo_data(app.state.session_factory)
+    assert m02_first == m02_second
+    assert m02_second.next_material_no == 3
+    async with app.state.session_factory() as session:
+        demo_mats = (
+            await session.scalars(
+                select(Material)
+                .where(Material.project_id == demo_pid)
+                .order_by(Material.code.asc())
+            )
+        ).all()
+        assert [(m.id, m.code) for m in demo_mats] == [
+            (m02_second.material_id, "M02"),
+            (demo_mats[1].id, "R01"),
+        ]
+        assert m02_second.material_id == DEMO_MATERIAL_ID
