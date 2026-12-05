@@ -1,6 +1,3 @@
-.workspace-tab[data-tool="ikr"] { width: 98px; min-width: 98px; }
-.workspace-tab[data-tool="theory-ikr"] { width: 155px; min-width: 155px; }
-
 .artifact {
   display: flex;
   flex: 1;
@@ -38,23 +35,7 @@
 .ikr-field-label > span { flex: 0 0 11.5px; color: var(--workspace-muted); }
 .ikr-fields .artifact-textarea { height: 54px; }
 .ikr-funnel { display: grid; gap: 10px; padding-top: 18px; }
-.ikr-funnel header { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.ikr-add {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  min-height: 28.8px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 8px;
-  background: var(--workspace-strip);
-  color: inherit;
-  font-size: 12.825px;
-  font-weight: 500;
-}
-
-.ikr-add:hover { background: var(--border); }
+.ikr-funnel header { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 28.8px; }
 .ikr-funnel ol { display: grid; justify-items: center; gap: 5.4px; margin: 0; padding: 0; list-style: none; }
 .ikr-funnel li {
   display: flex;
@@ -62,10 +43,8 @@
   gap: 7px;
   min-width: min(100%, 170px);
   min-height: 36px;
-  padding: 0 11.5px;
-  border: 1px solid var(--accent-soft);
-  border-radius: 8.226px;
-  background: #f6f8ff;
+  padding: 0 16.4px 0 11.5px;
+  border-radius: 5px;
   color: #526985;
   font-size: 13.158px;
   font-weight: 500;
@@ -74,7 +53,9 @@
 .ikr-funnel li > span { min-width: 10px; margin-right: 7.8px; }
 .ikr-funnel li input { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--workspace-text); font-size: 12.825px; font-weight: 400; }
 .ikr-funnel li input::placeholder { color: var(--muted); opacity: 1; }
-.ikr-funnel .workspace-icon-button { width: 20px; }
+.ikr-funnel li:is([data-selected="true"], :hover, :focus-within) { background: var(--workspace-strip); }
+.ikr-funnel li > .workspace-icon-button { width: 20px; height: 20px; opacity: 0; }
+.ikr-funnel li:is([data-selected="true"], :hover, :focus-within) > .workspace-icon-button { opacity: 1; }
 .ikr-funnel [draggable="true"] { cursor: grab; }
 .ikr-funnel .ikr-funnel-dragged { opacity: 0.6; }
 .trainer--context { padding-bottom: 10.8px; }

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import type { Profile } from './api/mockAccount'
 import { onboardingApi, type OnboardingDraft } from './api/mockOnboarding'
-import { BackButton, PrimaryButton, ProjectHeader } from './ui'
+import { AppHeader, BackButton, PrimaryButton } from './ui'
 
 const steps = [
   {
@@ -75,7 +75,7 @@ export function Onboarding({ profile, onBack, onComplete }: {
 
   return (
     <div className="project-page">
-      <ProjectHeader profile={profile} />
+      <AppHeader profile={profile} />
       <main className="onboarding-main">
         <div className="onboarding-layout">
           <div className="onboarding-progress" aria-label="Прогресс онбординга">

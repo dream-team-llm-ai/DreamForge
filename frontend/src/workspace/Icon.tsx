@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes } from 'react'
+import type { ComponentPropsWithRef } from 'react'
 
 const icons = import.meta.glob<string>('./icons/*.svg', {
   eager: true,
@@ -10,7 +10,7 @@ export function Icon({ name }: { name: string }) {
   return <img className="workspace-icon" src={icons[`./icons/${name}.svg`]} alt="" draggable={false} />
 }
 
-export function IconButton({ icon, label, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & {
+export function IconButton({ icon, label, ...props }: ComponentPropsWithRef<'button'> & {
   icon: string
   label: string
 }) {

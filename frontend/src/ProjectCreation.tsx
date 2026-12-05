@@ -4,7 +4,7 @@ import workspaceIcon from '../project-workspace.svg'
 import trainerIcon from '../project-trainer.svg'
 import type { Profile } from './api/mockAccount'
 import { projectApi, projectDescriptionLimit } from './api/mockProject'
-import { BackButton, Field, PrimaryButton, ProjectHeader } from './ui'
+import { AppHeader, BackButton, Field, PrimaryButton } from './ui'
 
 const benefits = [
   ['Персональный маршрут', 'План работы над проектом с учётом вашего опыта.', routeIcon],
@@ -52,7 +52,7 @@ export function ProjectCreation({ profile, onBack, onComplete }: ProjectCreation
 
   return (
     <div className="project-page">
-      <ProjectHeader profile={profile} />
+      <AppHeader profile={profile} />
       <main className="project-main">
         <div className="project-layout">
           <section className="project-card" aria-labelledby="project-title">

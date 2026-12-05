@@ -43,6 +43,8 @@ button { cursor: pointer; }
   color: var(--surface);
 }
 
+.account-header { position: absolute; inset: 0 0 auto; }
+
 .brand {
   position: absolute;
   top: 48px;
@@ -143,8 +145,9 @@ button { cursor: pointer; }
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  min-height: 64px;
-  padding: 0 32px;
+  flex: none;
+  min-height: 48px;
+  padding: 0 16px 0 32px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
@@ -163,6 +166,7 @@ button { cursor: pointer; }
   min-width: 0;
   gap: 8px;
   color: var(--muted);
+  font-size: 13px;
   letter-spacing: 0.1094px;
 }
 
@@ -170,14 +174,17 @@ button { cursor: pointer; }
   display: grid;
   place-items: center;
   flex: none;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   background: var(--accent-soft);
   color: var(--accent-hover);
 }
 
 .project-user { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-header--workspace { justify-content: flex-end; border-bottom: 0; }
+.project-header--workspace .project-profile { font-size: 12.339px; font-weight: 500; color: #475569; }
+.project-header--workspace .project-avatar { color: var(--accent); font-size: 11.511px; font-weight: 600; }
 .project-main { display: grid; flex: 1; place-items: center; padding: 32px 24px; }
 
 .project-layout {
@@ -358,7 +365,7 @@ button { cursor: pointer; }
 @media (max-width: 680px) {
   .registration { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   .intro { min-height: 0; gap: 24px; padding: 24px; }
-  .brand { position: static; }
+  .brand, .account-header { position: static; }
   .intro-copy { max-width: 420px; gap: 8px; }
   .intro h1 { font-size: 24px; line-height: 30px; }
   .intro p { font-size: 14px; line-height: 20px; }

@@ -1,5 +1,3 @@
-.workspace-tab[data-tool="smarter"] { width: 112px; min-width: 112px; }
-.workspace-tab[data-tool="theory-smarter"] { width: 165px; min-width: 165px; }
 .artifact.smarter { gap: 8px; padding: 16px 20px; }
 .smarter-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .smarter-header h1 { line-height: 25px; }

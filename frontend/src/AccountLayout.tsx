@@ -1,6 +1,6 @@
 import { useState, type InputHTMLAttributes, type ReactNode } from 'react'
 import eyeIcon from '../registration-eye.svg'
-import { Brand, Field } from './ui'
+import { AppHeader, Field } from './ui'
 
 export function validAccountEmail(email: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
@@ -10,7 +10,7 @@ export function AccountLayout({ title, children }: { title: string; children: Re
   return (
     <div className="registration">
       <aside className="intro">
-        <Brand />
+        <AppHeader />
         <div className="intro-copy">
           <h1>От идеи до продукта вместе с ИИ-тренером</h1>
           <p>Находите идеи, исследуйте потребности пользователей и планируйте разработку с помощью ИИ-наставника.</p>

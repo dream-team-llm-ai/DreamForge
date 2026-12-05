@@ -4,7 +4,7 @@ import headerBrandIcon from '../project-brand.svg'
 import backIcon from '../project-back.svg'
 import type { Profile } from './api/mockAccount'
 
-export function Brand({ compact = false }: { compact?: boolean }) {
+function Brand({ compact = false }: { compact?: boolean }) {
   return (
     <div className="brand">
       <img src={compact ? headerBrandIcon : brandIcon} alt="" />
@@ -17,7 +17,7 @@ export function PrimaryButton(props: ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button {...props} className="primary-button" />
 }
 
-export function ProfileBadge({ profile }: { profile: Profile }) {
+function ProfileBadge({ profile }: { profile: Profile }) {
   return (
     <div className="project-profile">
       <span className="project-avatar" aria-hidden="true">{Array.from(profile.name)[0]?.toLocaleUpperCase('ru')}</span>
@@ -26,10 +26,12 @@ export function ProfileBadge({ profile }: { profile: Profile }) {
   )
 }
 
-export function ProjectHeader({ profile }: { profile: Profile }) {
+export function AppHeader({ profile, workspace = false }: { profile?: Profile; workspace?: boolean }) {
+  if (!profile) return <header className="account-header"><Brand /></header>
+
   return (
-    <header className="project-header">
-      <Brand compact />
+    <header className={workspace ? 'project-header project-header--workspace' : 'project-header'}>
+      {!workspace && <Brand compact />}
       <ProfileBadge profile={profile} />
     </header>
   )

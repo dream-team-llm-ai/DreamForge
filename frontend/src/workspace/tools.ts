@@ -17,6 +17,7 @@ export const tools: Record<ToolId, { label: string; icon: string }> = {
 }
 
 export const toolIds = Object.keys(tools) as ToolId[]
+export const pickerToolIds = toolIds.filter(tool => !tool.startsWith('theory-'))
 
 export const groups: { label: string; items: ToolId[] }[] = [
   { label: 'Исследование', items: ['ikr', 'research'] },

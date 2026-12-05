@@ -2,10 +2,10 @@ import { useEffect, useMemo, useReducer, useRef, useState, type DragEvent, type 
 import type { Profile } from '../api/mockAccount'
 import { projectApi, type Project } from '../api/mockProject'
 import { trainerApi, type Dialog, type Message } from '../api/mockTrainer'
-import { ProfileBadge } from '../ui'
+import { AppHeader } from '../ui'
 import { Icon, IconButton } from './Icon'
 import { initialLayout, updateLayout, type PanelId, type ToolId } from './panels'
-import { groups, toolIds, tools } from './tools'
+import { groups, pickerToolIds, toolIds, tools } from './tools'
 import { Trainer, type PromptId } from './Trainer'
 import { ProjectOverview } from './ProjectOverview'
 import { Ikr } from './Ikr'
@@ -37,6 +37,7 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
   const [projectExpanded, setProjectExpanded] = useState(true)
   const [split, setSplit] = useState(62)
   const [menu, setMenu] = useState<PanelId | null>(null)
+  const [menuLeft, setMenuLeft] = useState(8)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [draggedTab, setDraggedTab] = useState<ToolId | null>(null)
   const [dialogs, setDialogs] = useState(() => trainerApi.readDialogs(profile.email))
@@ -47,6 +48,8 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
   const [chatError, setChatError] = useState('')
   const panelArea = useRef<HTMLDivElement>(null)
   const trainerChat = useRef<HTMLDivElement>(null)
+  const historyHandle = useRef<HTMLButtonElement>(null)
+  const historyClose = useRef<HTMLButtonElement>(null)
   const visiblePanels = layout.panels.filter(panel => !layout.maximized || panel.id === layout.maximized)
   const smarterDemo = useMemo(() => trainerApi.smarterDemo(project.name), [project.name])
   const researchDemo = useMemo(trainerApi.researchDemo, [])
@@ -141,8 +144,10 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
     saveResearch({ ...research, hypotheses, expanded: proposal.id })
   }
 
-  function toggleMenu(panel: PanelId) {
+  function toggleMenu(panel: PanelId, anchor?: HTMLButtonElement) {
     dispatch({ type: 'focus', panel })
+    const bounds = anchor?.closest('.workspace-panel')?.getBoundingClientRect()
+    setMenuLeft(bounds && anchor ? anchor.getBoundingClientRect().left - bounds.left : 8)
     setMenu(current => current === panel ? null : panel)
   }
 
@@ -152,7 +157,13 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
     setAttachment('')
     if (trainerChat.current && getComputedStyle(trainerChat.current).display === 'none') {
       setHistoryOpen(false)
+      requestAnimationFrame(() => trainerChat.current?.querySelector<HTMLInputElement>('.trainer-input')?.focus())
     }
+  }
+
+  function closeHistory() {
+    setHistoryOpen(false)
+    requestAnimationFrame(() => historyHandle.current?.focus())
   }
 
   async function send(text: string, topic?: PromptId) {
@@ -254,7 +265,7 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
         </nav>
       </aside>
       <main className="workspace-main">
-        <header className="workspace-profile"><ProfileBadge profile={profile} /></header>
+        <AppHeader profile={profile} workspace />
         <div className="workspace-panels" ref={panelArea}>
           {visiblePanels.map((panel, index) => {
             const other = layout.panels.find(candidate => candidate.id !== panel.id)
@@ -284,7 +295,7 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                     <div className="workspace-tab-strip">
                       <div className="workspace-tabs" role="tablist" aria-label="Вкладки панели">
                         {panel.tabs.map(tool => (
-                          <div key={tool} data-tool={tool}
+                          <div key={tool}
                             className={panel.active === tool ? 'workspace-tab workspace-tab--active' : 'workspace-tab'}
                             draggable onDragStart={event => {
                               event.dataTransfer.setData(tabTransferType, tool)
@@ -311,16 +322,12 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                           </div>
                         ))}
                       </div>
-                      <IconButton icon="plus" label="Новая вкладка" aria-expanded={menu === panel.id}
-                        onClick={() => toggleMenu(panel.id)} />
+                      <div className="workspace-add-tab">
+                        <IconButton icon="plus" label="Новая вкладка" aria-expanded={menu === panel.id}
+                          onClick={event => toggleMenu(panel.id, event.currentTarget)} />
+                      </div>
                     </div>
                     <div className="workspace-toolbar-actions">
-                      {panel.active === 'trainer' && <IconButton icon="history" label="История диалогов"
-                        aria-expanded={historyOpen} aria-controls={historyOpen ? 'trainer-history' : undefined}
-                        onClick={() => {
-                          setMenu(null)
-                          setHistoryOpen(current => !current)
-                        }} />}
                       {other ? (
                         <>
                           <IconButton icon="maximize" label={layout.maximized ? 'Восстановить панели' : 'Развернуть панель'}
@@ -339,12 +346,13 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                   </div>
                   {menu === panel.id && (
                     <div className="workspace-menu" aria-label="Открыть инструмент"
+                      style={{ left: `clamp(0px, ${menuLeft}px, max(0px, calc(100% - 224px)))` }}
                       onKeyDown={event => {
                         if (event.key === 'Escape') setMenu(null)
                       }}>
-                      {toolIds.map(tool => (
+                      {pickerToolIds.map(tool => (
                         <button key={tool} type="button" onClick={() => openTool(tool, panel.id)}>
-                          <Icon name={tools[tool].icon} />{tools[tool].label}
+                          <span><Icon name={`picker-${tool}`} /></span>{tools[tool].label}
                         </button>
                       ))}
                     </div>
@@ -355,15 +363,22 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                     onPointerDown={() => setMenu(null)}>
                     {panel.active === 'trainer' ? (
                       <div className={historyOpen ? 'trainer-region trainer-region--with-history' : 'trainer-region'}>
-                        {historyOpen && (
+                        {!historyOpen && (
+                          <button ref={historyHandle} type="button" className="trainer-history-handle" aria-label="Открыть историю диалогов"
+                            aria-expanded="false" aria-controls="trainer-history" onClick={() => {
+                              setHistoryOpen(true)
+                              requestAnimationFrame(() => historyClose.current?.focus())
+                            }}>›</button>
+                        )}
+                        <div className="trainer-history-drawer" inert={!historyOpen}>
                           <aside className="trainer-history" id="trainer-history" aria-labelledby="trainer-history-title"
                             onKeyDown={event => {
-                              if (event.key === 'Escape') setHistoryOpen(false)
+                              if (event.key === 'Escape') closeHistory()
                             }}>
                             <header className="trainer-history-header">
                               <h2 id="trainer-history-title">Диалоги</h2>
                               <IconButton icon="new-dialog" label="Новый диалог" onClick={() => selectDialog()} />
-                              <IconButton icon="close-history" label="Закрыть историю" onClick={() => setHistoryOpen(false)} />
+                              <IconButton ref={historyClose} icon="close-history" label="Закрыть историю" onClick={closeHistory} />
                             </header>
                             <ul className="trainer-history-list">
                               {scopedDialogs.map(dialog => (
@@ -375,7 +390,7 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                               ))}
                             </ul>
                           </aside>
-                        )}
+                        </div>
                         <div className="trainer-chat" ref={trainerChat}>
                           <Trainer dialog={trainerDialog} draft={draft} attachment={attachment} busy={Boolean(pendingDialog)} scope={scope}
                             onDraft={setDraft} onAttachment={setAttachment} onSend={send}
