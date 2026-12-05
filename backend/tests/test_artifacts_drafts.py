@@ -1816,14 +1816,53 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
         "CLIENT_MESSAGE_ID_CONFLICT"
     )
 
+    # 26. Неконечное JSON-число (1e309 -> inf) в target_audience отклоняется с 422 до сохранения.
+    inf_put = await client.put(
+        f"/api/v1/projects/{pid_note_only}/artifacts/research_plan",
+        headers={**_headers(tok_note_only), "Content-Type": "application/json"},
+        content='{"expected_version": 1, "data": {"target_audience": {"score": 1e309}}}',
+    )
+    assert inf_put.status_code == 422
+    assert ErrorResponse.model_validate(inf_put.json()).error.code == "VALIDATION_ERROR"
+    after_inf_get = await client.get(
+        f"/api/v1/projects/{pid_note_only}/artifacts/research_plan",
+        headers=_headers(tok_note_only),
+    )
+    assert after_inf_get.status_code == 200
+    assert after_inf_get.json()["version"] == 1
+
+    # 27. При занятом семафоре и остатке дедлайна < 10 с возвращается 429 LLM_BUSY с Retry-After.
+    orig_settings = app.state.settings
+    await app.state.locks.llm_semaphore.acquire()
+    app.state.settings = orig_settings.model_copy(update={"llm_turn_deadline_s": 0.15})
+    try:
+        busy_short = await client.post(
+            f"/api/v1/projects/{pid_note_only}/dialogs/{ikr_dlg}/messages",
+            headers=_headers(tok_note_only),
+            json={
+                "client_message_id": "cm-busy-short-deadline",
+                "content": "ИКР при перегрузе",
+                "mode": "ikr",
+            },
+        )
+    finally:
+        app.state.settings = orig_settings
+        app.state.locks.llm_semaphore.release()
+
+    assert busy_short.status_code == 429
+    assert busy_short.headers.get("retry-after") == "5"
+    assert ErrorResponse.model_validate(busy_short.json()).error.code == "LLM_BUSY"
+
 
 async def test_mark_run_failed_respects_timeout_under_real_sqlite_lock(
     tmp_path: Path,
 ) -> None:
-    """Проверяет SQLite busy_timeout на одном и нескольких соединениях пула и cleanup дедлайн."""
+    """Проверяет SQLite busy_timeout, отмену при сбросе PRAGMA и cleanup дедлайн."""
     import sqlite3
     import time
+    from typing import Any
 
+    import pytest
     from sqlalchemy import text
 
     import app.services.trainer as trainer_mod
@@ -1867,6 +1906,55 @@ async def test_mark_run_failed_respects_timeout_under_real_sqlite_lock(
             assert b1 == 5000 and b2 == 5000
             persisted = await s1.scalar(select(User.id).where(User.id == "u-pinned"))
             assert persisted == "u-pinned"
+
+        # 28. Отмена при сбросе PRAGMA в finally не подавляется и даёт TimeoutError.
+        from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
+
+        class _SlowResetConnProxy:
+            def __init__(self, inner: Any) -> None:
+                self._inner = inner
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._inner, name)
+
+            async def execution_options(self, **kwargs: Any) -> Any:
+                ac_conn = await self._inner.execution_options(**kwargs)
+
+                class _AcProxy:
+                    def __getattr__(self, name: str) -> Any:
+                        return getattr(ac_conn, name)
+
+                    async def execute(self, stmt: Any, *args: Any, **kw: Any) -> Any:
+                        if "busy_timeout=5000" in str(stmt):
+                            await asyncio.sleep(0.2)
+                        return await ac_conn.execute(stmt, *args, **kw)
+
+                return _AcProxy()
+
+        class _SlowResetConnectCtx:
+            def __init__(self, ctx: Any) -> None:
+                self._ctx = ctx
+
+            async def __aenter__(self) -> Any:
+                return _SlowResetConnProxy(await self._ctx.__aenter__())
+
+            async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+                return await self._ctx.__aexit__(exc_type, exc, tb)
+
+        class _SlowResetEngine(AsyncEngine):
+            def connect(self) -> Any:
+                return _SlowResetConnectCtx(super().connect())
+
+        slow_engine = _SlowResetEngine(engine.sync_engine)
+        slow_factory = async_sessionmaker(slow_engine, expire_on_commit=False, autoflush=False)
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                async with begin_immediate(slow_factory, max_attempts=1, busy_timeout_ms=150) as _:
+                    pass
+
+        # Соединение было инвалидировано; пул выдаёт чистое соединение с busy_timeout=5000.
+        async with session_factory() as after_cancel_session:
+            assert await after_cancel_session.scalar(text("PRAGMA busy_timeout;")) == 5000
     finally:
         await engine.dispose()
 

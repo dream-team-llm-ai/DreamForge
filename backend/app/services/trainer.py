@@ -723,30 +723,33 @@ async def send_message(
 
         assert llm_request is not None and user_msg_out is not None
 
-        # Внешний вызов LLM строго вне транзакции БД под общим дедлайном всего хода.
+        # Внешний вызов LLM строго вне транзакции БД; таймер очереди не перекрывается генерацией.
         queue_wait_ms = 0
-        remaining_total = max(0.0, deadline_s - (time.monotonic() - started_monotonic))
-
         try:
-            async with asyncio.timeout(remaining_total):
-                remaining = deadline_s - (time.monotonic() - started_monotonic)
-                if remaining <= 0:
-                    raise TimeoutError("Истёк дедлайн хода")
+            remaining_wait = deadline_s - (time.monotonic() - started_monotonic)
+            if remaining_wait <= 0:
+                raise TimeoutError("Истёк дедлайн хода")
 
-                wait_cap = min(10.0, remaining)
-                wait_started = time.monotonic()
-                try:
-                    async with asyncio.timeout(wait_cap):
-                        await locks.llm_semaphore.acquire()
-                except TimeoutError as exc:
-                    raise AppError(
-                        code="LLM_BUSY",
-                        message="Сервис ИИ-тренера временно перегружен, повторите позже",
-                        status_code=429,
-                        headers={"Retry-After": "5"},
-                    ) from exc
+            wait_cap = min(10.0, remaining_wait)
+            wait_started = time.monotonic()
+            try:
+                async with asyncio.timeout(wait_cap):
+                    await locks.llm_semaphore.acquire()
+            except TimeoutError as exc:
+                raise AppError(
+                    code="LLM_BUSY",
+                    message="Сервис ИИ-тренера временно перегружен, повторите позже",
+                    status_code=429,
+                    headers={"Retry-After": "5"},
+                ) from exc
 
-                queue_wait_ms = int((time.monotonic() - wait_started) * 1000)
+            queue_wait_ms = int((time.monotonic() - wait_started) * 1000)
+            remaining_gen = deadline_s - (time.monotonic() - started_monotonic)
+            if remaining_gen <= 0:
+                locks.llm_semaphore.release()
+                raise TimeoutError("Истёк дедлайн хода")
+
+            async with asyncio.timeout(remaining_gen):
                 try:
                     llm_result = await llm_provider.generate(llm_request)
                 finally:

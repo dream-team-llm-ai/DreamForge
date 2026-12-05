@@ -102,8 +102,17 @@ async def begin_immediate(
                             raise
                         return
             finally:
-                with contextlib.suppress(BaseException):
+                reset_ok = False
+                try:
+                    # Не подавляем CancelledError, чтобы внешний asyncio.timeout() мог завершиться.
                     await autocommit_conn.execute(text("PRAGMA busy_timeout=5000;"))
+                    reset_ok = True
+                except Exception:
+                    pass
+                finally:
+                    if not reset_ok and conn.sync_connection is not None:
+                        with contextlib.suppress(Exception):
+                            conn.sync_connection.invalidate()
         return
 
     async with session_factory() as session:

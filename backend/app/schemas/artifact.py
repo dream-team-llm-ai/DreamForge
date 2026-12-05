@@ -1,8 +1,9 @@
 """Pydantic-схемы и валидация проектных артефактов (ИКР, План исследования, SMARTER)."""
 
+import math
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from app.core.errors import AppError
 
@@ -65,6 +66,13 @@ class ResearchPlanData(BaseModel):
     expected_results: str = ""
     methods: list[str] | None = None
 
+    @field_validator("target_audience")
+    @classmethod
+    def ensure_finite_target_audience(cls, value: str | dict[str, Any]) -> str | dict[str, Any]:
+        """Отклоняет NaN/Inf и чрезмерную вложенность в словаре target_audience до записи."""
+        _ensure_finite_json_numbers(value)
+        return value
+
 
 class SmarterData(BaseModel):
     """Структура данных артефакта «SMARTER»."""
@@ -109,6 +117,25 @@ ARTIFACT_TOP_LEVEL_KEYS: dict[ArtifactModule, frozenset[str]] = {
 }
 
 
+def _ensure_finite_json_numbers(value: Any, *, depth: int = 0) -> None:
+    """Отклоняет неконечные float (NaN/Inf), которые падают при последующей JSON-сериализации."""
+    if depth > 32:
+        raise ValueError("Превышена допустимая глубина вложенности данных артефакта")
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("Недопустимое неконечное числовое значение (NaN/Inf)")
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError("Ключи вложенных объектов артефакта должны быть строками")
+            _ensure_finite_json_numbers(item, depth=depth + 1)
+        return
+    if isinstance(value, list | tuple):
+        for item in value:
+            _ensure_finite_json_numbers(item, depth=depth + 1)
+
+
 def validate_artifact_data(module: ArtifactModule, data: dict[str, Any]) -> dict[str, Any]:
     """Валидирует данные артефакта по схеме модуля и возвращает нормализованный словарь."""
     schema_cls = ARTIFACT_SCHEMA_MAP.get(module)
@@ -118,6 +145,15 @@ def validate_artifact_data(module: ArtifactModule, data: dict[str, Any]) -> dict
             message=f"Неизвестный модуль артефакта: {module}",
             status_code=422,
         )
+
+    try:
+        _ensure_finite_json_numbers(data)
+    except ValueError as exc:
+        raise AppError(
+            code="VALIDATION_ERROR",
+            message=str(exc),
+            status_code=422,
+        ) from exc
 
     try:
         validated = schema_cls.model_validate(data)
