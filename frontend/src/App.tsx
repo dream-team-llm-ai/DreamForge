@@ -34,6 +34,30 @@ export function App() {
   const [screen, setScreen] = useState<Screen>(() => authScreen() ?? (profile ? projectScreen(profile) : 'registration'))
 
   useEffect(() => {
+    const timeouts = new Map<Element, number>()
+    function showScrollbar(event: Event) {
+      const scroller = event.target === document ? document.scrollingElement : event.target
+      if (!(scroller instanceof Element)) return
+
+      window.clearTimeout(timeouts.get(scroller))
+      scroller.setAttribute('data-scrolling', '')
+      timeouts.set(scroller, window.setTimeout(() => {
+        scroller.removeAttribute('data-scrolling')
+        timeouts.delete(scroller)
+      }, 650))
+    }
+
+    document.addEventListener('scroll', showScrollbar, { capture: true, passive: true })
+    return () => {
+      document.removeEventListener('scroll', showScrollbar, true)
+      for (const [scroller, timeout] of timeouts) {
+        window.clearTimeout(timeout)
+        scroller.removeAttribute('data-scrolling')
+      }
+    }
+  }, [])
+
+  useEffect(() => {
     function syncAuthScreen() {
       setScreen(authScreen() ?? (profile ? projectScreen(profile) : 'registration'))
     }

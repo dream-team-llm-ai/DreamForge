@@ -4,16 +4,19 @@ import { projectApi, type Project } from '../api/mockProject'
 import { trainerApi, type Dialog, type Message } from '../api/mockTrainer'
 import { AppHeader } from '../ui'
 import { Icon, IconButton } from './Icon'
-import { initialLayout, updateLayout, type PanelId, type ToolId } from './panels'
+import { isTheoryTab, tabCount, tabLimit, theorySection, theoryTab, updateLayout,
+  type PanelId, type StageId, type ToolId } from './panels'
 import { groups, pickerToolIds, toolIds, tools } from './tools'
 import { Trainer, type PromptId } from './Trainer'
 import { ProjectOverview } from './ProjectOverview'
 import { Ikr } from './Ikr'
 import { ikrApi, type Ikr as IkrValue } from '../api/mockIkr'
-import { smarterApi, smarterCriteria, type SmarterDraft, type SmarterProposal } from '../api/mockSmarter'
+import { smarterApi, type SmarterDraft, type SmarterProposal } from '../api/mockSmarter'
 import { Smarter } from './Smarter'
 import { Research } from './Research'
 import { researchApi, type Hypothesis, type ResearchPlan } from '../api/mockResearch'
+import { Theory } from './Theory'
+import { readWorkspace, saveWorkspace } from './workspaceStorage'
 import './workspace.css'
 
 const tabTransferType = 'application/x-dreamforge-tab'
@@ -31,14 +34,16 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
   const [smarterError, setSmarterError] = useState(false)
   const [research, setResearch] = useState(() => researchApi.read(profile.email))
   const [researchError, setResearchError] = useState(false)
-  const [layout, dispatch] = useReducer(updateLayout, initialLayout)
+  const [initialWorkspace] = useState(() => readWorkspace(profile.email))
+  const [layout, dispatch] = useReducer(updateLayout, initialWorkspace.layout)
   const [stacked, setStacked] = useState(() => matchMedia(stackedPanels).matches)
-  const [collapsed, setCollapsed] = useState(() => matchMedia(stackedPanels).matches)
-  const [projectExpanded, setProjectExpanded] = useState(true)
-  const [split, setSplit] = useState(62)
+  const [collapsed, setCollapsed] = useState(() => initialWorkspace.collapsed ?? matchMedia(stackedPanels).matches)
+  const [projectExpanded, setProjectExpanded] = useState(initialWorkspace.projectExpanded)
+  const [split, setSplit] = useState(initialWorkspace.split)
   const [menu, setMenu] = useState<PanelId | null>(null)
   const [menuLeft, setMenuLeft] = useState(8)
-  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(initialWorkspace.historyOpen)
+  const [tabLimitNotice, setTabLimitNotice] = useState(false)
   const [draggedTab, setDraggedTab] = useState<ToolId | null>(null)
   const [dialogs, setDialogs] = useState(() => trainerApi.readDialogs(profile.email))
   const [activeDialogs, setActiveDialogs] = useState<Partial<Record<'general' | NonNullable<Dialog['scope']>, string | null>>>({})
@@ -53,9 +58,9 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
   const visiblePanels = layout.panels.filter(panel => !layout.maximized || panel.id === layout.maximized)
   const smarterDemo = useMemo(() => trainerApi.smarterDemo(project.name), [project.name])
   const researchDemo = useMemo(trainerApi.researchDemo, [])
-  const scope = layout.panels.some(panel => panel.active === 'research' || panel.active === 'theory-research')
-    ? 'research' : layout.panels.some(panel => panel.active === 'smarter' || panel.active === 'theory-smarter')
-      ? 'smarter' : layout.panels.some(panel => panel.active === 'ikr' || panel.active === 'theory-ikr') ? 'ikr' : undefined
+  const activeStages = layout.panels.map(({ active }) => active && isTheoryTab(active) ? theorySection(layout, active) : active)
+  const scope = activeStages.includes('research') ? 'research' : activeStages.includes('smarter')
+    ? 'smarter' : activeStages.includes('ikr') ? 'ikr' : undefined
   const dialogScope = scope ?? 'general'
   const scopedDialogs = dialogs.filter(dialog => dialog.scope === scope)
   if (scope === 'smarter' && !scopedDialogs.some(dialog => dialog.id === smarterDemo.id)) {
@@ -67,6 +72,15 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
   const activeDialog = activeDialogs[dialogScope] === undefined ? scopedDialogs[0]?.id : activeDialogs[dialogScope]
   const trainerDialog = scopedDialogs.find(dialog => dialog.id === activeDialog)
   const selectedTool = layout.panels.find(panel => panel.id === layout.focused)?.active
+  const tabsAtLimit = tabCount(layout) >= tabLimit
+
+  useEffect(() => {
+    try {
+      saveWorkspace(profile.email, { layout, split, collapsed, projectExpanded, historyOpen })
+    } catch {
+      // The current workspace remains usable if local storage is unavailable.
+    }
+  }, [profile.email, layout, split, collapsed, projectExpanded, historyOpen])
 
   useEffect(() => {
     const query = matchMedia(stackedPanels)
@@ -83,21 +97,23 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
     }
   }, [dialogs, profile.email])
 
-  function openTool(tool: ToolId, panel?: PanelId) {
-    const target = panel ?? layout.focused
-    const companion = tool === 'ikr' ? 'theory-ikr' : tool === 'smarter' ? 'theory-smarter'
-      : tool === 'research' ? 'theory-research' : undefined
-    if (companion && layout.panels.length === 1) {
-      const other = target === 'left' ? 'right' : 'left'
-      dispatch({ type: 'split', panel: target })
-      if (layout.panels[0].tabs.includes('trainer')) {
-        dispatch({ type: 'move', tool: 'trainer', panel: other })
-      } else {
-        dispatch({ type: 'open', tool: 'trainer', panel: other })
-      }
-    }
-    dispatch({ type: 'open', tool, panel: target, companion })
+  function openTool(tool: ToolId, panel?: PanelId, section?: StageId) {
+    const alreadyOpen = layout.panels.some(item => item.tabs.some(tab => tab === tool ||
+      (section && isTheoryTab(tab) && theorySection(layout, tab) === section)))
+    setTabLimitNotice(tabsAtLimit && !alreadyOpen)
+    dispatch({ type: 'open', tool, panel, section })
     setMenu(null)
+  }
+
+  function openTheory(panel?: PanelId) {
+    const active = layout.panels.find(item => item.id === (panel ?? layout.focused))?.active
+    const open = active && isTheoryTab(active) ? active
+      : layout.panels.flatMap(item => item.tabs).find(isTheoryTab)
+    openTool(open ?? 'theory-ikr', panel)
+  }
+
+  function tabLabel(tool: ToolId) {
+    return isTheoryTab(tool) ? tools[theoryTab(theorySection(layout, tool))].label : tools[tool].label
   }
 
   function saveIkr(next: IkrValue) {
@@ -225,14 +241,17 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
   }
 
   function navigationButton(tool: ToolId) {
+    const theory = isTheoryTab(tool)
+    const label = theory ? 'Теория' : tools[tool].label
+    const selected = theory ? Boolean(selectedTool && isTheoryTab(selectedTool)) : selectedTool === tool
     return (
       <button key={tool} type="button" className={`workspace-nav-item workspace-nav-item--${tool}`}
         data-companion={tool === 'trainer' && Boolean(scope) && selectedTool !== tool &&
           visiblePanels.some(panel => panel.active === tool) ? 'true' : undefined}
-        aria-current={selectedTool === tool ? 'page' : undefined} title={tools[tool].label}
-        onClick={() => openTool(tool)}>
+        aria-current={selected ? 'page' : undefined} title={label}
+        onClick={() => theory ? openTheory() : openTool(tool)}>
         <Icon name={tool === 'trainer' ? 'trainer-nav' : tools[tool].icon} />
-        <span>{tools[tool].label}</span>
+        <span>{label}</span>
       </button>
     )
   }
@@ -242,12 +261,13 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
       <aside className="workspace-sidebar">
         <div className="workspace-brand">
           <strong>AI PDLC-тренер</strong>
-          <IconButton icon="collapse" label={collapsed ? 'Развернуть меню' : 'Свернуть меню'}
-            aria-expanded={!collapsed} onClick={() => {
-              setCollapsed(current => !current)
-              setProjectExpanded(true)
-            }} />
         </div>
+        <button type="button" className="workspace-sidebar-handle"
+          aria-label={collapsed ? 'Развернуть меню' : 'Свернуть меню'} aria-expanded={!collapsed}
+          onClick={() => {
+            setCollapsed(current => !current)
+            setProjectExpanded(true)
+          }}>{collapsed ? '›' : '‹'}</button>
         <button className="workspace-project" type="button" title={project.name} aria-expanded={projectExpanded}
           aria-controls="workspace-project-navigation" onClick={() => setProjectExpanded(current => !current)}>
           <Icon name="folder" /><span>{project.name}</span><Icon name="chevron" />
@@ -260,7 +280,7 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
           </section>)}
         </nav>
         <nav className="workspace-nav workspace-nav--footer" aria-label="Помощь">
-          {navigationButton('materials')}
+          {navigationButton('theory-ikr')}
           {navigationButton('trainer')}
         </nav>
       </aside>
@@ -296,7 +316,7 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                     <div className="workspace-tab-strip">
                       <div className="workspace-tabs" role="tablist" aria-label="Вкладки панели">
                         {panel.tabs.map(tool => (
-                          <div key={tool} title={tools[tool].label}
+                          <div key={tool} title={tabLabel(tool)}
                             className={panel.active === tool ? 'workspace-tab workspace-tab--active' : 'workspace-tab'}
                             draggable onDragStart={event => {
                               event.dataTransfer.setData(tabTransferType, tool)
@@ -316,9 +336,9 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                                 }
                               }}>
                               <Icon name={tool === 'overview' || tool === 'ikr' || tool === 'smarter' || tool === 'research'
-                                ? `${tool}-tab` : tools[tool].icon} /><span>{tools[tool].label}</span>
+                                ? `${tool}-tab` : tools[tool].icon} /><span>{tabLabel(tool)}</span>
                             </button>
-                            <IconButton icon="close" label={`Закрыть вкладку «${tools[tool].label}»`}
+                            <IconButton icon="close" label={`Закрыть вкладку «${tabLabel(tool)}»`}
                               onClick={() => dispatch({ type: 'close-tab', panel: panel.id, tool })} />
                           </div>
                         ))}
@@ -353,8 +373,9 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                         if (event.key === 'Escape') setMenu(null)
                       }}>
                       {pickerToolIds.map(tool => (
-                        <button key={tool} type="button" onClick={() => openTool(tool, panel.id)}>
-                          <span><Icon name={`picker-${tool}`} /></span>{tools[tool].label}
+                        <button key={tool} type="button" onClick={() => isTheoryTab(tool) ? openTheory(panel.id) : openTool(tool, panel.id)}>
+                          <span><Icon name={`picker-${isTheoryTab(tool) ? 'materials' : tool}`} /></span>
+                          {isTheoryTab(tool) ? 'Теория' : tools[tool].label}
                         </button>
                       ))}
                     </div>
@@ -409,38 +430,17 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                         onSave={async next => setProject(await projectApi.saveProject(profile.email, next))} />
                     ) : panel.active === 'ikr' ? (
                       <Ikr value={ikr} onChange={saveIkr} error={ikrError} />
-                    ) : panel.active === 'theory-ikr' ? (
-                      <article className="artifact artifact-theory">
-                        <h1>Теория: ИКР</h1>
-                        <p>Идеальный конечный результат описывает пользу для пользователя в ситуации, когда проблема уже решена.</p>
-                        <ol>
-                          <li>Система сама выполняет нужную функцию.</li>
-                          <li>Функция выполняется даже без системы.</li>
-                          <li>Потребность исчезает и функция больше не нужна.</li>
-                        </ol>
-                      </article>
                     ) : panel.active === 'smarter' ? (
                       <Smarter value={smarter} onChange={saveSmarter} error={smarterError} />
-                    ) : panel.active === 'theory-smarter' ? (
-                      <article className="artifact artifact-theory">
-                        <h1>Теория: SMARTER</h1>
-                        <p>SMARTER помогает сформулировать цель и заранее определить, как оценить и пересмотреть её.</p>
-                        <ol>{smarterCriteria.map(criterion => (
-                          <li key={criterion.id}><strong>{criterion.name} — {criterion.label}.</strong> {criterion.prompt}</li>
-                        ))}</ol>
-                      </article>
                     ) : panel.active === 'research' ? (
                       <Research plan={research} onChange={saveResearch} error={researchError} />
-                    ) : panel.active === 'theory-research' ? (
-                      <article className="artifact artifact-theory">
-                        <h1>Теория: исследование</h1>
-                        <p>План исследования связывает цели, вопросы и гипотезы с тем, как команда получит и оценит данные.</p>
-                        <ol>
-                          <li>Определите, что нужно узнать для принятия решения.</li>
-                          <li>Сформулируйте проверяемые гипотезы и критерии проверки.</li>
-                          <li>Опишите участников, запланируйте действия и зафиксируйте ожидаемые результаты.</li>
-                        </ol>
-                      </article>
+                    ) : panel.active && isTheoryTab(panel.active) ? (
+                      <Theory key={panel.active} section={theorySection(layout, panel.active)}
+                        onSection={section => {
+                          const tool = panel.active
+                          if (tool && isTheoryTab(tool)) dispatch({ type: 'theory-section', tool, section })
+                        }}
+                        onOpenTab={section => openTool(theoryTab(section), panel.id, section)} />
                     ) : (
                       <div className="workspace-placeholder">
                         {panel.active ? <><h1>{tools[panel.active].label}</h1><p>Инструмент пока в разработке.</p></>
@@ -455,6 +455,8 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
             )
           })}
         </div>
+        {tabLimitNotice && tabsAtLimit &&
+          <p className="workspace-tab-limit" role="status">Открыто 10 вкладок. Закройте одну, чтобы открыть новую.</p>}
       </main>
     </div>
   )
