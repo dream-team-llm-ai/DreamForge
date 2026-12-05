@@ -972,29 +972,15 @@
         "description": "Частичное обновление названия и описания проекта без затирания отсутствующих полей.",
         "properties": {
           "description": {
-            "anyOf": [
-              {
-                "maxLength": 500,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Description"
+            "maxLength": 500,
+            "title": "Description",
+            "type": "string"
           },
           "title": {
-            "anyOf": [
-              {
-                "maxLength": 200,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Title"
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
           }
         },
         "title": "ProjectUpdate",
