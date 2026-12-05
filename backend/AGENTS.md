@@ -11,8 +11,9 @@
 
 Ты **редактор** `contracts/backend-ai.md` (согласует `ai`).
 
-## Правила
+## Правила и порядок источников истины
 
+- **Приоритет источников истины:** для HTTP DTO и схем — [contracts/openapi.json](../contracts/openapi.json); для фактического поведения Stage 1 — реализованный код `backend/app/` и тесты `backend/tests/`; для целевых этапов Sprint 1–3 — [docs/backend-architecture-and-plan.md](docs/backend-architecture-and-plan.md) и ADR.
 - Код пишется в `backend/` только после принятия ADR о стеке.
 - Контракт для frontend фиксируется в `contracts/` (через автогенерируемый `contracts/openapi.json` в Stage 1); изменения — отдельным коммитом и с записью в status.
 - Секреты — только `.env.example`.
