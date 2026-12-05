@@ -176,6 +176,14 @@ def _has_text(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def _has_item_text(items: Any, text_keys: tuple[str, ...]) -> bool:
+    """Проверяет, что хотя бы в одном элементе списка заполнено содержательное текстовое поле."""
+    return isinstance(items, list) and any(
+        isinstance(item, dict) and any(_has_text(item.get(key)) for key in text_keys)
+        for item in items
+    )
+
+
 def _has_meaningful_content(value: Any) -> bool:
     """Проверяет, что поле или вложенная структура содержат непустые данные."""
     if _has_text(value):
@@ -199,10 +207,7 @@ def compute_artifact_status(module: ArtifactModule, validated_data: dict[str, An
             _has_text(validated_data.get("level_2_no_system")),
             _has_text(validated_data.get("level_3_no_need")),
         )
-        has_funnel = any(
-            isinstance(item, dict) and _has_text(item.get("text"))
-            for item in (validated_data.get("funnel_levels") or [])
-        )
+        has_funnel = _has_item_text(validated_data.get("funnel_levels"), ("text",))
         if all(core_fields):
             return "done"
         if any(core_fields) or has_funnel:
@@ -213,9 +218,15 @@ def compute_artifact_status(module: ArtifactModule, validated_data: dict[str, An
         core_sections = (
             _has_meaningful_content(validated_data.get("goals")),
             _has_meaningful_content(validated_data.get("research_questions")),
-            _has_meaningful_content(validated_data.get("hypotheses")),
+            _has_item_text(
+                validated_data.get("hypotheses"),
+                ("statement", "verification_method", "success_criterion"),
+            ),
             _has_meaningful_content(validated_data.get("target_audience")),
-            _has_meaningful_content(validated_data.get("action_plan")),
+            _has_item_text(
+                validated_data.get("action_plan"),
+                ("action", "deadline", "owner", "method"),
+            ),
             _has_text(validated_data.get("expected_results")),
         )
         has_methods = _has_meaningful_content(validated_data.get("methods"))

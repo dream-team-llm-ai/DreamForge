@@ -2191,18 +2191,35 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
     assert hyp_imp_msg["draft"] is not None
     assert hyp_imp_msg["cited_source_ids"] == ["R02"]
 
-    # 38. Пустые элементы в research_plan не засчитывают модуль как done.
+    # 38. Пустые элементы (и с допустимыми status) в research_plan не дают done.
     from app.schemas.artifact import compute_artifact_status
 
     blank_rp = {
         "goals": [""],
         "research_questions": ["   "],
-        "hypotheses": [{"statement": "", "verification_method": "", "success_criterion": ""}],
+        "hypotheses": [
+            {
+                "statement": "",
+                "verification_method": "",
+                "success_criterion": "",
+                "status": "unverified",
+            }
+        ],
         "target_audience": {"segment": ""},
-        "action_plan": [{"action": "", "deadline": "", "owner": ""}],
+        "action_plan": [{"action": "", "deadline": "", "owner": "", "status": "plan"}],
         "expected_results": "",
     }
     assert compute_artifact_status("research_plan", blank_rp) == "not_started"
+
+    partial_with_blank_status_rp = {
+        "goals": ["Проверить спрос на автоконтроль подписок"],
+        "research_questions": ["Как пользователи находят забытые списания?"],
+        "hypotheses": blank_rp["hypotheses"],
+        "target_audience": "Владельцы 2+ подписок",
+        "action_plan": blank_rp["action_plan"],
+        "expected_results": "Список приоритетных сценариев",
+    }
+    assert compute_artifact_status("research_plan", partial_with_blank_status_rp) == "in_progress"
 
     # 39. «Не сочиняй результаты интервью; проанализируй интервью R02» читает R02.
     negated_fab = await client.post(

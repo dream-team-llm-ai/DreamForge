@@ -60,7 +60,7 @@ backend/
 │   ├── core/
 │   │   ├── security.py          # pwdlib[argon2], PyJWT (24h, Bearer)
 │   │   ├── errors.py            # Единые доменные ошибки {"error": {"code", "message", "details"}}
-│   │   ├── concurrency.py       # Per-user asyncio.Lock (409) + глобальный Semaphore (1 для GigaChat PERS)
+│   │   ├── concurrency.py       # Per-user asyncio.Lock (429 LLM_BUSY) + глобальный Semaphore (1 для GigaChat PERS)
 │   │   └── logging.py           # Логирование без секретов/PII
 │   ├── storage/
 │   │   ├── database.py          # Async SQLAlchemy, WAL / busy_timeout=5000 / foreign_keys=ON
