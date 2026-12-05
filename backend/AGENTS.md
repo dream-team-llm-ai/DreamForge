@@ -7,15 +7,16 @@
 
 ## Актуальная спецификация и план
 
-Единый актуальный план архитектуры и поэтапной реализации (`Stage 1 → Sprint 3`) находится в `docs/backend-architecture-and-plan.md`, пакет AI-агента — в `docs/ai-engineer-package-v2.md`.
+Единый актуальный план архитектуры и сжатой дорожной карты (**`Stage 1` готов → защита MVP `19.12` (Волны 1–3) → `Post-MVP`**) находится в `docs/backend-architecture-and-plan.md`, пакет AI-агента — в `docs/ai-engineer-package-v2.md`.
 
 Ты **редактор** `contracts/backend-ai.md` (согласует `ai`).
 
 ## Правила и порядок источников истины
 
-- **Приоритет источников истины:** для HTTP DTO и схем — [contracts/openapi.json](../contracts/openapi.json); для фактического поведения Stage 1 — реализованный код `backend/app/` и тесты `backend/tests/`; для целевых этапов Sprint 1–3 — [docs/backend-architecture-and-plan.md](docs/backend-architecture-and-plan.md) и ADR.
+- **Приоритет источников истины:** для HTTP DTO и схем — [contracts/openapi.json](../contracts/openapi.json); для фактического поведения Stage 1 — реализованный код `backend/app/` и тесты `backend/tests/`; для календаря защиты `19.12` и Post-MVP — [docs/backend-architecture-and-plan.md](docs/backend-architecture-and-plan.md) и ADR.
 - Код пишется в `backend/` только после принятия ADR о стеке.
 - Контракт для frontend фиксируется в `contracts/` (через автогенерируемый `contracts/openapi.json` в Stage 1); изменения — отдельным коммитом и с записью в status.
+- Промпты v2.1: редакционный канон (SSOT) ведётся в `ai/prompts/` (`dev/docs`), а в `backend/data/prompts/` поставляется runtime-копия для Docker/VPS.
 - Изменения `/api/v1` сохраняют обратную совместимость; при добавлении/изменении эндпоинта первым вливается PR `dev/backend → main` с обновлённым [contracts/openapi.json](../contracts/openapi.json) (отдельный коммит `docs(contracts): ...`), чтобы `dev/frontend` мог сразу синхронизироваться и подключить UI.
 - Перед коммитом прогонять детерминированные сенсоры из [backend/README.md](README.md) (`ruff format --check`, `ruff check`, `mypy backend\app`, `pytest backend\tests -q`, `hurl --test backend\tests\smoke.hurl` при правках HTTP/БД, `.\scripts\check-scope.ps1`).
 - Секреты — только `.env.example`.
