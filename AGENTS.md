@@ -47,6 +47,6 @@
 
 ## 5. Стек и текущий этап
 
-- **Backend (`Stage 1` готов):** [ADR 0002](docs/decisions/0002-backend-stack.md) + проект [ADR 0005](docs/decisions/0005-llm-json-contract-and-providers.md) — `Python 3.12+`, `FastAPI`, `Pydantic v2`, `SQLAlchemy 2.x (async)`, `SQLite WAL`, `pwdlib[argon2]`, `PyJWT`, `JSON-first + AgentRunner` (`httpx==0.29.0`, `GigaChat PERS` в Волне 1 `6–9.12` → `Alembic`/пилот `10–18.12`; `SSE`, `Cloud.ru` и `PostgreSQL` — в Post-MVP после `19.12`).
-- **Frontend (`Stage 1` UI готов):** `React 19`, `TypeScript 5.9`, `Vite 7` (`frontend/package.json`; оформить `ADR 0003`); чеклист стыковки с `/api/v1` — [backend/docs/backend-architecture-and-plan.md](backend/docs/backend-architecture-and-plan.md) (раздел `6.1`).
+- **Backend (`Stage 1` готов):** [ADR 0002](docs/decisions/0002-backend-stack.md) + проект [ADR 0005](docs/decisions/0005-llm-json-contract-and-providers.md) — `Python 3.12+`, `FastAPI`, `Pydantic v2`, `SQLAlchemy 2.x (async)`, `SQLite WAL`, `pwdlib[argon2]`, `PyJWT`, `JSON-first + AgentRunner` (`httpx==0.29.0`; CI, VPS guardrails и Docker/Caddy `deploy/` готовы (`PR #62`–`#63`); `GigaChat PERS` в Волне 1 `6–9.12` → `Alembic`/пилот `10–18.12`; `SSE`, `Cloud.ru` и `PostgreSQL` — в Post-MVP после `19.12`).
+- **Frontend (`Stage 1` UI готов):** `React 19`, `TypeScript 5.9`, `Vite 7` (`frontend/package.json`; оформить `ADR 0003`); чеклист стыковки с `/api/v1` (конец Волны 2, до заморозки `13.12`) — [backend/docs/backend-architecture-and-plan.md](backend/docs/backend-architecture-and-plan.md) (раздел `6.1`).
 - **AI:** `ADR 0004`, канон промптов `v2.1` ведётся в `ai/prompts/` с синхронизацией в `backend/data/prompts/` и проверками `E01–E10` ([backend/docs/ai-engineer-package-v2.md](backend/docs/ai-engineer-package-v2.md)).
