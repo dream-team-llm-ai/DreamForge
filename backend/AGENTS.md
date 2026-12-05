@@ -3,7 +3,7 @@
 > [!NOTE]
 > Правила для агента backend-разработчика. Дополняют корневой [AGENTS.md](../AGENTS.md). Ветка: `dev/backend`.
 
-Можно менять: `backend/`, `contracts/`, `docs/decisions/`, `team/status/backend.md`.
+Можно менять: всё, кроме `frontend/` и `team/status/frontend.md` (см. [team/scopes.conf](../team/scopes.conf)).
 
 ## Актуальная спецификация и план
 

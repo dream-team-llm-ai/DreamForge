@@ -7,8 +7,8 @@
 
 | Роль | Ветка | Код | Можно менять (`team/status/<роль>.md` — тоже) |
 |---|---|---|---|
-| `backend` | `dev/backend` | да | `backend/`, `contracts/`, `docs/decisions/` |
-| `frontend` | `dev/frontend` | да | `frontend/`, `contracts/`, `docs/decisions/` |
+| `backend` | `dev/backend` | да | всё, кроме `frontend/` и `team/status/frontend.md` |
+| `frontend` | `dev/frontend` | да | всё, кроме `backend/` и `team/status/backend.md` |
 | `ai` | `dev/docs` | нет | `ai/`, `contracts/backend-ai.md`, `docs/decisions/` |
 | `design` | `dev/docs` | нет | `design/`, `contracts/ui-sitemap.md` |
 | `analytics` | `dev/docs` | нет | `docs/product/` |
@@ -32,7 +32,7 @@
 
 ## 3. Запрещено и правила работы
 
-- **Запрещено:** пушить в `main` и чужие `dev/*`; `push --force`, `rebase`/`reset` общей истории; создавать лишние ветки (кроме `maint/<тема>` мейнтейнеру); менять чужие зоны и файлы мейнтейнера (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `.github/`, `.githooks/`, `.cursor/`, `.vscode/`, `scripts/`, `team/roles.md`, `team/scopes.conf`, `team/sprints/`); коммитить секреты (`.env`, ключи, `*.sqlite`, ПДн); выдумывать данные респондентов; ослаблять чужие документы и тесты.
+- **Запрещено:** пушить в `main` и чужие `dev/*`; `push --force`, `rebase`/`reset` общей истории; создавать новые ветки на GitHub всем, кроме `backend`, `frontend` и `maintainers` (`maint/<тема>` для мейнтейнера); менять `frontend/` и `team/status/frontend.md` из `dev/backend`, менять `backend/` и `team/status/backend.md` из `dev/frontend`; для ролей в `dev/docs` — менять чужие зоны и системные файлы (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `.github/`, `.githooks/`, `.cursor/`, `.vscode/`, `scripts/`, `team/roles.md`, `team/scopes.conf`, `team/sprints/`); коммитить секреты (`.env`, ключи, `*.sqlite`, ПДн); выдумывать данные респондентов; ослаблять чужие документы и тесты.
 - **Участники без ИИ:** от них **не требуются** Conventional Commits, `team/status/*.md` и скрипты — учитывай их работу в веб-правках или перенесённую из чата/Miro наравне с агентской.
 - **GitHub CLI (`gh`):** используется опционально для PR (если не установлен — выдай человеку готовый текст PR для создания на сайте).
 - **Совместные файлы:** `contracts/` правит только указанный в шапке редактор (отдельным коммитом), остальные предлагают через PR/чат. `docs/decisions/` оформляются по `0000-template.md` через PR.
