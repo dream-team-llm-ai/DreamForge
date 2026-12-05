@@ -14,7 +14,7 @@ class SecretRedactingFilter(logging.Filter):
         (re.compile(r"(?i)(Basic\s+)[A-Za-z0-9+/=]+"), r"\1[REDACTED]"),
         (
             re.compile(
-                r'(?i)(["\']?(?:password|password_hash|jwt_secret|secret|token|api_key|gigachat_auth_key|authorization)["\']?\s*[:=]\s*["\']?)([^"\'\s,}]+)'
+                r'(?i)(["\']?(?:password|password_hash|jwt_secret|secret|token|api_key|gigachat_auth_key|authorization)["\']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[^"\'\s,}]+)'
             ),
             r"\1[REDACTED]",
         ),

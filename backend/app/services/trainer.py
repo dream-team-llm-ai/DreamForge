@@ -3,13 +3,13 @@
 import asyncio
 import contextlib
 import copy
+import logging
 import time
 from datetime import UTC, timedelta
 from typing import Any, Literal, cast
 
 from sqlalchemy import func, select, update
 from sqlalchemy.engine import CursorResult
-from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
@@ -22,8 +22,6 @@ from app.llm.parser import parse_and_validate_envelope
 from app.schemas.artifact import (
     ARTIFACT_TOP_LEVEL_KEYS,
     ArtifactModule,
-    compute_artifact_status,
-    validate_artifact_data,
 )
 from app.schemas.dialog import (
     AgentStepOut,
@@ -41,6 +39,7 @@ from app.schemas.dialog import (
     TurnOut,
     UserMessageOut,
 )
+from app.services.artifact import persist_artifact_version
 from app.storage.database import (
     begin_immediate,
     begin_read_snapshot,
@@ -51,13 +50,14 @@ from app.storage.models import (
     AgentRun,
     AiDraft,
     Artifact,
-    ArtifactVersion,
     Dialog,
     Material,
     Message,
     generate_uuid,
     utc_now,
 )
+
+_logger = logging.getLogger("dreamforge")
 
 _DEFAULT_DIALOG_TITLES: dict[ArtifactModule, str] = {
     "ikr": "Диалог: ИКР",
@@ -307,7 +307,8 @@ async def _mark_run_failed(
                     finished_at=utc_now(),
                 )
             )
-    except (TimeoutError, OperationalError):
+    except Exception as exc:
+        _logger.warning("Не удалось отметить сбой AgentRun %s (%s): %s", turn_id, error_code, exc)
         return
 
 
@@ -1191,35 +1192,18 @@ async def apply_draft(
         candidate_data = copy.deepcopy(current_data)
         candidate_data.update(copy.deepcopy(draft.patch_json))
 
-        validated_data = validate_artifact_data(module, candidate_data)
-        new_status = compute_artifact_status(module, validated_data)
-        new_version = current_version + 1
-
-        if artifact is None:
-            artifact = Artifact(
-                project_id=project_id,
-                module_type=module,
-                status=new_status,
-                current_version=new_version,
-                data_json=copy.deepcopy(validated_data),
-            )
-            session.add(artifact)
-            await session.flush()
-        else:
-            artifact.status = new_status
-            artifact.current_version = new_version
-            artifact.data_json = copy.deepcopy(validated_data)
-            artifact.updated_at = utc_now()
-
-        version_row = ArtifactVersion(
-            artifact_id=artifact.id,
-            version_number=new_version,
-            data_json=copy.deepcopy(validated_data),
+        artifact, validated_data = await persist_artifact_version(
+            session,
+            project_id=project_id,
+            module=module,
+            artifact=artifact,
+            current_version=current_version,
+            candidate_data=candidate_data,
             source="ai_draft",
-            draft_id=draft.id,
             created_by=owner_id,
+            draft_id=draft.id,
         )
-        session.add(version_row)
+        new_version = artifact.current_version
 
         response = DraftApplyResponse(
             draft_status="applied",

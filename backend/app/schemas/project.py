@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, Field, WithJsonSchema, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema, field_validator, model_validator
 
 OverviewModuleStatus = Literal["not_started", "in_progress", "done"]
 
@@ -14,7 +14,7 @@ class OnboardingPayload(BaseModel):
     idea_summary: str = Field(default="", max_length=2000)
     needs_idea_help: bool = False
     team_info: str = Field(default="", max_length=500)
-    experience_level: str = Field(default="", max_length=100)
+    experience_level: str = Field(default="", max_length=1000)
 
 
 class OnboardingOut(BaseModel):
@@ -46,6 +46,8 @@ def _drop_default(schema: dict[str, Any]) -> None:
 
 class ProjectUpdate(BaseModel):
     """Частичное обновление названия и описания проекта без затирания отсутствующих полей."""
+
+    model_config = ConfigDict(extra="forbid")
 
     title: Annotated[
         str | None,

@@ -1,9 +1,12 @@
 """E2E интеграционные тесты (Seam 1): артефакты, диалоги, ИИ-тренер, черновики, гонки и сид."""
 
 import asyncio
+import json
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
+import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient
 from sqlalchemy import select, update
@@ -25,6 +28,7 @@ from app.storage.models import (
     User,
     utc_now,
 )
+from tests.conftest import ClientOpener
 
 
 async def _register_and_create_project(
@@ -2343,3 +2347,261 @@ async def test_mark_run_failed_respects_timeout_under_real_sqlite_lock(
 
     assert trainer_mod._cleanup_timeout_s(60.0, time.monotonic() - 100.0) == 0.05
     assert 0.4 < trainer_mod._cleanup_timeout_s(1.0, time.monotonic() - 0.5) <= 0.55
+
+
+async def test_mock_provider_uses_custom_project_title() -> None:
+    """Проверяет подстановку названия текущего проекта в ответах MockLLMProvider."""
+    provider = MockLLMProvider()
+    req_general = LLMRequest(
+        project_id="p-custom",
+        dialog_id="d-custom",
+        mode="general",
+        user_message="С чего начать?",
+        project_title="Учебный трекер",
+    )
+    res_general = await provider.generate(req_general)
+    data_general = json.loads(res_general.raw_text)
+    assert "Учебный трекер" in data_general["reply"]
+    assert "Сканер подписок" not in data_general["reply"]
+
+    req_smarter = LLMRequest(
+        project_id="p-custom",
+        dialog_id="d-custom",
+        mode="smarter",
+        user_message="Уточни цель",
+        active_field="measurable",
+        project_title="Учебный трекер",
+    )
+    res_smarter = await provider.generate(req_smarter)
+    data_smarter = json.loads(res_smarter.raw_text)
+    assert "Учебный трекер" in data_smarter["reply"]
+
+
+async def test_send_message_task_cancellation_marks_run_cancelled(
+    app_client_factory: ClientOpener,
+) -> None:
+    """При внешней отмене задачи хода в LLM run переводится в failed (LLM_CANCELLED)."""
+
+    class _CancelAwaitProvider:
+        provider_name = "mock"
+
+        def __init__(self) -> None:
+            self.entered = asyncio.Event()
+
+        async def generate(self, request: LLMRequest) -> LLMResult:
+            self.entered.set()
+            await asyncio.sleep(5)
+            raise AssertionError("Не должно достигаться")
+
+    provider = _CancelAwaitProvider()
+    async with app_client_factory(db_name="cancel-run.sqlite") as (test_app, test_client):
+        test_app.state.llm_provider = provider
+        token, project_id = await _register_and_create_project(
+            test_client, email="cncl@example.com"
+        )
+        dlg = await test_client.post(
+            f"/api/v1/projects/{project_id}/dialogs",
+            headers=_headers(token),
+            json={"module_type": None},
+        )
+        dialog_id = dlg.json()["id"]
+
+        task = asyncio.create_task(
+            test_client.post(
+                f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+                headers=_headers(token),
+                json={
+                    "client_message_id": "cm-cancel-task",
+                    "content": "Отмени меня",
+                    "mode": "general",
+                },
+            )
+        )
+        try:
+            await asyncio.wait_for(provider.entered.wait(), timeout=5.0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+        async with test_app.state.session_factory() as session:
+            run = await session.scalar(
+                select(AgentRun).where(
+                    AgentRun.dialog_id == dialog_id,
+                    AgentRun.client_message_id == "cm-cancel-task",
+                )
+            )
+            assert run is not None
+            assert run.status == "failed"
+            assert run.error_code == "LLM_CANCELLED"
+
+
+async def test_mark_run_failed_db_error_does_not_mask_timeout(
+    app_client_factory: ClientOpener,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Сбой БД при cleanup не должен затирать исходный 504 LLM_TIMEOUT кодом 500."""
+    import app.services.trainer as trainer_mod
+
+    async def _timeout_generate(request: LLMRequest) -> LLMResult:
+        raise TimeoutError("simulated timeout")
+
+    class _TimeoutProvider:
+        provider_name = "mock"
+
+        async def generate(self, request: LLMRequest) -> LLMResult:
+            return await _timeout_generate(request)
+
+    async with app_client_factory(db_name="cleanup-err.sqlite") as (test_app, test_client):
+        test_app.state.llm_provider = _TimeoutProvider()
+        token, project_id = await _register_and_create_project(
+            test_client, email="clnerr@example.com"
+        )
+        dlg = await test_client.post(
+            f"/api/v1/projects/{project_id}/dialogs",
+            headers=_headers(token),
+            json={"module_type": None},
+        )
+        dialog_id = dlg.json()["id"]
+
+        orig_begin_immediate = trainer_mod.begin_immediate
+        call_count = 0
+
+        def _fail_second_call(*args: Any, **kwargs: Any) -> Any:
+            nonlocal call_count
+            call_count += 1
+            if call_count >= 2:
+                raise RuntimeError("simulated cleanup pool error")
+            return orig_begin_immediate(*args, **kwargs)
+
+        monkeypatch.setattr(trainer_mod, "begin_immediate", _fail_second_call)
+        resp = await test_client.post(
+            f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+            headers=_headers(token),
+            json={
+                "client_message_id": "cm-cleanup-err",
+                "content": "Таймаут с поломкой cleanup",
+                "mode": "general",
+            },
+        )
+        assert resp.status_code == 504
+        assert ErrorResponse.model_validate(resp.json()).error.code == "LLM_TIMEOUT"
+
+
+async def test_dismiss_after_apply_returns_draft_stale(client: AsyncClient) -> None:
+    """Отклонение уже применённого черновика возвращает 409 DRAFT_STALE."""
+    token, project_id = await _register_and_create_project(
+        client, email="dismiss-applied@example.com"
+    )
+    dlg_resp = await client.get(
+        f"/api/v1/projects/{project_id}/modules/smarter/dialog",
+        headers=_headers(token),
+    )
+    dialog_id = dlg_resp.json()["id"]
+
+    msg_resp = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={
+            "client_message_id": "cm-dismiss-applied",
+            "content": "Предложи измеримость",
+            "mode": "smarter",
+            "active_field": "measurable",
+        },
+    )
+    assert msg_resp.status_code == 200
+    draft_id = msg_resp.json()["assistant_message"]["draft"]["id"]
+
+    applied = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{draft_id}/apply",
+        headers=_headers(token),
+    )
+    assert applied.status_code == 200
+
+    dismissed = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{draft_id}/dismiss",
+        headers=_headers(token),
+    )
+    assert dismissed.status_code == 409
+    assert ErrorResponse.model_validate(dismissed.json()).error.code == "DRAFT_STALE"
+
+
+async def test_apply_draft_full_scope_e2e(app_client_factory: ClientOpener) -> None:
+    """Проверяет сквозной цикл черновика scope=full с target_field=None и apply_draft."""
+
+    class _FullDraftProvider:
+        provider_name = "mock"
+
+        async def generate(self, request: LLMRequest) -> LLMResult:
+            payload = {
+                "mode": "ikr",
+                "reply": "Сформировал полный черновик трёх уровней ИКР.",
+                "questions": ["Подходит ли формулировка?"],
+                "quick_replies": ["Сохранить"],
+                "cited_source_ids": [],
+                "evidence_quotes": [],
+                "draft": {
+                    "artifact_type": "ikr",
+                    "scope": "full",
+                    "target_field": None,
+                    "target_label": None,
+                    "summary": "Полное заполнение ИКР",
+                    "patch": {
+                        "level_1_self_service": "Сервис сам находит регулярные списания.",
+                        "level_2_no_system": "Выписка подсвечивает подписки без сервиса.",
+                        "level_3_no_need": "Банк предупреждает до списания автоматически.",
+                        "funnel_levels": [{"order": 1, "text": "Автопоиск"}],
+                    },
+                },
+            }
+            return LLMResult(
+                raw_text=json.dumps(payload, ensure_ascii=False),
+                model_id="mock-full",
+                prompt_version="v2",
+            )
+
+    async with app_client_factory(db_name="full-scope.sqlite") as (test_app, test_client):
+        test_app.state.llm_provider = _FullDraftProvider()
+        token, project_id = await _register_and_create_project(
+            test_client, email="full@example.com"
+        )
+        dlg_resp = await test_client.get(
+            f"/api/v1/projects/{project_id}/modules/ikr/dialog",
+            headers=_headers(token),
+        )
+        dialog_id = dlg_resp.json()["id"]
+
+        msg_resp = await test_client.post(
+            f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+            headers=_headers(token),
+            json={
+                "client_message_id": "cm-full-scope",
+                "content": "Заполни ИКР целиком",
+                "mode": "ikr",
+            },
+        )
+        assert msg_resp.status_code == 200
+        draft_out = msg_resp.json()["assistant_message"]["draft"]
+        assert draft_out["scope"] == "full"
+        assert draft_out["target_field"] is None
+
+        apply_resp = await test_client.post(
+            f"/api/v1/projects/{project_id}/drafts/{draft_out['id']}/apply",
+            headers=_headers(token),
+        )
+        assert apply_resp.status_code == 200
+        assert apply_resp.json()["artifact_version"] == 1
+
+        ikr_after = await test_client.get(
+            f"/api/v1/projects/{project_id}/artifacts/ikr",
+            headers=_headers(token),
+        )
+        assert ikr_after.status_code == 200
+        assert ikr_after.json()["status"] == "done"
+        assert ikr_after.json()["version"] == 1
+        assert ikr_after.json()["data"]["level_3_no_need"] == (
+            "Банк предупреждает до списания автоматически."
+        )

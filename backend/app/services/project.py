@@ -197,7 +197,7 @@ async def get_project_overview(
         ),
         OverviewPhaseOut(
             key="implementation",
-            title="Реализация",
+            title="Разработка",
             done=0,
             total=2,
             modules=phase_3_modules,
