@@ -17,7 +17,6 @@ export function Ikr({ value, onChange, error }: {
   error: boolean
 }) {
   const [dragged, setDragged] = useState<string | null>(null)
-  const [selected, setSelected] = useState(value.funnel[0]?.id)
 
   function updateFunnel(funnel: FunnelLevel[]) {
     onChange({ ...value, funnel })
@@ -56,13 +55,11 @@ export function Ikr({ value, onChange, error }: {
           <IconButton icon="ikr-add" label="Добавить уровень" onClick={() => {
             const level = { id: crypto.randomUUID(), text: '' }
             updateFunnel([...value.funnel, level])
-            setSelected(level.id)
           }} />
         </header>
         <ol>
           {value.funnel.map((level, index) => (
             <li key={level.id} className={dragged === level.id ? 'ikr-funnel-dragged' : undefined}
-              data-selected={selected === level.id}
               style={{ width: `max(52%, calc(100% - ${Math.min(index, 6) * 40 + 39}px))` }}
               onDragOver={event => {
                 if (!event.dataTransfer.types.includes(funnelTransfer)) return
@@ -82,7 +79,7 @@ export function Ikr({ value, onChange, error }: {
                 setDragged(level.id)
               }} onDragEnd={() => setDragged(null)}>{index + 1}</span>
               <input aria-label={`Уровень воронки ${index + 1}`} placeholder="Опишите уровень" value={level.text}
-                aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" onFocus={() => setSelected(level.id)}
+                aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
                 onChange={event => updateFunnel(value.funnel.map(row => row.id === level.id
                   ? { ...row, text: event.target.value } : row))}
                 onKeyDown={event => {
@@ -91,11 +88,7 @@ export function Ikr({ value, onChange, error }: {
                   moveLevel(level.id, index + (event.key === 'ArrowUp' ? -1 : 1))
                 }} />
               <IconButton icon="ikr-delete" label={`Удалить уровень ${index + 1}`}
-                onClick={() => {
-                  const rows = value.funnel.filter(row => row.id !== level.id)
-                  updateFunnel(rows)
-                  if (selected === level.id) setSelected(rows[index]?.id ?? rows.at(-1)?.id)
-                }} />
+                onClick={() => updateFunnel(value.funnel.filter(row => row.id !== level.id))} />
             </li>
           ))}
         </ol>

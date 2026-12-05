@@ -164,7 +164,6 @@
   touch-action: none;
 }
 
-.workspace-divider:hover, .workspace-divider:focus-visible { background: var(--workspace-divider); }
 .workspace-panel {
   position: relative;
   display: flex;

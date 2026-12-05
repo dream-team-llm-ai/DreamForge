@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { researchMethods, type Hypothesis, type ResearchItem, type ResearchPlan, type ResearchTask } from '../api/mockResearch'
 import { Icon, IconButton } from './Icon'
 import './research.css'
@@ -11,27 +10,24 @@ function replaceItem<T extends ResearchItem>(rows: T[], id: string, change: Part
   return rows.map(row => row.id === id ? { ...row, ...change } : row)
 }
 
-function ResearchList({ title, label, rows, onChange, initial }: {
+function ResearchList({ title, label, rows, onChange }: {
   title: string
   label: string
   rows: ResearchItem[]
   onChange: (rows: ResearchItem[]) => void
-  initial?: string
 }) {
-  const [selected, setSelected] = useState(initial)
   return (
     <section className="research-section">
       <header><h2>{title}</h2><IconButton icon="research-add" label={`Добавить: ${label}`} onClick={() => {
         const row = addItem()
         onChange([...rows, row])
-        setSelected(row.id)
       }} /></header>
       <ol className="research-list">
         {rows.map((row, index) => (
-          <li key={row.id} data-selected={selected === row.id}>
+          <li key={row.id}>
             <span aria-hidden="true">{index + 1}</span>
             <input aria-label={`${label} ${index + 1}`} placeholder={`Введите: ${label.toLowerCase()}`}
-              onFocus={() => setSelected(row.id)} value={row.text}
+              value={row.text}
               onChange={event => onChange(replaceItem(rows, row.id, { text: event.target.value }))} />
             <IconButton icon="research-remove" label={`Удалить: ${label} ${index + 1}`}
               onClick={() => onChange(rows.filter(item => item.id !== row.id))} />
@@ -62,7 +58,7 @@ export function Research({ plan, onChange, error }: {
   return (
     <div className="artifact research">
       <h1>План продуктового исследования</h1>
-      <ResearchList title="Цели исследования" label="Цель" rows={plan.goals} initial={plan.goals[0]?.id}
+      <ResearchList title="Цели исследования" label="Цель" rows={plan.goals}
         onChange={goals => onChange({ ...plan, goals })} />
       <ResearchList title="Исследовательские вопросы" label="Вопрос" rows={plan.questions}
         onChange={questions => onChange({ ...plan, questions })} />

@@ -277,6 +277,7 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                   aria-valuemin={25} aria-valuemax={75} aria-valuenow={Math.round(split)}
                   onPointerDown={event => {
                     if (event.button !== 0) return
+                    event.preventDefault()
                     event.currentTarget.setPointerCapture(event.pointerId)
                   }}
                   onPointerMove={resizePanels}
@@ -295,7 +296,7 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                     <div className="workspace-tab-strip">
                       <div className="workspace-tabs" role="tablist" aria-label="Вкладки панели">
                         {panel.tabs.map(tool => (
-                          <div key={tool}
+                          <div key={tool} title={tools[tool].label}
                             className={panel.active === tool ? 'workspace-tab workspace-tab--active' : 'workspace-tab'}
                             draggable onDragStart={event => {
                               event.dataTransfer.setData(tabTransferType, tool)
@@ -306,7 +307,7 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                             <button type="button" role="tab" id={`tab-${panel.id}-${tool}`}
                               aria-selected={panel.active === tool} aria-controls={`panel-${panel.id}`}
                               onClick={() => openTool(tool, panel.id)}
-                              title={other ? `${tools[tool].label} · Alt + ←/→ для переноса` : tools[tool].label}
+                              aria-keyshortcuts={other ? (panel.id === 'left' ? 'Alt+ArrowRight' : 'Alt+ArrowLeft') : undefined}
                               onKeyDown={event => {
                                 const direction = panel.id === 'left' ? 'ArrowRight' : 'ArrowLeft'
                                 if (other && event.altKey && event.key === direction) {
@@ -330,7 +331,8 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                     <div className="workspace-toolbar-actions">
                       {other ? (
                         <>
-                          <IconButton icon="maximize" label={layout.maximized ? 'Восстановить панели' : 'Развернуть панель'}
+                          <IconButton icon={layout.maximized ? 'minimize' : 'maximize'}
+                            label={layout.maximized ? 'Восстановить панели' : 'Развернуть панель'}
                             onClick={() => dispatch({ type: 'maximize', panel: panel.id })} />
                           <IconButton icon="panel-close" label="Закрыть панель"
                             onClick={() => {
