@@ -152,3 +152,11 @@
   - `@salkaroo` — синхронизировать `dev/docs` с `origin/main` и подготовить `ADR 0004`, канонические промпты `v2.1` и `E01–E10` для Sprint 1;
   - `@shtukaturka228` — убрать случайный текстовый слой `id="166:17"` рядом с `Lean Canvas` (`92:422`) на холсте Figma до показа в `16:00`.
 - Дальше: показ прототипа на Экваторе (`05.12 16:00`) и переход к **Sprint 1** (живой `AgentRunner` + `GigaChat PERS`, стыковка с frontend-моками).
+
+## 2026-12-05 (права maintain, разливка main и продуктовая витрина README) — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано:
+  - закрыт и влит `PR #53` (`96c08c4`): команды `backend` и `frontend` переведены на права `maintain`, включён симметричный `force-push` (`allow_force_pushes`) в свои ветки `dev/backend` / `dev/frontend`, добавлена проверка `ACTOR_LOGIN` в `.github/workflows/scope-guard.yml` и `scripts/check-scope.sh` для защиты чужих папок в PR в `main` (кроме `maint/*` и `dependabot/*`; при нераспознанном авторе проверяются только имена файлов и размер до 10 МБ), синхронизированы `dev/frontend` (`856f3d6`) и `dev/docs` (`42f924a`);
+  - настроен локальный `backend/.env` (`LLM_PROVIDER=mock`, `JWT_SECRET`), проведён идемпотентный `app.seed`, поднят `uvicorn --workers 1` и пройдены 2 прогона `smoke.hurl` (`10/10`), WAL/SHM добавлены в локальный `.git/info/exclude`;
+  - инструкция команды из [README.md](../../README.md) перенесена в [CONTRIBUTING.md](../../CONTRIBUTING.md), а [README.md](../../README.md) переоформлен в продуктовую витрину (стек, маршрут PDLC, выполненное к Экватору vs Sprint 1–3, быстрый старт, сноска для команды и агентов).
+- Изменены контракты/решения: контракты API не менялись; роли в `team/roles.md` и витринная документация приведены в соответствие с фактическим состоянием репозитория.
+- Дальше: показ Экватора (`05.12 16:00`), влитие витрины по веткам и старт **Sprint 1**.
