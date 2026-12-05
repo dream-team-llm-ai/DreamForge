@@ -9,6 +9,7 @@ from typing import Any, Literal, cast
 
 from sqlalchemy import func, select, update
 from sqlalchemy.engine import CursorResult
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
@@ -273,18 +274,27 @@ async def _mark_run_failed(
     turn_id: str,
     error_code: str,
     duration_ms: int,
+    *,
+    timeout_s: float = 1.5,
 ) -> None:
-    async with begin_immediate(session_factory) as session:
-        await session.execute(
-            update(AgentRun)
-            .where(AgentRun.turn_id == turn_id, AgentRun.status == "running")
-            .values(
-                status="failed",
-                error_code=error_code,
-                total_duration_ms=duration_ms,
-                finished_at=utc_now(),
+    # На пути ошибки ограничиваем запись коротким окном; при занятой БД статус очистит reaper.
+    try:
+        async with (
+            asyncio.timeout(timeout_s),
+            begin_immediate(session_factory, max_attempts=1) as session,
+        ):
+            await session.execute(
+                update(AgentRun)
+                .where(AgentRun.turn_id == turn_id, AgentRun.status == "running")
+                .values(
+                    status="failed",
+                    error_code=error_code,
+                    total_duration_ms=duration_ms,
+                    finished_at=utc_now(),
+                )
             )
-        )
+    except (TimeoutError, OperationalError):
+        return
 
 
 async def list_dialogs(

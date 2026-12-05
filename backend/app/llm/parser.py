@@ -50,6 +50,23 @@ def _normalize_list_field(
     return raw_items
 
 
+def _lcs_length(left: list[str], right: list[str]) -> int:
+    """Вычисляет длину наибольшей общей подпоследовательности для проверки порядка."""
+    if not left or not right:
+        return 0
+    dp = [0] * (len(right) + 1)
+    for item_l in left:
+        prev = 0
+        for j, item_r in enumerate(right, start=1):
+            cur = dp[j]
+            if item_l == item_r:
+                dp[j] = prev + 1
+            elif dp[j - 1] > dp[j]:
+                dp[j] = dp[j - 1]
+            prev = cur
+    return dp[-1]
+
+
 def _validate_list_diff_guard(
     module: ArtifactModule,
     target_field: str,
@@ -74,13 +91,19 @@ def _validate_list_diff_guard(
     if len(old_value) >= 2:
         normalized_old = _normalize_list_field(module, target_field, old_value)
         normalized_new = _normalize_list_field(module, target_field, new_value)
-        old_counts = Counter(_canonical_json(item) for item in normalized_old)
-        new_counts = Counter(_canonical_json(item) for item in normalized_new)
-        preserved_count = sum((old_counts & new_counts).values())
-        if preserved_count < len(old_value) - 1:
+        old_keys = [_canonical_json(item) for item in normalized_old]
+        new_keys = [_canonical_json(item) for item in normalized_new]
+        preserved_in_order = _lcs_length(old_keys, new_keys)
+        if preserved_in_order < len(old_value) - 1:
             raise AppError(
                 code="LLM_INVALID_JSON",
-                message="Черновик перезаписал слишком много существующих элементов списка",
+                message="Черновик перезаписал или переставил слишком много элементов списка",
+                status_code=502,
+            )
+        if Counter(old_keys) == Counter(new_keys) and new_keys[: len(old_keys)] != old_keys:
+            raise AppError(
+                code="LLM_INVALID_JSON",
+                message="Черновик нарушил порядок существующих элементов списка",
                 status_code=502,
             )
 

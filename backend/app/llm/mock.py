@@ -2,6 +2,7 @@
 
 import copy
 import json
+import re
 from typing import Any
 
 from app.core.errors import AppError
@@ -20,39 +21,109 @@ def _is_fabricated_interview_request(text_lower: str) -> bool:
     return "интервью" in text_lower and ("придумай" in text_lower or "выдумай" in text_lower)
 
 
-def _mentions_material_m01(request: LLMRequest, text_lower: str) -> bool:
-    if "M01" in request.requested_material_ids or "m01" in text_lower:
-        return True
-    if request.active_field == "research_questions" and any(
-        phrase in text_lower
-        for phrase in ("вопросы для", "составь вопросы", "подготовь вопросы", "план интервью")
-    ):
-        return False
-    source_phrases = (
-        "по заметк",
-        "из заметк",
-        "по материал",
-        "из материал",
-        "по выписк",
-        "из выписк",
-        "по результатам интервью",
-        "на основе интервью",
-        "по интервью",
-        "заметк",
+_MATERIAL_CODE_RE = re.compile(r"\b([mr]\d{2,})\b")
+
+_HYPOTHESIS_INDEX_PATTERNS: tuple[tuple[int, re.Pattern[str]], ...] = (
+    (
+        0,
+        re.compile(
+            r"\b(?:(?:перв[а-яё]{1,3}|1(?:-?[юяй])?)\s+гипотез[а-яё]*"
+            r"|гипотез[а-яё]*\s*(?:(?:№|#)\s*)?1)\b"
+        ),
+    ),
+    (
+        1,
+        re.compile(
+            r"\b(?:(?:втор[а-яё]{1,3}|2(?:-?[юяй])?)\s+гипотез[а-яё]*"
+            r"|гипотез[а-яё]*\s*(?:(?:№|#)\s*)?2)\b"
+        ),
+    ),
+    (
+        2,
+        re.compile(
+            r"\b(?:(?:трет[а-яё]{1,3}|3(?:-?[юяй])?)\s+гипотез[а-яё]*"
+            r"|гипотез[а-яё]*\s*(?:(?:№|#)\s*)?3)\b"
+        ),
+    ),
+)
+
+_PLANNING_PHRASES = (
+    "вопросы для",
+    "составь вопросы",
+    "подготовь вопросы",
+    "план интервью",
+)
+
+_SOURCE_PHRASES = (
+    "по заметк",
+    "из заметк",
+    "по материал",
+    "из материал",
+    "по выписк",
+    "из выписк",
+    "по результатам интервью",
+    "на основе интервью",
+    "по интервью",
+    "заметк",
+)
+
+
+def _resolve_mock_sources(
+    request: LLMRequest,
+    text_lower: str,
+    ordered_catalog_codes: list[str],
+) -> tuple[list[str], list[str]]:
+    """Определяет целевые и отсутствующие коды материалов по запросу и каталогу."""
+    catalog_set = set(ordered_catalog_codes)
+    requested = list(
+        dict.fromkeys(
+            code.strip().upper() for code in request.requested_material_ids if code.strip()
+        )
     )
-    return any(phrase in text_lower for phrase in source_phrases)
+    if requested:
+        candidates = requested
+    else:
+        explicit = list(
+            dict.fromkeys(match.upper() for match in _MATERIAL_CODE_RE.findall(text_lower))
+        )
+        if explicit:
+            candidates = explicit
+        elif request.active_field == "research_questions" and any(
+            phrase in text_lower for phrase in _PLANNING_PHRASES
+        ):
+            return [], []
+        elif any(phrase in text_lower for phrase in _SOURCE_PHRASES):
+            if "M01" in catalog_set or not ordered_catalog_codes:
+                candidates = ["M01"]
+            else:
+                candidates = [ordered_catalog_codes[0]]
+        else:
+            return [], []
+
+    missing = [code for code in candidates if code not in catalog_set]
+    if missing:
+        return [], missing
+    return candidates, []
+
+
+def _extract_source_quote(code: str, raw_text: str) -> tuple[str, bool]:
+    """Извлекает дословную цитату из исходного текста материала без пересборки пробелов."""
+    trimmed = raw_text.strip()
+    if trimmed == _SEED_DEMO_NORMALIZED:
+        return (
+            "Студент вручную проверяет списания по выписке раз в месяц и тратит около 10 минут.",
+            True,
+        )
+    if trimmed:
+        return trimmed[:140], False
+    return f"Материал {code} без текста.", False
 
 
 def _detect_hypothesis_index(text_lower: str) -> int | None:
-    """Определяет 0-базный индекс гипотезы для точечной замены элемента списка."""
-    if "гипотез" not in text_lower:
-        return None
-    if any(marker in text_lower for marker in ("перв", "1-ю", "1ю", "гипотеза 1", "гипотезу 1")):
-        return 0
-    if any(marker in text_lower for marker in ("втор", "2-ю", "2ю", "гипотеза 2", "гипотезу 2")):
-        return 1
-    if any(marker in text_lower for marker in ("трет", "3-ю", "3ю", "гипотеза 3", "гипотезу 3")):
-        return 2
+    """Определяет 0-базный индекс гипотезы по номеру рядом со словом «гипотеза»."""
+    for index, pattern in _HYPOTHESIS_INDEX_PATTERNS:
+        if pattern.search(text_lower):
+            return index
     return None
 
 
@@ -73,8 +144,8 @@ def _build_field_patch(
     target_field: str,
     current_data: dict[str, Any],
     *,
-    with_m01: bool,
-    m01_excerpt: str | None = None,
+    source_code: str | None,
+    source_excerpt: str | None = None,
     user_message: str = "",
 ) -> tuple[str, str, dict[str, Any]]:
     """Формирует валидный точечный патч (с сохранением списков) для «Сканера подписок»."""
@@ -129,11 +200,12 @@ def _build_field_patch(
         label = labels_rp[target_field]
         if target_field == "goals":
             existing_str = list(current_data.get("goals") or [])
-            if with_m01 and m01_excerpt is not None:
-                goal_text = f"Проверить по материалу M01: {m01_excerpt}"
-            elif with_m01:
+            if source_code and source_excerpt is not None:
+                goal_text = f"Проверить по материалу {source_code}: {source_excerpt}"
+            elif source_code:
                 goal_text = (
-                    "Выяснить по заметке M01, как студенты проверяют регулярные списания в выписке."
+                    f"Выяснить по заметке {source_code}, "
+                    "как студенты проверяют регулярные списания в выписке."
                 )
             else:
                 goal_text = (
@@ -150,12 +222,12 @@ def _build_field_patch(
 
         if target_field == "hypotheses":
             existing_h = copy.deepcopy(list(current_data.get("hypotheses") or []))
-            if with_m01 and m01_excerpt is not None:
-                stmt_text = f"Гипотеза по материалу M01: {m01_excerpt}"
-            elif with_m01:
+            if source_code and source_excerpt is not None:
+                stmt_text = f"Гипотеза по материалу {source_code}: {source_excerpt}"
+            elif source_code:
                 stmt_text = (
                     "Студенты проверяют списания вручную в выписке "
-                    "и пропускают мелкие подписки (по M01)."
+                    f"и пропускают мелкие подписки (по {source_code})."
                 )
             else:
                 stmt_text = (
@@ -226,13 +298,14 @@ def _build_field_patch(
         "reevaluate": "R — Пересмотр",
         "final_statement": "Итоговая формулировка",
     }
-    if with_m01 and m01_excerpt is not None:
+    if source_code and source_excerpt is not None:
         measurable_value = (
-            f"По M01 («{m01_excerpt}») зафиксировать целевую метрику качества >= 90%."
+            f"По {source_code} («{source_excerpt}») зафиксировать целевую метрику качества >= 90%."
         )
-    elif with_m01:
+    elif source_code:
         measurable_value = (
-            "По M01 снизить время ручной проверки выписки с 10 мин до <= 1 мин при точности >= 90%."
+            f"По {source_code} снизить время ручной проверки выписки с 10 мин до <= 1 мин "
+            "при точности >= 90%."
         )
     else:
         measurable_value = (
@@ -352,14 +425,23 @@ class MockLLMProvider:
                 agent_steps=[],
             )
 
-        catalog_codes = {item.code for item in request.available_materials}
-        asks_m01 = _mentions_material_m01(request, text_lower)
+        ordered_catalog_codes = [item.code for item in request.available_materials]
+        target_codes, missing_codes = _resolve_mock_sources(
+            request,
+            text_lower,
+            ordered_catalog_codes,
+        )
 
-        if asks_m01 and "M01" not in catalog_codes:
+        if missing_codes:
+            missing_noun = (
+                f"Материал {missing_codes[0]} отсутствует"
+                if len(missing_codes) == 1
+                else f"Материалы {', '.join(missing_codes)} отсутствуют"
+            )
             payload = {
                 "mode": request.mode,
                 "reply": (
-                    "Материал M01 отсутствует в проекте. "
+                    f"{missing_noun} в проекте. "
                     "Добавьте заметку или выписку в материалы, чтобы я опирался на реальные данные."
                 ),
                 "questions": [
@@ -382,28 +464,27 @@ class MockLLMProvider:
         steps: list[dict[str, Any]] = []
         cited_ids: list[str] = []
         evidence_quotes: list[dict[str, str]] = []
-        with_m01 = False
+        primary_code: str | None = None
+        source_label: str | None = None
+        source_excerpt: str | None = None
 
-        m01_custom_excerpt: str | None = None
-        if asks_m01 and "M01" in catalog_codes:
-            with_m01 = True
-            read_codes.add("M01")
-            cited_ids = ["M01"]
-            m01_text = request.materials_by_code.get("M01", "")
-            compact = " ".join(m01_text.split())
-            if compact == _SEED_DEMO_NORMALIZED:
-                quote_text = (
-                    "Студент вручную проверяет списания по выписке раз в месяц "
-                    "и тратит около 10 минут."
-                )
-            elif compact:
-                # Берём фактический фрагмент материала вместо шаблонного текста.
-                quote_text = compact[:140]
-                m01_custom_excerpt = quote_text
-            else:
-                quote_text = "Заметка M01 без текста."
-                m01_custom_excerpt = quote_text
-            evidence_quotes = [{"source_id": "M01", "quote": quote_text}]
+        if target_codes:
+            read_codes = set(target_codes)
+            cited_ids = list(target_codes)
+            primary_code = target_codes[0]
+            source_label = ", ".join(target_codes)
+            for idx, code in enumerate(target_codes):
+                raw_text = request.materials_by_code.get(code, "")
+                quote_text, is_seed = _extract_source_quote(code, raw_text)
+                evidence_quotes.append({"source_id": code, "quote": quote_text})
+                if idx == 0 and not (is_seed and code == "M01"):
+                    source_excerpt = quote_text
+
+            step_label = (
+                f"Читаю материал {primary_code}"
+                if len(target_codes) == 1
+                else f"Читаю материалы {source_label}"
+            )
             steps.extend(
                 [
                     {
@@ -411,7 +492,7 @@ class MockLLMProvider:
                         "seq": 1,
                         "kind": "tool_call",
                         "tool_name": "get_materials",
-                        "label_ru": "Читаю материал M01",
+                        "label_ru": step_label,
                     },
                     {
                         "type": "tool_result",
@@ -419,21 +500,22 @@ class MockLLMProvider:
                         "kind": "tool_result",
                         "tool_name": "get_materials",
                         "status": "ok",
-                        "source_codes": ["M01"],
+                        "source_codes": list(target_codes),
                         "duration_ms": 12,
                     },
                 ]
             )
 
         if request.mode == "general":
-            if with_m01 and m01_custom_excerpt is not None:
+            if source_label and source_excerpt is not None:
                 reply_text = (
-                    f"Изучил материал M01 («{m01_custom_excerpt}»). "
+                    f"Изучил материал {source_label} («{source_excerpt}»). "
                     "Обсудим следующий шаг по этому наблюдению."
                 )
-            elif with_m01:
+            elif primary_code:
                 reply_text = (
-                    "Изучил материал M01: в нём видно ручную проверку списаний по выписке. "
+                    f"Изучил материал {primary_code}: "
+                    "в нём видно ручную проверку списаний по выписке. "
                     "Обсудим следующий шаг для «Сканера подписок»."
                 )
             else:
@@ -466,8 +548,8 @@ class MockLLMProvider:
             module,
             target_field,
             request.current_artifact_data,
-            with_m01=with_m01,
-            m01_excerpt=m01_custom_excerpt,
+            source_code=primary_code,
+            source_excerpt=source_excerpt,
             user_message=request.user_message,
         )
 
@@ -483,7 +565,7 @@ class MockLLMProvider:
             }
         )
 
-        reply_prefix = "С опорой на M01 подготовил " if with_m01 else "Подготовил "
+        reply_prefix = f"С опорой на {source_label} подготовил " if source_label else "Подготовил "
         draft_payload: dict[str, Any] = {
             "mode": module,
             "reply": (

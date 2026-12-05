@@ -963,8 +963,8 @@ async def test_review_regressions_versions_concurrent_apply_history_and_custom_m
     phase_calls = 0
 
     class _FailSecondBegin:
-        def __init__(self, factory: Any) -> None:
-            self._cm = orig_begin_imm(factory)
+        def __init__(self, factory: Any, **kwargs: Any) -> None:
+            self._cm = orig_begin_imm(factory, **kwargs)
 
         async def __aenter__(self) -> Any:
             nonlocal phase_calls
@@ -1192,3 +1192,182 @@ async def test_review_regressions_versions_concurrent_apply_history_and_custom_m
     seed_quotes = seed_turn.json()["assistant_message"]["evidence_quotes"]
     assert len(seed_quotes) == 1
     assert seed_quotes[0]["quote"] in " ".join(DEMO_MATERIAL_CONTENT.split())
+
+
+async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
+    app: FastAPI,
+    client: AsyncClient,
+) -> None:
+    """Проверяет выбор R02 при M01 в проекте, индекс гипотезы, цитаты и таймаут cleanup."""
+    import asyncio
+    import contextlib
+    import time
+    from typing import Any
+
+    from sqlalchemy.exc import OperationalError
+
+    import app.services.trainer as trainer_mod
+
+    # 12. При selected material_ids=["R02"] и словах «первому интервью ... вторую гипотезу»
+    # mock читает именно R02, сохраняет пробелы/переносы в цитате и обновляет hypotheses[1].
+    token_m, pid_m = await _register_and_create_project(client, email="r02_with_m01@example.com")
+    m01_add = await client.post(
+        f"/api/v1/projects/{pid_m}/materials",
+        headers=_headers(token_m),
+        json={"title": "Заметка M01", "kind": "note", "content": "Текст первой заметки M01"},
+    )
+    assert m01_add.status_code == 201 and m01_add.json()["code"] == "M01"
+
+    r02_content = "Первая   строка интервью R02.\n\nВторая строка о забытых подписках."
+    r02_add = await client.post(
+        f"/api/v1/projects/{pid_m}/materials",
+        headers=_headers(token_m),
+        json={"title": "Интервью 2", "kind": "interview", "content": r02_content},
+    )
+    assert r02_add.status_code == 201 and r02_add.json()["code"] == "R02"
+
+    dlg_m = (
+        await client.get(
+            f"/api/v1/projects/{pid_m}/modules/research_plan/dialog",
+            headers=_headers(token_m),
+        )
+    ).json()["id"]
+    h1 = {
+        "statement": "Первая гипотеза остаётся нетронутой",
+        "verification_method": "Опрос",
+        "success_criterion": "50%",
+    }
+    h2 = {
+        "statement": "Вторая гипотеза подлежит замене",
+        "verification_method": "Тест",
+        "success_criterion": "30%",
+    }
+    put_res = await client.put(
+        f"/api/v1/projects/{pid_m}/artifacts/research_plan",
+        headers=_headers(token_m),
+        json={"expected_version": 0, "data": {"hypotheses": [h1, h2]}},
+    )
+    assert put_res.status_code == 200
+    saved_h1 = put_res.json()["data"]["hypotheses"][0]
+
+    r02_turn = await client.post(
+        f"/api/v1/projects/{pid_m}/dialogs/{dlg_m}/messages",
+        headers=_headers(token_m),
+        json={
+            "client_message_id": "cm-r02-h2",
+            "content": "По первому интервью уточни вторую гипотезу",
+            "mode": "research_plan",
+            "active_field": "hypotheses",
+            "material_ids": ["R02"],
+        },
+    )
+    assert r02_turn.status_code == 200
+    r02_assistant = r02_turn.json()["assistant_message"]
+    assert r02_assistant["cited_source_ids"] == ["R02"]
+    assert len(r02_assistant["evidence_quotes"]) == 1
+    assert r02_assistant["evidence_quotes"][0]["source_id"] == "R02"
+    assert r02_assistant["evidence_quotes"][0]["quote"] in r02_content
+    assert "\n\n" in r02_assistant["evidence_quotes"][0]["quote"]
+    assert "   " in r02_assistant["evidence_quotes"][0]["quote"]
+    r02_hypotheses = r02_assistant["draft"]["patch"]["hypotheses"]
+    assert len(r02_hypotheses) == 2
+    assert r02_hypotheses[0] == saved_h1
+    assert "R02" in r02_hypotheses[1]["statement"]
+    assert r02_hypotheses[1]["statement"] != h2["statement"]
+
+    # 13. Проект без M01, где есть R01/R02: R02 цитирует R02, а R99 даёт draft=null.
+    token_nom, pid_nom = await _register_and_create_project(client, email="r02_only@example.com")
+    for idx, content in enumerate(("Интервью R01", "Наблюдения R02 без M01"), start=1):
+        created = await client.post(
+            f"/api/v1/projects/{pid_nom}/materials",
+            headers=_headers(token_nom),
+            json={"title": f"Интервью {idx}", "kind": "interview", "content": content},
+        )
+        assert created.status_code == 201
+
+    dlg_nom = (
+        await client.get(
+            f"/api/v1/projects/{pid_nom}/modules/research_plan/dialog",
+            headers=_headers(token_nom),
+        )
+    ).json()["id"]
+
+    explicit_r02 = await client.post(
+        f"/api/v1/projects/{pid_nom}/dialogs/{dlg_nom}/messages",
+        headers=_headers(token_nom),
+        json={
+            "client_message_id": "cm-explicit-r02",
+            "content": "Уточни гипотезу по R02",
+            "mode": "research_plan",
+            "active_field": "hypotheses",
+        },
+    )
+    assert explicit_r02.status_code == 200
+    assert explicit_r02.json()["assistant_message"]["draft"] is not None
+    assert explicit_r02.json()["assistant_message"]["cited_source_ids"] == ["R02"]
+
+    missing_r99 = await client.post(
+        f"/api/v1/projects/{pid_nom}/dialogs/{dlg_nom}/messages",
+        headers=_headers(token_nom),
+        json={
+            "client_message_id": "cm-missing-r99",
+            "content": "Уточни гипотезу по R99",
+            "mode": "research_plan",
+            "active_field": "hypotheses",
+        },
+    )
+    assert missing_r99.status_code == 200
+    assert missing_r99.json()["assistant_message"]["draft"] is None
+    assert missing_r99.json()["assistant_message"]["cited_source_ids"] == []
+    assert "R99" in missing_r99.json()["assistant_message"]["reply"]
+
+    # 14. Занятая/зависшая БД в _mark_run_failed не затягивает и не ломает 504 LLM_TIMEOUT.
+    orig_begin_imm = trainer_mod.begin_immediate
+
+    @contextlib.asynccontextmanager
+    async def _locked_on_cleanup(session_factory: Any, **kwargs: Any):
+        if kwargs.get("max_attempts") == 1:
+            raise OperationalError("LOCKED", {}, Exception("database is locked"))
+        async with orig_begin_imm(session_factory, **kwargs) as session:
+            yield session
+
+    trainer_mod.begin_immediate = _locked_on_cleanup
+    try:
+        started = time.monotonic()
+        timeout_resp = await client.post(
+            f"/api/v1/projects/{pid_nom}/dialogs/{dlg_nom}/messages",
+            headers=_headers(token_nom),
+            json={
+                "client_message_id": "cm-mark-fail-locked",
+                "content": "Триггер #timeout при locked cleanup",
+                "mode": "general",
+            },
+        )
+        elapsed_locked = time.monotonic() - started
+    finally:
+        trainer_mod.begin_immediate = orig_begin_imm
+
+    assert timeout_resp.status_code == 504
+    assert timeout_resp.json()["error"]["code"] == "LLM_TIMEOUT"
+    assert elapsed_locked < 2.0
+
+    @contextlib.asynccontextmanager
+    async def _hanging_cleanup(session_factory: Any, **kwargs: Any):
+        await asyncio.sleep(2.0)
+        yield None
+
+    trainer_mod.begin_immediate = _hanging_cleanup
+    try:
+        started_hang = time.monotonic()
+        await trainer_mod._mark_run_failed(
+            app.state.session_factory,
+            "nonexistent-turn-id",
+            "LLM_TIMEOUT",
+            10,
+            timeout_s=0.05,
+        )
+        elapsed_hang = time.monotonic() - started_hang
+    finally:
+        trainer_mod.begin_immediate = orig_begin_imm
+
+    assert elapsed_hang < 0.5

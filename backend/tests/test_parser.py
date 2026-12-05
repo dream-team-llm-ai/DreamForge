@@ -424,3 +424,53 @@ def test_parse_list_diff_guard_protects_siblings_and_allows_addition() -> None:
         )
     assert label_exc.value.status_code == 502
     assert label_exc.value.code == "LLM_INVALID_JSON"
+
+    # 6. Перестановка соседних элементов [C, B', A] или [B, A] отклоняется diff-гардом (502).
+    b_prime = {**existing_hypotheses[1], "statement": "Переписали 2"}
+    reordered = copy.deepcopy([existing_hypotheses[2], b_prime, existing_hypotheses[0]])
+    reordered_envelope = _envelope_json(
+        {
+            "mode": "research_plan",
+            "draft": {
+                "artifact_type": "research_plan",
+                "scope": "field",
+                "target_field": "hypotheses",
+                "target_label": "Гипотезы",
+                "summary": "Перестановка",
+                "patch": {"hypotheses": reordered},
+            },
+        }
+    )
+    with pytest.raises(AppError) as reorder_exc:
+        parse_and_validate_envelope(
+            raw_text=reordered_envelope,
+            requested_mode="research_plan",
+            read_source_codes=set(),
+            current_artifact_data=current_data,
+        )
+    assert reorder_exc.value.status_code == 502
+    assert reorder_exc.value.code == "LLM_INVALID_JSON"
+
+    two_items = {"hypotheses": existing_hypotheses[:2]}
+    swapped_two = _envelope_json(
+        {
+            "mode": "research_plan",
+            "draft": {
+                "artifact_type": "research_plan",
+                "scope": "field",
+                "target_field": "hypotheses",
+                "target_label": "Гипотезы",
+                "summary": "Перестановка двух",
+                "patch": {"hypotheses": [existing_hypotheses[1], existing_hypotheses[0]]},
+            },
+        }
+    )
+    with pytest.raises(AppError) as swap_exc:
+        parse_and_validate_envelope(
+            raw_text=swapped_two,
+            requested_mode="research_plan",
+            read_source_codes=set(),
+            current_artifact_data=two_items,
+        )
+    assert swap_exc.value.status_code == 502
+    assert swap_exc.value.code == "LLM_INVALID_JSON"

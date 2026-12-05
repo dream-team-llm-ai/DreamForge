@@ -130,5 +130,6 @@
 - Сделано:
   - закрыты дополнительные находки аудита безопасности: `LoginRequest.password` ограничен `<= 128`, закрытие read-сессии БД до Argon2 в `login_user`, запрет запуска `seed.py` при `LLM_ENV=prod` (`allow_in_prod=False`), `X-Content-Type-Options: nosniff` (включая `413` и `500`), `Access-Control-Allow-Credentials` на `500` и запрет `CORS_ORIGINS="*"`, границы конфигов (`Settings`), очистка `RuntimeLocks.user_locks`, маскирование секретов в `exc_info`, единый таймер `send_message` с порога, цитирование реального `M01` в моке без слова «подписки» как ложного триггера;
   - устранены расхождения в [backend/docs/backend-architecture-and-plan.md](../../backend/docs/backend-architecture-and-plan.md) (`source_codes`, `TurnOut.run_status`, коды ошибок, 21 HTTP-операция, план rate limiting в Sprint 1) и [contracts/backend-ai.md](../../contracts/backend-ai.md) (явно разведены режимы Stage 1 vs Sprint 1), перевыгружен [contracts/openapi.json](../../contracts/openapi.json);
-  - перепроверены все 6 сенсоров (`ruff check`, `ruff format --check`, `mypy`, `32 passed` pytest, 2× `smoke.hurl`, `check-scope.ps1` → `OK`).
-- Дальше: ревью Codex + субагента и влив PR в `main`.
+  - перепроверены все 6 сенсоров (`ruff check`, `ruff format --check`, `mypy`, `33 passed` pytest, 2× `smoke.hurl`, `check-scope.ps1` → `OK`);
+  - дополнительно исправлены замечания финального ревью: проверка LCS-порядка нетронутых элементов в diff-гарде (`parser.py`), ограничение cleanup `_mark_run_failed` при занятой/зависшей БД (`trainer.py`), уважение `requested_material_ids`/`[MR]\d+` вместо жёсткого `M01`, точное связывание номера гипотезы со словом «гипотеза» и дословная срезка несидовых цитат (`mock.py`).
+- Дальше: финальное ревью Codex + субагента и влив PR в `main`.
