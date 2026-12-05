@@ -10,12 +10,13 @@ type TrainerProps = {
   draft: string
   attachment: string
   busy: boolean
+  scope?: Dialog['scope']
   onDraft: (value: string) => void
   onAttachment: (name: string) => void
   onSend: (text: string, topic?: PromptId) => void
 }
 
-export function Trainer({ dialog, draft, attachment, busy, onDraft, onAttachment, onSend }: TrainerProps) {
+export function Trainer({ dialog, draft, attachment, busy, scope, onDraft, onAttachment, onSend }: TrainerProps) {
   const file = useRef<HTMLInputElement>(null)
   const end = useRef<HTMLDivElement>(null)
 
@@ -24,7 +25,7 @@ export function Trainer({ dialog, draft, attachment, busy, onDraft, onAttachment
   }, [dialog, busy])
 
   return (
-    <div className="trainer">
+    <div className={scope ? 'trainer trainer--context' : 'trainer'}>
       {dialog?.messages.length ? (
         <div className="trainer-messages" role="log" aria-label="Диалог с ИИ-тренером">
           {dialog.messages.map((message, index) => (
@@ -38,6 +39,20 @@ export function Trainer({ dialog, draft, attachment, busy, onDraft, onAttachment
           ))}
           {busy && <p className="trainer-thinking">ИИ-тренер готовит ответ…</p>}
           <div ref={end} />
+        </div>
+      ) : scope === 'ikr' ? (
+        <div className="trainer-messages">
+          <div className="trainer-message trainer-message--trainer">
+            <span className="trainer-avatar"><Icon name="trainer" /></span>
+            <div>
+              <p>Давайте сформулируем ИКР вашего проекта.<br />Начнём с первого уровня: какую функцию должен самостоятельно выполнять ваш продукт?</p>
+              <div className="trainer-context-prompts">
+                {['Помоги составить ИКР', 'Покажи пример ИКР'].map(prompt => (
+                  <button type="button" key={prompt} disabled={busy} onClick={() => onSend(prompt)}>{prompt}</button>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       ) : (
         <div className="trainer-center">

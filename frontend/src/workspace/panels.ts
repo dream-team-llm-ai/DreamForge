@@ -1,5 +1,5 @@
 export type ToolId = 'trainer' | 'overview' | 'ikr' | 'research' | 'smarter' |
-  'canvas' | 'stories' | 'backlog' | 'sprints' | 'materials'
+  'canvas' | 'stories' | 'backlog' | 'sprints' | 'materials' | 'theory-ikr'
 
 export type PanelId = 'left' | 'right'
 
@@ -23,7 +23,7 @@ export const initialLayout: Layout = {
 
 export type LayoutAction =
   | { type: 'focus' | 'split' | 'maximize' | 'close-panel'; panel: PanelId }
-  | { type: 'open'; tool: ToolId; panel?: PanelId }
+  | { type: 'open'; tool: ToolId; panel?: PanelId; companion?: ToolId }
   | { type: 'close-tab'; panel: PanelId; tool: ToolId }
   | { type: 'move'; panel: PanelId; tool: ToolId; before?: ToolId }
 
@@ -44,10 +44,12 @@ export function updateLayout(layout: Layout, action: LayoutAction): Layout {
     case 'open': {
       const owner = layout.panels.find(panel => panel.tabs.includes(action.tool))
       const id = owner?.id ?? action.panel ?? layout.focused
+      const companion = action.companion
+      const extra = companion && !layout.panels.some(panel => panel.tabs.includes(companion)) ? [companion] : []
       return {
         ...showPanel(layout, id),
         panels: layout.panels.map(panel => panel.id === id
-          ? { ...panel, tabs: owner ? panel.tabs : [...panel.tabs, action.tool], active: action.tool }
+          ? { ...panel, tabs: owner ? panel.tabs : [...panel.tabs, action.tool, ...extra], active: action.tool }
           : panel),
       }
     }

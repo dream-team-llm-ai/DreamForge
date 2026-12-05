@@ -8,6 +8,8 @@ import { initialLayout, updateLayout, type PanelId, type ToolId } from './panels
 import { groups, toolIds, tools } from './tools'
 import { Trainer, type PromptId } from './Trainer'
 import { ProjectOverview } from './ProjectOverview'
+import { Ikr } from './Ikr'
+import { ikrApi, type Ikr as IkrValue } from '../api/mockIkr'
 import './workspace.css'
 
 const tabTransferType = 'application/x-dreamforge-tab'
@@ -19,6 +21,8 @@ function clampSplit(value: number) {
 
 export function Workspace({ profile, project: initialProject }: { profile: Profile; project: Project }) {
   const [project, setProject] = useState(initialProject)
+  const [ikr, setIkr] = useState(() => ikrApi.read(profile.email))
+  const [ikrError, setIkrError] = useState(false)
   const [layout, dispatch] = useReducer(updateLayout, initialLayout)
   const [stacked, setStacked] = useState(() => matchMedia(stackedPanels).matches)
   const [collapsed, setCollapsed] = useState(() => matchMedia(stackedPanels).matches)
@@ -28,7 +32,7 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
   const [historyOpen, setHistoryOpen] = useState(false)
   const [draggedTab, setDraggedTab] = useState<ToolId | null>(null)
   const [dialogs, setDialogs] = useState(() => trainerApi.readDialogs(profile.email))
-  const [activeDialog, setActiveDialog] = useState<string | undefined>(() => dialogs[0]?.id)
+  const [activeDialogs, setActiveDialogs] = useState<Partial<Record<'general' | 'ikr', string | null>>>({})
   const [draft, setDraft] = useState('')
   const [attachment, setAttachment] = useState('')
   const [pendingDialog, setPendingDialog] = useState<string>()
@@ -36,7 +40,11 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
   const panelArea = useRef<HTMLDivElement>(null)
   const trainerChat = useRef<HTMLDivElement>(null)
   const visiblePanels = layout.panels.filter(panel => !layout.maximized || panel.id === layout.maximized)
-  const trainerDialog = dialogs.find(dialog => dialog.id === activeDialog)
+  const scope = layout.panels.some(panel => panel.active === 'ikr' || panel.active === 'theory-ikr') ? 'ikr' : undefined
+  const dialogScope = scope ?? 'general'
+  const scopedDialogs = dialogs.filter(dialog => dialog.scope === scope)
+  const activeDialog = activeDialogs[dialogScope] === undefined ? scopedDialogs[0]?.id : activeDialogs[dialogScope]
+  const trainerDialog = scopedDialogs.find(dialog => dialog.id === activeDialog)
   const selectedTool = layout.panels.find(panel => panel.id === layout.focused)?.active
 
   useEffect(() => {
@@ -55,8 +63,28 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
   }, [dialogs, profile.email])
 
   function openTool(tool: ToolId, panel?: PanelId) {
-    dispatch({ type: 'open', tool, panel })
+    const target = panel ?? layout.focused
+    if (tool === 'ikr' && layout.panels.length === 1) {
+      const other = target === 'left' ? 'right' : 'left'
+      dispatch({ type: 'split', panel: target })
+      if (layout.panels[0].tabs.includes('trainer')) {
+        dispatch({ type: 'move', tool: 'trainer', panel: other })
+      } else {
+        dispatch({ type: 'open', tool: 'trainer', panel: other })
+      }
+    }
+    dispatch({ type: 'open', tool, panel: target, companion: tool === 'ikr' ? 'theory-ikr' : undefined })
     setMenu(null)
+  }
+
+  function saveIkr(next: IkrValue) {
+    setIkr(next)
+    try {
+      ikrApi.save(profile.email, next)
+      setIkrError(false)
+    } catch {
+      setIkrError(true)
+    }
   }
 
   function toggleMenu(panel: PanelId) {
@@ -65,7 +93,7 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
   }
 
   function selectDialog(id?: string) {
-    setActiveDialog(id)
+    setActiveDialogs(current => ({ ...current, [dialogScope]: id ?? null }))
     setDraft('')
     setAttachment('')
     if (trainerChat.current && getComputedStyle(trainerChat.current).display === 'none') {
@@ -80,9 +108,10 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
     const current: Dialog = trainerDialog ?? {
       id: crypto.randomUUID(),
       title: (message.text || attachment).slice(0, 80),
+      scope,
       messages: [],
     }
-    setActiveDialog(current.id)
+    setActiveDialogs(previous => ({ ...previous, [dialogScope]: current.id }))
     setDraft('')
     setAttachment('')
     setPendingDialog(current.id)
@@ -93,7 +122,7 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
     ])
 
     try {
-      const reply = await trainerApi.reply(message, project.name, topic)
+      const reply = await trainerApi.reply(message, project.name, topic, scope)
       setDialogs(existing => existing.map(dialog => dialog.id === current.id
         ? { ...dialog, messages: [...dialog.messages, reply] }
         : dialog))
@@ -218,7 +247,7 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                                   dispatch({ type: 'move', panel: other.id, tool })
                                 }
                               }}>
-                              <Icon name={tool === 'overview' ? 'overview-tab' : tools[tool].icon} /><span>{tools[tool].label}</span>
+                              <Icon name={tool === 'overview' ? 'overview-tab' : tool === 'ikr' ? 'ikr-tab' : tools[tool].icon} /><span>{tools[tool].label}</span>
                             </button>
                             <IconButton icon="close" label={`Закрыть вкладку «${tools[tool].label}»`}
                               onClick={() => dispatch({ type: 'close-tab', panel: panel.id, tool })} />
@@ -280,7 +309,7 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                               <IconButton icon="close-history" label="Закрыть историю" onClick={() => setHistoryOpen(false)} />
                             </header>
                             <ul className="trainer-history-list">
-                              {dialogs.map(dialog => (
+                              {scopedDialogs.map(dialog => (
                                 <li key={dialog.id}>
                                   <button type="button" title={dialog.title}
                                     aria-current={activeDialog === dialog.id ? 'true' : undefined}
@@ -291,7 +320,7 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                           </aside>
                         )}
                         <div className="trainer-chat" ref={trainerChat}>
-                          <Trainer dialog={trainerDialog} draft={draft} attachment={attachment} busy={Boolean(pendingDialog)}
+                          <Trainer dialog={trainerDialog} draft={draft} attachment={attachment} busy={Boolean(pendingDialog)} scope={scope}
                             onDraft={setDraft} onAttachment={setAttachment} onSend={send} />
                           {chatError && <p className="workspace-chat-error" role="alert">{chatError}</p>}
                         </div>
@@ -299,6 +328,18 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                     ) : panel.active === 'overview' ? (
                       <ProjectOverview project={project} onOpen={tool => openTool(tool, panel.id)}
                         onSave={async next => setProject(await projectApi.saveProject(profile.email, next))} />
+                    ) : panel.active === 'ikr' ? (
+                      <Ikr value={ikr} onChange={saveIkr} error={ikrError} />
+                    ) : panel.active === 'theory-ikr' ? (
+                      <article className="artifact artifact-theory">
+                        <h1>Теория: ИКР</h1>
+                        <p>Идеальный конечный результат описывает пользу для пользователя в ситуации, когда проблема уже решена.</p>
+                        <ol>
+                          <li>Система сама выполняет нужную функцию.</li>
+                          <li>Функция выполняется даже без системы.</li>
+                          <li>Потребность исчезает и функция больше не нужна.</li>
+                        </ol>
+                      </article>
                     ) : (
                       <div className="workspace-placeholder">
                         {panel.active ? <><h1>{tools[panel.active].label}</h1><p>Инструмент пока в разработке.</p></>

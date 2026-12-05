@@ -7,6 +7,7 @@ export type Message = {
 export type Dialog = {
   id: string
   title: string
+  scope?: 'ikr'
   messages: Message[]
 }
 
@@ -44,13 +45,15 @@ export const trainerApi = {
     localStorage.setItem(dialogKey(email), JSON.stringify(dialogs))
   },
 
-  async reply(question: Message, projectName: string, topic?: Topic): Promise<Message> {
+  async reply(question: Message, projectName: string, topic?: Topic, scope?: Dialog['scope']): Promise<Message> {
     const text = question.text.toLocaleLowerCase('ru')
     const inferred = topic
       ?? (text.includes('икр') ? 'idea' : undefined)
       ?? (text.includes('маршрут') ? 'route' : undefined)
       ?? (text.includes('методик') ? 'method' : undefined)
-    const answer = inferred ? replies[inferred]
+    const answer = scope === 'ikr' && text.includes('пример')
+      ? 'Пример для сервиса подписок. Уровень 1: сервис сам находит регулярные списания. Уровень 2: банк предупреждает о них без отдельного сервиса. Уровень 3: забытых подписок не возникает, поскольку пользователь подтверждает каждое продление.'
+      : scope === 'ikr' ? replies.idea : inferred ? replies[inferred]
       : `Для проекта «${projectName}» начнём с проверяемой гипотезы. Кто столкнулся с проблемой в последний раз, что произошло и как человек решил её сейчас? По этому примеру сформулируем следующий шаг.`
     return {
       role: 'trainer',
