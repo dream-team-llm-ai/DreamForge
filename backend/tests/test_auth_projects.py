@@ -464,3 +464,63 @@ async def test_materials_monotonic_codes_and_listing(client: AsyncClient) -> Non
         json={"idea_summary": "x" * 2500},
     )
     assert huge_onb.status_code == 422
+
+
+async def test_patch_project_rejects_extra_fields_like_name(client: AsyncClient) -> None:
+    """Проверяет запрет лишних полей в PATCH проекта (например, name вместо title)."""
+    token, _ = await _register_user(client, email="patch-extra@example.com")
+    proj = await client.post(
+        "/api/v1/projects",
+        headers=_auth_headers(token),
+        json={"title": "Исходное название"},
+    )
+    assert proj.status_code == 201
+    project_id = proj.json()["id"]
+
+    rejected = await client.patch(
+        f"/api/v1/projects/{project_id}",
+        headers=_auth_headers(token),
+        json={"name": "Случайное имя из мока"},
+    )
+    assert rejected.status_code == 422
+    assert ErrorResponse.model_validate(rejected.json()).error.code == "VALIDATION_ERROR"
+
+    empty_ok = await client.patch(
+        f"/api/v1/projects/{project_id}",
+        headers=_auth_headers(token),
+        json={},
+    )
+    assert empty_ok.status_code == 200
+    assert empty_ok.json()["title"] == "Исходное название"
+
+
+async def test_onboarding_long_experience_and_overview_phase3_title(client: AsyncClient) -> None:
+    """Проверяет experience_level до 1000 символов и заголовок фазы 3 «Разработка»."""
+    token, _ = await _register_user(client, email="onb-long@example.com")
+    proj = await client.post(
+        "/api/v1/projects",
+        headers=_auth_headers(token),
+        json={"title": "Учебный трекер"},
+    )
+    assert proj.status_code == 201
+    project_id = proj.json()["id"]
+
+    long_experience = "Опыт: " + ("тестировал гипотезы на хакатоне и делал прототип, " * 5)
+    assert 100 < len(long_experience) <= 1000
+
+    onb = await client.put(
+        f"/api/v1/projects/{project_id}/onboarding",
+        headers=_auth_headers(token),
+        json={"experience_level": long_experience},
+    )
+    assert onb.status_code == 200
+    assert onb.json()["onboarding"]["experience_level"] == long_experience
+
+    overview = await client.get(
+        f"/api/v1/projects/{project_id}/overview",
+        headers=_auth_headers(token),
+    )
+    assert overview.status_code == 200
+    phase3 = overview.json()["phases"][2]
+    assert phase3["key"] == "implementation"
+    assert phase3["title"] == "Разработка"

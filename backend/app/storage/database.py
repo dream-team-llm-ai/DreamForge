@@ -57,6 +57,39 @@ async def init_db(engine: AsyncEngine) -> None:
         await conn.run_sync(Base.metadata.create_all)
 
 
+async def _execute_immediate_attempt(
+    session: AsyncSession,
+    max_attempts: int,
+) -> None:
+    """Открывает BEGIN IMMEDIATE с ограниченными повторами при кратковременной блокировке SQLite."""
+    for attempt in range(max_attempts):
+        try:
+            await session.execute(text("BEGIN IMMEDIATE"))
+            return
+        except OperationalError as exc:
+            await session.rollback()
+            msg = str(exc).lower()
+            is_lock_error = "locked" in msg or "busy" in msg
+            if not is_lock_error or attempt == max_attempts - 1:
+                raise
+            await asyncio.sleep(0.05 * (attempt + 1))
+
+
+@asynccontextmanager
+async def _yield_immediate_session(
+    session: AsyncSession,
+    max_attempts: int,
+) -> AsyncIterator[AsyncSession]:
+    """Ведёт транзакцию BEGIN IMMEDIATE на сессии, делая rollback при любом сбое или отмене."""
+    await _execute_immediate_attempt(session, max_attempts)
+    try:
+        yield session
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
+
+
 @asynccontextmanager
 async def begin_immediate(
     session_factory: async_sessionmaker[AsyncSession],
@@ -67,40 +100,26 @@ async def begin_immediate(
     bind = session_factory.kw.get("bind")
     if (
         busy_timeout_ms is not None
+        and int(busy_timeout_ms) < 5000
         and isinstance(bind, AsyncEngine)
         and bind.dialect.name == "sqlite"
     ):
-        bounded_ms = max(1, min(5000, int(busy_timeout_ms)))
+        bounded_ms = max(1, int(busy_timeout_ms))
         # Закрепляем одно соединение пула; PRAGMA выполняем в AUTOCOMMIT без открытия транзакции.
         async with bind.connect() as conn:
             autocommit_conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
             try:
-                for attempt in range(max_attempts):
-                    await autocommit_conn.execute(text(f"PRAGMA busy_timeout={bounded_ms};"))
-                    async with AsyncSession(
+                await autocommit_conn.execute(text(f"PRAGMA busy_timeout={bounded_ms};"))
+                async with (
+                    AsyncSession(
                         bind=conn,
                         expire_on_commit=False,
                         autoflush=False,
                         join_transaction_mode="control_fully",
-                    ) as session:
-                        try:
-                            await session.execute(text("BEGIN IMMEDIATE"))
-                        except OperationalError as exc:
-                            await session.rollback()
-                            msg = str(exc).lower()
-                            is_lock_error = "locked" in msg or "busy" in msg
-                            if not is_lock_error or attempt == max_attempts - 1:
-                                raise
-                            await asyncio.sleep(0.05 * (attempt + 1))
-                            continue
-
-                        try:
-                            yield session
-                            await session.commit()
-                        except Exception:
-                            await session.rollback()
-                            raise
-                        return
+                    ) as session,
+                    _yield_immediate_session(session, max_attempts) as tx_session,
+                ):
+                    yield tx_session
             finally:
                 reset_ok = False
                 try:
@@ -115,25 +134,11 @@ async def begin_immediate(
                             conn.sync_connection.invalidate()
         return
 
-    async with session_factory() as session:
-        for attempt in range(max_attempts):
-            try:
-                await session.execute(text("BEGIN IMMEDIATE"))
-                break
-            except OperationalError as exc:
-                await session.rollback()
-                msg = str(exc).lower()
-                is_lock_error = "locked" in msg or "busy" in msg
-                if not is_lock_error or attempt == max_attempts - 1:
-                    raise
-                await asyncio.sleep(0.05 * (attempt + 1))
-
-        try:
-            yield session
-            await session.commit()
-        except Exception:
-            await session.rollback()
-            raise
+    async with (
+        session_factory() as session,
+        _yield_immediate_session(session, max_attempts) as tx_session,
+    ):
+        yield tx_session
 
 
 @asynccontextmanager
