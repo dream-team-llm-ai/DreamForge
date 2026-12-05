@@ -13,6 +13,7 @@ export const tools: Record<ToolId, { label: string; icon: string }> = {
   trainer: { label: 'ИИ-тренер', icon: 'trainer' },
   'theory-ikr': { label: 'Теория: ИКР', icon: 'theory-tab' },
   'theory-smarter': { label: 'Теория: SMARTER', icon: 'theory-tab' },
+  'theory-research': { label: 'Теория: исследование', icon: 'theory-tab' },
 }
 
 export const toolIds = Object.keys(tools) as ToolId[]

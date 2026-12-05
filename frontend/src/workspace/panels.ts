@@ -1,5 +1,5 @@
 export type ToolId = 'trainer' | 'overview' | 'ikr' | 'research' | 'smarter' |
-  'canvas' | 'stories' | 'backlog' | 'sprints' | 'materials' | 'theory-ikr' | 'theory-smarter'
+  'canvas' | 'stories' | 'backlog' | 'sprints' | 'materials' | 'theory-ikr' | 'theory-smarter' | 'theory-research'
 
 export type PanelId = 'left' | 'right'
 

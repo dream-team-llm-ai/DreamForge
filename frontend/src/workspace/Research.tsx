@@ -1,0 +1,147 @@
+import { useState } from 'react'
+import { researchMethods, type Hypothesis, type ResearchItem, type ResearchPlan, type ResearchTask } from '../api/mockResearch'
+import { Icon, IconButton } from './Icon'
+import './research.css'
+
+function addItem() {
+  return { id: crypto.randomUUID(), text: '' }
+}
+
+function replaceItem<T extends ResearchItem>(rows: T[], id: string, change: Partial<Omit<T, 'id'>>) {
+  return rows.map(row => row.id === id ? { ...row, ...change } : row)
+}
+
+function ResearchList({ title, label, rows, onChange, initial }: {
+  title: string
+  label: string
+  rows: ResearchItem[]
+  onChange: (rows: ResearchItem[]) => void
+  initial?: string
+}) {
+  const [selected, setSelected] = useState(initial)
+  return (
+    <section className="research-section">
+      <header><h2>{title}</h2><IconButton icon="research-add" label={`Добавить: ${label}`} onClick={() => {
+        const row = addItem()
+        onChange([...rows, row])
+        setSelected(row.id)
+      }} /></header>
+      <ol className="research-list">
+        {rows.map((row, index) => (
+          <li key={row.id} data-selected={selected === row.id}>
+            <span aria-hidden="true">{index + 1}</span>
+            <input aria-label={`${label} ${index + 1}`} placeholder={`Введите: ${label.toLowerCase()}`}
+              onFocus={() => setSelected(row.id)} value={row.text}
+              onChange={event => onChange(replaceItem(rows, row.id, { text: event.target.value }))} />
+            <IconButton icon="research-remove" label={`Удалить: ${label} ${index + 1}`}
+              onClick={() => onChange(rows.filter(item => item.id !== row.id))} />
+          </li>
+        ))}
+      </ol>
+    </section>
+  )
+}
+
+const taskColumns = [
+  ['text', 'Действие'], ['deadline', 'Срок'], ['owner', 'Ответственный'],
+] as const
+
+export function Research({ plan, onChange, error }: {
+  plan: ResearchPlan
+  onChange: (plan: ResearchPlan) => void
+  error: boolean
+}) {
+  function editHypothesis(id: string, change: Partial<Hypothesis>) {
+    onChange({ ...plan, hypotheses: replaceItem(plan.hypotheses, id, change) })
+  }
+
+  function editTask(id: string, change: Partial<ResearchTask>) {
+    onChange({ ...plan, tasks: replaceItem(plan.tasks, id, change) })
+  }
+
+  return (
+    <div className="artifact research">
+      <h1>План продуктового исследования</h1>
+      <ResearchList title="Цели исследования" label="Цель" rows={plan.goals} initial={plan.goals[0]?.id}
+        onChange={goals => onChange({ ...plan, goals })} />
+      <ResearchList title="Исследовательские вопросы" label="Вопрос" rows={plan.questions}
+        onChange={questions => onChange({ ...plan, questions })} />
+      <section className="research-section">
+        <header><h2>Гипотезы <small>необязательно</small></h2>
+          <IconButton icon="research-add" label="Добавить гипотезу" onClick={() => {
+            const row = addItem()
+            onChange({ ...plan, hypotheses: [...plan.hypotheses, { ...row, method: '', criterion: '' }], expanded: row.id })
+          }} />
+        </header>
+        <div className="research-grid">
+          <div className="research-hypothesis-heading"><span>№</span><span>Гипотеза</span></div>
+          {plan.hypotheses.map((row, index) => {
+            const open = row.id === plan.expanded
+            return (
+              <div className="research-hypothesis" key={row.id}>
+                <div className="research-hypothesis-row">
+                  <span aria-hidden="true">{index + 1}</span>
+                  {open ? <textarea aria-label={`Гипотеза ${index + 1}`} placeholder="Сформулируйте гипотезу"
+                    rows={1} value={row.text} onChange={event => editHypothesis(row.id, { text: event.target.value })} />
+                    : <button type="button" className="research-hypothesis-summary"
+                      onClick={() => onChange({ ...plan, expanded: row.id })}>{row.text || 'Сформулируйте гипотезу'}</button>}
+                  <IconButton icon="research-chevron" label={open ? 'Свернуть гипотезу' : 'Раскрыть гипотезу'}
+                    aria-expanded={open} aria-controls={`research-hypothesis-${row.id}`}
+                    onClick={() => onChange({ ...plan, expanded: open ? null : row.id })} />
+                </div>
+                <div id={`research-hypothesis-${row.id}`} className="research-hypothesis-details" hidden={!open}>
+                  <label>Способ проверки
+                    <select value={row.method} onChange={event => editHypothesis(row.id, { method: event.target.value })}>
+                      <option value="">Выберите способ</option>
+                      {researchMethods.map(method => <option key={method}>{method}</option>)}
+                    </select>
+                  </label>
+                  <label>Критерий проверки
+                    <input value={row.criterion} placeholder="Укажите критерий"
+                      onChange={event => editHypothesis(row.id, { criterion: event.target.value })} />
+                  </label>
+                  <IconButton className="workspace-icon-button research-delete-hypothesis"
+                    icon="research-remove" label={`Удалить гипотезу ${index + 1}`}
+                    onClick={() => onChange({ ...plan, hypotheses: plan.hypotheses.filter(item => item.id !== row.id), expanded: null })} />
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </section>
+      <section className="research-section">
+        <h2><label htmlFor="research-audience">Целевая аудитория</label></h2>
+        <textarea className="artifact-textarea" id="research-audience" rows={2} value={plan.audience}
+          onChange={event => onChange({ ...plan, audience: event.target.value })} />
+      </section>
+      <section className="research-section">
+        <header><h2>План проведения</h2><IconButton icon="research-add" label="Добавить действие"
+          onClick={() => onChange({ ...plan, tasks: [...plan.tasks, { ...addItem(), deadline: '', owner: '' }] })} /></header>
+        <div className="research-grid">
+          <table>
+            <thead><tr>{taskColumns.map(([key, title]) => <th key={key} scope="col">{title}</th>)}</tr></thead>
+            <tbody>{plan.tasks.map((task, index) => (
+              <tr key={task.id}>
+                {taskColumns.map(([key, title]) => (
+                  <td key={key}>
+                    <input aria-label={`${title}, строка ${index + 1}`} value={task[key]}
+                      onChange={event => editTask(task.id, { [key]: event.target.value })} />
+                    {key === 'owner' && <IconButton className="workspace-icon-button research-delete-task"
+                      icon="research-remove" label={`Удалить действие ${index + 1}`}
+                      onClick={() => onChange({ ...plan, tasks: plan.tasks.filter(item => item.id !== task.id) })} />}
+                  </td>
+                ))}
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      </section>
+      <section className="research-section">
+        <h2><label htmlFor="research-outcomes">Ожидаемые результаты</label></h2>
+        <textarea className="artifact-textarea" id="research-outcomes" rows={2} value={plan.outcomes}
+          onChange={event => onChange({ ...plan, outcomes: event.target.value })} />
+      </section>
+      {error && <p className="field-error" role="alert">Не удалось сохранить план в этом браузере.</p>}
+    </div>
+  )
+}

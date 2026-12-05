@@ -12,6 +12,8 @@ import { Ikr } from './Ikr'
 import { ikrApi, type Ikr as IkrValue } from '../api/mockIkr'
 import { smarterApi, smarterCriteria, type SmarterDraft, type SmarterProposal } from '../api/mockSmarter'
 import { Smarter } from './Smarter'
+import { Research } from './Research'
+import { researchApi, type Hypothesis, type ResearchPlan } from '../api/mockResearch'
 import './workspace.css'
 
 const tabTransferType = 'application/x-dreamforge-tab'
@@ -27,6 +29,8 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
   const [ikrError, setIkrError] = useState(false)
   const [smarter, setSmarter] = useState(() => smarterApi.read(profile.email, initialProject.name))
   const [smarterError, setSmarterError] = useState(false)
+  const [research, setResearch] = useState(() => researchApi.read(profile.email))
+  const [researchError, setResearchError] = useState(false)
   const [layout, dispatch] = useReducer(updateLayout, initialLayout)
   const [stacked, setStacked] = useState(() => matchMedia(stackedPanels).matches)
   const [collapsed, setCollapsed] = useState(() => matchMedia(stackedPanels).matches)
@@ -45,12 +49,17 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
   const trainerChat = useRef<HTMLDivElement>(null)
   const visiblePanels = layout.panels.filter(panel => !layout.maximized || panel.id === layout.maximized)
   const smarterDemo = useMemo(() => trainerApi.smarterDemo(project.name), [project.name])
-  const scope = layout.panels.some(panel => panel.active === 'smarter' || panel.active === 'theory-smarter')
-    ? 'smarter' : layout.panels.some(panel => panel.active === 'ikr' || panel.active === 'theory-ikr') ? 'ikr' : undefined
+  const researchDemo = useMemo(trainerApi.researchDemo, [])
+  const scope = layout.panels.some(panel => panel.active === 'research' || panel.active === 'theory-research')
+    ? 'research' : layout.panels.some(panel => panel.active === 'smarter' || panel.active === 'theory-smarter')
+      ? 'smarter' : layout.panels.some(panel => panel.active === 'ikr' || panel.active === 'theory-ikr') ? 'ikr' : undefined
   const dialogScope = scope ?? 'general'
   const scopedDialogs = dialogs.filter(dialog => dialog.scope === scope)
   if (scope === 'smarter' && !scopedDialogs.some(dialog => dialog.id === smarterDemo.id)) {
     scopedDialogs.push(smarterDemo)
+  }
+  if (scope === 'research' && !scopedDialogs.some(dialog => dialog.id === researchDemo.id)) {
+    scopedDialogs.push(researchDemo)
   }
   const activeDialog = activeDialogs[dialogScope] === undefined ? scopedDialogs[0]?.id : activeDialogs[dialogScope]
   const trainerDialog = scopedDialogs.find(dialog => dialog.id === activeDialog)
@@ -73,7 +82,8 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
 
   function openTool(tool: ToolId, panel?: PanelId) {
     const target = panel ?? layout.focused
-    const companion = tool === 'ikr' ? 'theory-ikr' : tool === 'smarter' ? 'theory-smarter' : undefined
+    const companion = tool === 'ikr' ? 'theory-ikr' : tool === 'smarter' ? 'theory-smarter'
+      : tool === 'research' ? 'theory-research' : undefined
     if (companion && layout.panels.length === 1) {
       const other = target === 'left' ? 'right' : 'left'
       dispatch({ type: 'split', panel: target })
@@ -112,6 +122,23 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
       expanded: proposal.criterion,
       criteria: { ...smarter.criteria, [proposal.criterion]: proposal.text },
     })
+  }
+
+  function saveResearch(next: ResearchPlan) {
+    setResearch(next)
+    try {
+      researchApi.save(profile.email, next)
+      setResearchError(false)
+    } catch {
+      setResearchError(true)
+    }
+  }
+
+  function applyResearch(proposal: Hypothesis) {
+    const exists = research.hypotheses.some(row => row.id === proposal.id)
+    const hypotheses = exists ? research.hypotheses.map(row => row.id === proposal.id ? proposal : row)
+      : [...research.hypotheses, proposal]
+    saveResearch({ ...research, hypotheses, expanded: proposal.id })
   }
 
   function toggleMenu(panel: PanelId) {
@@ -276,7 +303,8 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                                   dispatch({ type: 'move', panel: other.id, tool })
                                 }
                               }}>
-                              <Icon name={tool === 'overview' || tool === 'ikr' || tool === 'smarter' ? `${tool}-tab` : tools[tool].icon} /><span>{tools[tool].label}</span>
+                              <Icon name={tool === 'overview' || tool === 'ikr' || tool === 'smarter' || tool === 'research'
+                                ? `${tool}-tab` : tools[tool].icon} /><span>{tools[tool].label}</span>
                             </button>
                             <IconButton icon="close" label={`Закрыть вкладку «${tools[tool].label}»`}
                               onClick={() => dispatch({ type: 'close-tab', panel: panel.id, tool })} />
@@ -351,7 +379,8 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                         <div className="trainer-chat" ref={trainerChat}>
                           <Trainer dialog={trainerDialog} draft={draft} attachment={attachment} busy={Boolean(pendingDialog)} scope={scope}
                             onDraft={setDraft} onAttachment={setAttachment} onSend={send}
-                            onApplySmarter={applySmarter} smarterValues={smarter.criteria} />
+                            onApplySmarter={applySmarter} smarterValues={smarter.criteria}
+                            onApplyResearch={applyResearch} hypotheses={research.hypotheses} />
                           {chatError && <p className="workspace-chat-error" role="alert">{chatError}</p>}
                         </div>
                       </div>
@@ -379,6 +408,18 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
                         <ol>{smarterCriteria.map(criterion => (
                           <li key={criterion.id}><strong>{criterion.name} — {criterion.label}.</strong> {criterion.prompt}</li>
                         ))}</ol>
+                      </article>
+                    ) : panel.active === 'research' ? (
+                      <Research plan={research} onChange={saveResearch} error={researchError} />
+                    ) : panel.active === 'theory-research' ? (
+                      <article className="artifact artifact-theory">
+                        <h1>Теория: исследование</h1>
+                        <p>План исследования связывает цели, вопросы и гипотезы с тем, как команда получит и оценит данные.</p>
+                        <ol>
+                          <li>Определите, что нужно узнать для принятия решения.</li>
+                          <li>Сформулируйте проверяемые гипотезы и критерии проверки.</li>
+                          <li>Опишите участников, запланируйте действия и зафиксируйте ожидаемые результаты.</li>
+                        </ol>
                       </article>
                     ) : (
                       <div className="workspace-placeholder">

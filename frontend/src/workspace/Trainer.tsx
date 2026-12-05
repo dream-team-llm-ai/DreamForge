@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { starterPrompts, type Dialog } from '../api/mockTrainer'
 import { smarterCriteria, type SmarterDraft, type SmarterProposal } from '../api/mockSmarter'
+import type { Hypothesis } from '../api/mockResearch'
 import { PrimaryButton } from '../ui'
 import { Icon, IconButton } from './Icon'
 
@@ -18,19 +19,24 @@ type TrainerProps = {
   onSend: (text: string, topic?: PromptId) => void
   onApplySmarter: (proposal: SmarterProposal) => void
   smarterValues: SmarterDraft['criteria']
+  onApplyResearch: (proposal: Hypothesis) => void
+  hypotheses: Hypothesis[]
 }
 
-function ProposalCard({ proposal, applied, onApply }: {
-  proposal: SmarterProposal
+function ProposalCard({ title, text, method, criterion, applied, onApply }: {
+  title: string
+  text: string
+  method?: string
+  criterion?: string
   applied: boolean
   onApply: () => void
 }) {
   const [copyStatus, setCopyStatus] = useState('')
-  const criterion = smarterCriteria.find(item => item.id === proposal.criterion)
 
   async function copy() {
     try {
-      await navigator.clipboard.writeText(proposal.text)
+      const details = method && criterion ? `\n\nСпособ проверки: ${method}\nКритерий проверки: ${criterion}` : ''
+      await navigator.clipboard.writeText(text + details)
       setCopyStatus('Скопировано')
     } catch {
       setCopyStatus('Не удалось скопировать')
@@ -39,8 +45,12 @@ function ProposalCard({ proposal, applied, onApply }: {
 
   return (
     <div className="trainer-proposal">
-      <p className="trainer-proposal-label">{criterion?.letter} — {criterion?.label}</p>
-      <p>{proposal.text}</p>
+      <p className="trainer-proposal-label">{title}</p>
+      <p>{text}</p>
+      {method && criterion && <dl className="trainer-proposal-details">
+        <div><dt>Способ проверки</dt><dd>{method}</dd></div>
+        <div><dt>Критерий проверки</dt><dd>{criterion}</dd></div>
+      </dl>}
       <div className="trainer-proposal-actions">
         <PrimaryButton type="button" onClick={onApply} disabled={applied}>
           <Icon name="proposal-apply" />{applied ? 'Применено' : 'Применить'}
@@ -55,7 +65,7 @@ function ProposalCard({ proposal, applied, onApply }: {
 }
 
 export function Trainer({ dialog, draft, attachment, busy, scope, onDraft, onAttachment,
-  onSend, onApplySmarter, smarterValues }: TrainerProps) {
+  onSend, onApplySmarter, smarterValues, onApplyResearch, hypotheses }: TrainerProps) {
   const file = useRef<HTMLInputElement>(null)
   const end = useRef<HTMLDivElement>(null)
 
@@ -67,22 +77,37 @@ export function Trainer({ dialog, draft, attachment, busy, scope, onDraft, onAtt
     <div className={scope ? 'trainer trainer--context' : 'trainer'}>
       {dialog?.messages.length ? (
         <div className="trainer-messages" role="log" aria-label="Диалог с ИИ-тренером">
-          {dialog.messages.map((message, index) => (
+          {dialog.messages.map((message, index) => {
+            const smarterProposal = message.proposal
+            const criterion = smarterProposal && smarterCriteria.find(item => item.id === smarterProposal.criterion)
+            const researchProposal = message.researchProposal
+            const target = hypotheses.findIndex(row => row.id === researchProposal?.id)
+            const hypothesis = hypotheses[target]
+            return (
             <div className={`trainer-message trainer-message--${message.role}`} key={`${dialog.id}-${index}`}>
               {message.role === 'trainer' && <span className="trainer-avatar"><Icon name="trainer" /></span>}
               <div>
                 <p>{message.text}</p>
                 {message.attachment && <small>{message.attachment}</small>}
-                {message.proposal && (
-                  <ProposalCard proposal={message.proposal}
-                    applied={smarterValues[message.proposal.criterion] === message.proposal.text}
-                    onApply={() => {
-                      if (message.proposal) onApplySmarter(message.proposal)
-                    }} />
+                {smarterProposal && criterion && (
+                  <ProposalCard title={`${criterion.letter} — ${criterion.label}`} text={smarterProposal.text}
+                    applied={smarterValues[smarterProposal.criterion] === smarterProposal.text}
+                    onApply={() => onApplySmarter(smarterProposal)} />
                 )}
+                {researchProposal && <ProposalCard title={`Гипотеза ${target < 0 ? hypotheses.length + 1 : target + 1}`}
+                  text={researchProposal.text} method={researchProposal.method} criterion={researchProposal.criterion}
+                  applied={hypothesis?.text === researchProposal.text && hypothesis.method === researchProposal.method &&
+                    hypothesis.criterion === researchProposal.criterion} onApply={() => onApplyResearch(researchProposal)} />}
+                {message.reflection && <div className="research-reflection">
+                  <strong>Вопрос для размышления</strong><p>{message.reflection}</p>
+                  <div className="trainer-context-prompts">
+                    <button type="button" disabled={busy} onClick={() => onSend('Помоги выбрать участников')}>Помоги выбрать участников</button>
+                  </div>
+                </div>}
               </div>
             </div>
-          ))}
+            )
+          })}
           {busy && <p className="trainer-thinking">ИИ-тренер готовит ответ…</p>}
           <div ref={end} />
         </div>
@@ -105,6 +130,13 @@ export function Trainer({ dialog, draft, attachment, busy, scope, onDraft, onAtt
           <div className="trainer-message trainer-message--trainer">
             <span className="trainer-avatar"><Icon name="trainer" /></span>
             <p>Какой критерий SMARTER сформулируем? Откройте его в редакторе и задайте вопрос.</p>
+          </div>
+        </div>
+      ) : scope === 'research' ? (
+        <div className="trainer-messages">
+          <div className="trainer-message trainer-message--trainer">
+            <span className="trainer-avatar"><Icon name="trainer" /></span>
+            <p>Опишите, что хотите проверить в исследовании. Я помогу уточнить гипотезу, способ проверки и критерий.</p>
           </div>
         </div>
       ) : (

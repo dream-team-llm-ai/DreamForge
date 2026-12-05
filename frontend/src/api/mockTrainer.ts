@@ -1,16 +1,19 @@
 import { smarterCriteria, smarterSuggestion, type CriterionId, type SmarterProposal } from './mockSmarter'
+import { researchSuggestion, type Hypothesis } from './mockResearch'
 
 export type Message = {
   role: 'user' | 'trainer'
   text: string
   attachment?: string
   proposal?: SmarterProposal
+  researchProposal?: Hypothesis
+  reflection?: string
 }
 
 export type Dialog = {
   id: string
   title: string
-  scope?: 'ikr' | 'smarter'
+  scope?: 'ikr' | 'smarter' | 'research'
   messages: Message[]
 }
 
@@ -35,6 +38,23 @@ function dialogKey(email: string) {
 }
 
 export const trainerApi = {
+  researchDemo(): Dialog {
+    return {
+      id: 'demo-research',
+      title: 'Проверка гипотез',
+      scope: 'research',
+      messages: [
+        { role: 'user', text: 'Проверь мои гипотезы для сервиса поиска подписок.' },
+        {
+          role: 'trainer',
+          text: 'Первую гипотезу можно проверить опросом. Во второй стоит измерить заявленную готовность, а не фактическое поведение:',
+          researchProposal: researchSuggestion,
+          reflection: 'Будут ли ответы 50 студентов отражать мнение всей вашей целевой аудитории? Как уменьшить смещение выборки?',
+        },
+      ],
+    }
+  },
+
   smarterDemo(projectName: string): Dialog {
     const subscriptionDemo = /подпис/i.test(projectName)
     return {
@@ -73,6 +93,13 @@ export const trainerApi = {
   async reply(question: Message, projectName: string, topic?: Topic, scope?: Dialog['scope'],
     selectedCriterion?: CriterionId | null): Promise<Message> {
     const text = question.text.toLocaleLowerCase('ru')
+    if (scope === 'research') {
+      if (text.includes('участник') || text.includes('выборк')) {
+        return { role: 'trainer', text: 'Наберите студентов с разным опытом использования платных подписок и из нескольких учебных сообществ. Для интервью обеспечьте разнообразие, а перед опросом проверьте вопросы на небольшой пилотной группе.' }
+      }
+      return { role: 'trainer', text: 'Уточните, кого вы опрашиваете, что будете измерять и какой результат подтвердит гипотезу. Вот пример формулировки:',
+        researchProposal: researchSuggestion }
+    }
     if (scope === 'smarter') {
       const criterion = [...smarterCriteria].reverse().find(item => text.includes(item.name.toLowerCase()) ||
         text.includes(item.label.toLocaleLowerCase('ru').slice(0, 7)))?.id ?? selectedCriterion ?? 'measurable'
