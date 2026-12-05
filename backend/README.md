@@ -29,4 +29,4 @@
    - `pytest` (`54` теста) + `hurl --test backend\tests\smoke.hurl` + `alembic upgrade head` *(обязательно после подключения Alembic `6–7.12`)* + `.\scripts\check-scope.ps1`
 
 > [!NOTE]
-> Инфраструктура CI (`.github/workflows/ci.yml`, `PR #62`) и деплой на VPS (`Docker + Caddy`, `PR #63`) уже готовы: см. [deploy/README.md](../deploy/README.md) и нагрузочный скрипт [`load_test_3_accounts.py`](scripts/load_test_3_accounts.py). К защите **19.12** в Волнах 1–2 добавляются Alembic (`6–7.12`), команды `5–7` человек, `320:3` и все `10` требований кейса.
+> Инфраструктура CI (`.github/workflows/ci.yml`, `PR #62`) и деплой на VPS (`Docker + Caddy`, `PR #63`) уже готовы: см. [deploy/README.md](../deploy/README.md) и нагрузочный скрипт [`load_test_3_accounts.py`](scripts/load_test_3_accounts.py). К защите **19.12** в режиме **Backend-first** (`6–9.12` Волна 1: Alembic, команды `5–7` человек, `320:3`, живой `PERS` и гейт `9.12` с API/VPS-приёмкой без UI → `10–11.12` все `10` требований кейса и Backend API Freeze) закрывается весь серверный контур, после чего в `11–13.12` выполняется привязка `frontend`.

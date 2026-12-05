@@ -13,7 +13,7 @@
 ## Источники истины и согласованные решения
 
 - Согласованный контракт с сервером: [contracts/backend-ai.md](../contracts/backend-ai.md) (согласующий — `ai`, редактор — `backend`).
-- Архитектура агента и дорожная карта до защиты **19 декабря**: проект [ADR 0005](../docs/decisions/0005-llm-json-contract-and-providers.md) (`AgentRunner` поверх `httpx==0.29.0`, прямой `Sber GigaChat PERS` к `19.12`; `Cloud.ru` в Post-MVP) и пакет [backend/docs/ai-engineer-package-v2.md](../backend/docs/ai-engineer-package-v2.md).
+- Архитектура агента и дорожная карта до защиты **19 декабря**: проект [ADR 0005](../docs/decisions/0005-llm-json-contract-and-providers.md) (`AgentRunner` поверх `httpx==0.29.0`, прямой `Sber GigaChat PERS` к `19.12` + условный План B `Cloud.ru` на гейте `9.12`) и пакет [backend/docs/ai-engineer-package-v2.md](../backend/docs/ai-engineer-package-v2.md).
 
 ## Актуальные задачи (`Волны 1–2 до заморозки 13.12 → защита 19.12`)
 
