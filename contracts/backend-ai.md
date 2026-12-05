@@ -78,7 +78,7 @@
 | `sprint` | **Sprint 2** | Цель, сроки, доступность, привязка `backlog_item_ids`, план реализации с ИИ, DoD |
 | `research_analysis`, `team_review` | **Отложено / Sprint 3** | Анализ заметок со ссылками `R01`/`R02` и встречи Daily/Demo/Retro |
 
-*(Подробные JSON-схемы `draft.patch` по всем 15 фреймам Figma 1280×732 (включая «Вход» `288:2`) + 4 фреймам 1440×1024 зафиксированы в [backend/docs/ai-engineer-package-v2.md](../backend/docs/ai-engineer-package-v2.md), а тексты системных промптов v2 и тесты `T01–T09` размещены в [backend/data/prompts/](../backend/data/prompts/).)*
+*(Подробные JSON-схемы `draft.patch` по всем 17 фреймам Figma на странице «К разработке» (`1280×732`, включая «Вход» `288:2`, клиентские «ИИ-тренер — выбор инструмента» `303:2` и «Теория — ИКР» `316:26`) + 4 ранним фреймам `1440×1024` на странице «Черновик» (`294:2`) зафиксированы в [backend/docs/ai-engineer-package-v2.md](../backend/docs/ai-engineer-package-v2.md), а тексты системных промптов v2 и тесты `T01–T09` размещены в [backend/data/prompts/](../backend/data/prompts/).)*
 
 ## Ошибки, таймауты и лимиты
 
