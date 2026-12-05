@@ -433,6 +433,8 @@ async def send_message(
     payload: SendMessageRequest,
 ) -> SendMessageResponse:
     """Выполняет ход ИИ-тренера с идемпотентностью, блокировками и 2-фазной записью."""
+    started_monotonic = time.monotonic()
+    deadline_s = float(settings.llm_turn_deadline_s)
     norm_content, norm_mode, norm_active_field, norm_material_ids = _normalize_send_payload(payload)
     if (
         norm_mode != "general"
@@ -467,15 +469,7 @@ async def send_message(
             if cached is not None:
                 return cached
 
-    user_lock = locks.get_user_lock(owner_id)
-    if user_lock.locked():
-        raise AppError(
-            code="GENERATION_IN_PROGRESS",
-            message="Предыдущий запрос пользователя ещё выполняется",
-            status_code=409,
-        )
-
-    async with user_lock:
+    async with locks.user_turn_lock(owner_id):
         cached_response: SendMessageResponse | None = None
         turn_id = generate_uuid()
         user_msg_id = ""
@@ -641,13 +635,12 @@ async def send_message(
 
         assert llm_request is not None and user_msg_out is not None
 
-        # Внешний вызов LLM строго вне транзакции БД под общим дедлайном и семафором.
-        started_monotonic = time.monotonic()
-        deadline_s = float(settings.llm_turn_deadline_s)
+        # Внешний вызов LLM строго вне транзакции БД под общим дедлайном всего хода.
         queue_wait_ms = 0
+        remaining_total = max(0.0, deadline_s - (time.monotonic() - started_monotonic))
 
         try:
-            async with asyncio.timeout(deadline_s):
+            async with asyncio.timeout(remaining_total):
                 remaining = deadline_s - (time.monotonic() - started_monotonic)
                 if remaining <= 0:
                     raise TimeoutError("Истёк дедлайн хода")

@@ -351,12 +351,15 @@ class MockLLMProvider:
             cited_ids = ["M01"]
             m01_text = request.materials_by_code.get("M01", "")
             m01_lower = m01_text.lower()
-            if "выписк" in m01_lower or "подписк" in m01_lower or not m01_text.strip():
+            if "студент вручную проверяет списания по выписке" in m01_lower:
                 quote_text = "Студент вручную проверяет списания по выписке."
-            else:
+            elif m01_text.strip():
                 # Берём короткий фрагмент реального M01 вместо выдуманной банковской цитаты.
                 compact = " ".join(m01_text.split())
                 quote_text = compact[:140]
+                m01_custom_excerpt = quote_text
+            else:
+                quote_text = "Заметка M01 без текста."
                 m01_custom_excerpt = quote_text
             evidence_quotes = [{"source_id": "M01", "quote": quote_text}]
             steps.extend(

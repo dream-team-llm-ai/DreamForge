@@ -7,10 +7,11 @@ from fastapi import FastAPI
 from httpx import AsyncClient
 from sqlalchemy import select, update
 
+from app.config import Settings
 from app.core.errors import ErrorResponse
 from app.llm.base import LLMRequest, LLMResult
 from app.llm.mock import MockLLMProvider
-from app.seed import DEMO_EMAIL, seed_demo_data
+from app.seed import DEMO_EMAIL, run_seed, seed_demo_data
 from app.storage.database import begin_immediate
 from app.storage.models import (
     AgentRun,
@@ -705,8 +706,8 @@ async def test_review_regressions_versions_concurrent_apply_history_and_custom_m
         client, email="rev2@example.com"
     )
 
-    # 1. Кастомный M01 не должен получать выдуманную банковскую цитату.
-    custom_note = "Курьеры жалуются на задержки маршрутизации во время ливня."
+    # 1. Кастомный M01 не должен получать выдуманную банковскую цитату (даже со словом "подписки").
+    custom_note = "Мои подписки на облачные сервисы не требуют анализа выписки."
     mat = await client.post(
         f"/api/v1/projects/{project_id}/materials",
         headers=_headers(owner_token),
@@ -893,3 +894,18 @@ async def test_review_regressions_versions_concurrent_apply_history_and_custom_m
             await session.scalars(select(Project).where(Project.owner_id == first_seed.user_id))
         ).all()
         assert len(demo_projects) == 1
+
+    # 7. run_seed запрещён при LLM_ENV=prod без явного allow_in_prod=True, а user_locks очищаются.
+    assert app.state.locks.user_locks == {}
+
+    import pytest
+
+    base_settings: Settings = app.state.settings
+    prod_settings = Settings(
+        llm_env="prod",
+        llm_provider="mock",
+        database_url=base_settings.database_url,
+        jwt_secret=base_settings.jwt_secret,
+    )
+    with pytest.raises(RuntimeError, match="LLM_ENV=prod"):
+        await run_seed(prod_settings)

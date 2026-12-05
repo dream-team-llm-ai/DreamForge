@@ -53,7 +53,8 @@ class LoginRequest(BaseModel):
     """Запрос на вход по email и паролю."""
 
     email: EmailField
-    password: str = Field(min_length=1)
+    # Ограничиваем длину пароля при входе для защиты от CPU-DoS в Argon2.
+    password: str = Field(min_length=1, max_length=128)
 
     @field_validator("email", mode="before")
     @classmethod

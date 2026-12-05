@@ -440,3 +440,27 @@ async def test_materials_monotonic_codes_and_listing(client: AsyncClient) -> Non
     )
     assert listed.status_code == 200
     assert [item["code"] for item in listed.json()] == ["M01", "R02", "M03"]
+
+    # Защита от слишком длинного пароля при входе, пустых материалов и раздутого онбординга.
+    oversized_pw = "A" * 200
+    long_login = await client.post(
+        "/api/v1/auth/login",
+        json={"email": "mat@example.com", "password": oversized_pw},
+    )
+    assert long_login.status_code == 422
+    assert ErrorResponse.model_validate(long_login.json()).error.code == "VALIDATION_ERROR"
+    assert oversized_pw not in long_login.text
+
+    blank_mat = await client.post(
+        f"/api/v1/projects/{project_id}/materials",
+        headers=_auth_headers(token),
+        json={"title": "Пустая", "kind": "note", "content": "   \n  "},
+    )
+    assert blank_mat.status_code == 422
+
+    huge_onb = await client.put(
+        f"/api/v1/projects/{project_id}/onboarding",
+        headers=_auth_headers(token),
+        json={"idea_summary": "x" * 2500},
+    )
+    assert huge_onb.status_code == 422

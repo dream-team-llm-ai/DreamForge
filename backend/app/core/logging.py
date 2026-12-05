@@ -37,6 +37,13 @@ class SecretRedactingFilter(logging.Filter):
         return result
 
 
+class _RedactingFormatter(logging.Formatter):
+    """Форматтер логов, дополнительно маскирующий секреты в стектрейсах exc_info."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return SecretRedactingFilter.redact(super().format(record))
+
+
 def configure_logging(level: int = logging.INFO) -> logging.Logger:
     """Настраивает и возвращает корневой логгер приложения dreamforge."""
     logger = logging.getLogger("dreamforge")
@@ -45,7 +52,7 @@ def configure_logging(level: int = logging.INFO) -> logging.Logger:
     if not logger.handlers:
         handler = logging.StreamHandler()
         handler.setLevel(level)
-        formatter = logging.Formatter(
+        formatter = _RedactingFormatter(
             fmt="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
             datefmt="%Y-%m-%dT%H:%M:%SZ",
         )

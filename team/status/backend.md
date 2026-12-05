@@ -125,3 +125,10 @@
 - Изменены контракты/решения: сгенерирован канонический [contracts/openapi.json](../../contracts/openapi.json) (`21` маршрут, `ErrorResponse`, `AgentStepOut`, `TurnOut.run_status`).
 - Нужно от других: `@adoroannegare` — проверить [contracts/openapi.json](../../contracts/openapi.json) для генерации TS-клиента Vite и оформить `ADR 0003`; `@salkaroo` — `ADR 0004`, канонические промпты v2.1 и `E01–E10` для Sprint 1; `@kirillku-02` — подтвердить выбор из `?` (`backlog` vs `canvas`).
 - Дальше: показ мокапа на Экваторе (`05.12 16:00`), затем переход к **Sprint 1** (живой `AgentRunner` + `GigaChat PERS`, `FTS5`, `backlog_items`, `Alembic`, VPS/Caddy).
+
+## 2026-12-05 (финальный security-харденинг и синхронизация доков Stage 1) — dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано:
+  - закрыты дополнительные находки аудита безопасности: `LoginRequest.password` ограничен `<= 128`, закрытие read-сессии БД до Argon2 в `login_user`, запрет запуска `seed.py` при `LLM_ENV=prod` (`allow_in_prod=False`), `X-Content-Type-Options: nosniff` (включая `413` и `500`), `Access-Control-Allow-Credentials` на `500` и запрет `CORS_ORIGINS="*"`, границы конфигов (`Settings`), очистка `RuntimeLocks.user_locks`, маскирование секретов в `exc_info`, единый таймер `send_message` с порога, цитирование реального `M01` в моке без слова «подписки» как ложного триггера;
+  - устранены расхождения в [backend/docs/backend-architecture-and-plan.md](../../backend/docs/backend-architecture-and-plan.md) (`source_codes`, `TurnOut.run_status`, коды ошибок, 21 HTTP-операция, план rate limiting в Sprint 1) и [contracts/backend-ai.md](../../contracts/backend-ai.md) (явно разведены режимы Stage 1 vs Sprint 1), перевыгружен [contracts/openapi.json](../../contracts/openapi.json);
+  - перепроверены все 6 сенсоров (`ruff check`, `ruff format --check`, `mypy`, `32 passed` pytest, 2× `smoke.hurl`, `check-scope.ps1` → `OK`).
+- Дальше: ревью Codex + субагента и влив PR в `main`.

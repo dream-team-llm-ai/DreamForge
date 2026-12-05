@@ -59,13 +59,14 @@ async def register_user(
 
 
 async def login_user(
-    session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
     payload: LoginRequest,
 ) -> AuthTokenResponse:
-    """Аутентифицирует пользователя по email и паролю в короткой read-сессии."""
+    """Аутентифицирует пользователя, закрывая read-сессию до CPU-проверки Argon2."""
     normalized_email = payload.email.strip().lower()
-    user = await session.scalar(select(User).where(User.email == normalized_email))
+    async with session_factory() as session:
+        user = await session.scalar(select(User).where(User.email == normalized_email))
     target_hash = user.password_hash if user is not None else _DUMMY_PASSWORD_HASH
     password_ok = await verify_password(payload.password, target_hash)
     if user is None or not password_ok:

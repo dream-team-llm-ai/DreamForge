@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
@@ -22,15 +22,24 @@ class Settings(BaseSettings):
 
     llm_env: Literal["dev", "prod"] = "dev"
     llm_provider: Literal["mock", "gigachat"] = "mock"
-    llm_turn_deadline_s: int = 60
+    llm_turn_deadline_s: int = Field(default=60, ge=5, le=300)
 
     database_url: str = "sqlite+aiosqlite:///./dreamforge.sqlite"
     jwt_secret: str
-    jwt_expire_hours: int = 24
+    jwt_expire_hours: int = Field(default=24, ge=1, le=720)
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
-    stale_run_seconds: int = 75
-    max_body_size_bytes: int = 1048576
+    stale_run_seconds: int = Field(default=75, ge=10, le=3600)
+    max_body_size_bytes: int = Field(default=1048576, ge=64, le=10485760)
+
+    @field_validator("cors_origins")
+    @classmethod
+    def validate_cors_origins(cls, value: str) -> str:
+        """Запрещает wildcard '*' при allow_credentials=True для защиты от отражения Origin."""
+        origins = [origin.strip() for origin in value.split(",") if origin.strip()]
+        if "*" in origins:
+            raise ValueError("CORS_ORIGINS не должен содержать '*' при allow_credentials=True")
+        return value
 
     @field_validator("jwt_secret")
     @classmethod

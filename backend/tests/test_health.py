@@ -13,7 +13,7 @@ from sqlalchemy import text
 from app.config import Settings
 from app.core.concurrency import RuntimeLocks
 from app.core.errors import AppError, ErrorResponse
-from app.core.logging import SecretRedactingFilter
+from app.core.logging import SecretRedactingFilter, _RedactingFormatter
 from app.core.security import (
     CurrentUserDep,
     create_access_token,
@@ -36,6 +36,7 @@ async def test_health_and_sqlite_wal(app: FastAPI, client: AsyncClient) -> None:
     """Проверяет GET /api/v1/health и активный режим SQLite WAL."""
     response = await client.get("/api/v1/health")
     assert response.status_code == 200
+    assert response.headers.get("x-content-type-options") == "nosniff"
     assert response.json() == {"status": "ok", "llm_provider": "mock", "db": "ok"}
 
     async with app.state.session_factory() as session:
@@ -163,6 +164,8 @@ async def test_500_internal_error_includes_cors_header(
         parsed = ErrorResponse.model_validate(resp.json())
         assert parsed.error.code == "INTERNAL_ERROR"
         assert resp.headers.get("access-control-allow-origin") == "http://localhost:5173"
+        assert resp.headers.get("access-control-allow-credentials") == "true"
+        assert resp.headers.get("x-content-type-options") == "nosniff"
         assert resp.headers.get("vary") == "Origin"
 
 
@@ -298,13 +301,39 @@ async def test_current_user_dependency(app_client_factory: ClientOpener) -> None
 def test_settings_reject_placeholder_jwt_and_fail_fast_non_mock(
     test_settings_factory: Callable[..., Settings],
 ) -> None:
-    """Отклоняет заглушки JWT_SECRET и падает при старте на неподключённом провайдере."""
+    """Отклоняет заглушки JWT_SECRET, небезопасный CORS/лимиты и gigachat на Stage 1."""
     with pytest.raises(ValidationError):
         Settings(jwt_secret="change-me-at-least-32-bytes-secret-key")
     with pytest.raises(ValidationError):
         Settings(jwt_secret="short-secret")
 
     base = test_settings_factory()
+    with pytest.raises(ValidationError):
+        Settings(jwt_secret=base.jwt_secret, cors_origins="*,http://localhost:5173")
+    with pytest.raises(ValidationError):
+        Settings(jwt_secret=base.jwt_secret, jwt_expire_hours=0)
+    with pytest.raises(ValidationError):
+        Settings(jwt_secret=base.jwt_secret, llm_turn_deadline_s=1)
+
+    import logging
+
+    formatter = _RedactingFormatter("%(levelname)s %(message)s")
+    try:
+        raise ValueError("Authorization: Bearer secret-jwt-token password=leakpass")
+    except ValueError as exc:
+        record = logging.LogRecord(
+            name="dreamforge",
+            level=logging.ERROR,
+            pathname=__file__,
+            lineno=1,
+            msg="Failure",
+            args=(),
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
+        formatted = formatter.format(record)
+        assert "secret-jwt-token" not in formatted
+        assert "leakpass" not in formatted
+
     non_mock = Settings(
         llm_env=base.llm_env,
         llm_provider="gigachat",

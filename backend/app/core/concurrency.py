@@ -1,7 +1,11 @@
 """Примитивы конкурентности уровня процесса (per-user блокировки, apply_draft и LLM)."""
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+
+from app.core.errors import AppError
 
 
 @dataclass
@@ -19,3 +23,25 @@ class RuntimeLocks:
             lock = asyncio.Lock()
             self.user_locks[user_id] = lock
         return lock
+
+    def release_user_lock(self, user_id: str, lock: asyncio.Lock) -> None:
+        """Удаляет освобождённую блокировку пользователя во избежание роста словаря."""
+        if self.user_locks.get(user_id) is lock and not lock.locked():
+            self.user_locks.pop(user_id, None)
+
+    @asynccontextmanager
+    async def user_turn_lock(self, user_id: str) -> AsyncIterator[None]:
+        """Захватывает неблокирующую блокировку хода и очищает её по завершении."""
+        lock = self.get_user_lock(user_id)
+        if lock.locked():
+            raise AppError(
+                code="GENERATION_IN_PROGRESS",
+                message="Предыдущий запрос пользователя ещё выполняется",
+                status_code=409,
+            )
+        await lock.acquire()
+        try:
+            yield
+        finally:
+            lock.release()
+            self.release_user_lock(user_id, lock)

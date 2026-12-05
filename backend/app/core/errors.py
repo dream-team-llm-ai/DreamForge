@@ -155,10 +155,11 @@ def register_exception_handlers(app: FastAPI, cors_origins: Sequence[str]) -> No
             request.url.path,
             exc_info=exc,
         )
-        headers: dict[str, str] = {}
+        headers: dict[str, str] = {"X-Content-Type-Options": "nosniff"}
         origin = request.headers.get("origin")
-        if origin and ("*" in allowed_origins or origin in allowed_origins):
+        if origin and origin in allowed_origins:
             headers["Access-Control-Allow-Origin"] = origin
+            headers["Access-Control-Allow-Credentials"] = "true"
             headers["Vary"] = "Origin"
 
         return JSONResponse(
@@ -167,7 +168,7 @@ def register_exception_handlers(app: FastAPI, cors_origins: Sequence[str]) -> No
                 code="INTERNAL_ERROR",
                 message="Внутренняя ошибка сервера",
             ),
-            headers=headers or None,
+            headers=headers,
         )
 
 
@@ -202,6 +203,7 @@ class BodySizeLimitMiddleware:
                     code="PAYLOAD_TOO_LARGE",
                     message=_HTTP_STATUS_DEFAULT_MESSAGES[413],
                 ),
+                headers={"X-Content-Type-Options": "nosniff"},
             )
             await response(scope, receive, send)
             return
@@ -222,6 +224,10 @@ class BodySizeLimitMiddleware:
             nonlocal response_started
             if message["type"] == "http.response.start":
                 response_started = True
+                raw_headers = list(message.get("headers", []))
+                if not any(name.lower() == b"x-content-type-options" for name, _ in raw_headers):
+                    raw_headers.append((b"x-content-type-options", b"nosniff"))
+                    message = {**message, "headers": raw_headers}
             await send(message)
 
         try:
@@ -235,6 +241,7 @@ class BodySizeLimitMiddleware:
                     code="PAYLOAD_TOO_LARGE",
                     message=_HTTP_STATUS_DEFAULT_MESSAGES[413],
                 ),
+                headers={"X-Content-Type-Options": "nosniff"},
             )
             await response(scope, receive, send)
 

@@ -9,7 +9,7 @@ from app.core.errors import COMMON_ERROR_RESPONSES
 from app.core.security import CurrentUserDep
 from app.schemas.auth import AuthTokenResponse, LoginRequest, RegisterRequest, UserOut
 from app.services.auth import login_user, register_user
-from app.storage.database import DbSessionDep, SessionFactoryDep
+from app.storage.database import SessionFactoryDep
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"], responses=COMMON_ERROR_RESPONSES)
 
@@ -35,11 +35,11 @@ async def register(
 @router.post("/login")
 async def login(
     payload: LoginRequest,
-    session: DbSessionDep,
+    session_factory: SessionFactoryDep,
     settings: SettingsDep,
 ) -> AuthTokenResponse:
     """Проверяет учётные данные пользователя и выдаёт JWT-токен доступа."""
-    return await login_user(session=session, settings=settings, payload=payload)
+    return await login_user(session_factory=session_factory, settings=settings, payload=payload)
 
 
 @router.get("/me")

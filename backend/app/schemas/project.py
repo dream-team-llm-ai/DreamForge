@@ -11,10 +11,10 @@ OverviewModuleStatus = Literal["not_started", "in_progress", "done"]
 class OnboardingPayload(BaseModel):
     """Входные данные анкеты онбординга проекта."""
 
-    idea_summary: str = ""
+    idea_summary: str = Field(default="", max_length=2000)
     needs_idea_help: bool = False
-    team_info: str = ""
-    experience_level: str = ""
+    team_info: str = Field(default="", max_length=500)
+    experience_level: str = Field(default="", max_length=100)
 
 
 class OnboardingOut(BaseModel):

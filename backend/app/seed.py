@@ -137,9 +137,15 @@ async def seed_demo_data(session_factory: async_sessionmaker[AsyncSession]) -> S
         )
 
 
-async def run_seed(settings: Settings | None = None) -> SeedResult:
-    """Инициализирует БД по настройкам и выполняет идемпотентный сид."""
+async def run_seed(
+    settings: Settings | None = None,
+    *,
+    allow_in_prod: bool = False,
+) -> SeedResult:
+    """Инициализирует БД по настройкам и выполняет идемпотентный сид (запрещён в prod)."""
     resolved = settings or get_settings()
+    if resolved.llm_env == "prod" and not allow_in_prod:
+        raise RuntimeError("Запуск seed.py с демо-учётными данными запрещён при LLM_ENV=prod")
     engine, session_factory = create_engine_and_factory(resolved.database_url)
     try:
         await init_db(engine)
