@@ -577,28 +577,40 @@ async def test_three_accounts_concurrent_slow_provider_llm_busy_clean_db(
         db_name="three_accounts_slow.sqlite",
         llm_turn_deadline_s=15,
         stale_run_seconds=25,
+        log_format="json",
     )
     provider = _SlowMockProvider(delay_s=10.3)
     async with app_client_factory(settings=settings, llm_provider=provider) as (test_app, client):
-        accounts = [
-            await _setup_user_project_dialog(client, email=f"acc{i}@example.com", name=f"Acc{i}")
-            for i in range(3)
-        ]
-
-        responses = await asyncio.gather(
-            *[
-                client.post(
-                    f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
-                    headers={"Authorization": f"Bearer {token}"},
-                    json={
-                        "client_message_id": f"cm-slow-{idx}",
-                        "content": "Медленный ход тренера",
-                        "mode": "general",
-                    },
+        logger = logging.getLogger("dreamforge")
+        handler = [h for h in logger.handlers if h in _MANAGED_HANDLERS][0]
+        assert isinstance(handler, logging.StreamHandler)
+        buf = io.StringIO()
+        old_stream = handler.setStream(buf)
+        try:
+            accounts = [
+                await _setup_user_project_dialog(
+                    client, email=f"acc{i}@example.com", name=f"Acc{i}"
                 )
-                for idx, (token, _uid, project_id, dialog_id) in enumerate(accounts)
+                for i in range(3)
             ]
-        )
+
+            responses = await asyncio.gather(
+                *[
+                    client.post(
+                        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+                        headers={"Authorization": f"Bearer {token}"},
+                        json={
+                            "client_message_id": f"cm-slow-{idx}",
+                            "content": "Медленный ход тренера",
+                            "mode": "general",
+                        },
+                    )
+                    for idx, (token, _uid, project_id, dialog_id) in enumerate(accounts)
+                ]
+            )
+        finally:
+            handler.setStream(old_stream)
+            configure_logging(log_format="text")
 
         statuses = sorted(r.status_code for r in responses)
         assert statuses == [200, 429, 429]
@@ -606,6 +618,17 @@ async def test_three_accounts_concurrent_slow_provider_llm_busy_clean_db(
             if r.status_code == 429:
                 assert ErrorResponse.model_validate(r.json()).error.code == "LLM_BUSY"
                 assert r.headers.get("retry-after") == "5"
+
+        turn_logs = [
+            json.loads(line)
+            for line in buf.getvalue().splitlines()
+            if line.strip() and '"trainer_turn"' in line
+        ]
+        busy_logs = [rec for rec in turn_logs if rec.get("error_code") == "LLM_BUSY"]
+        assert len(busy_logs) == 2
+        for rec in busy_logs:
+            assert int(rec.get("queue_wait_ms", 0)) >= 9000
+            assert rec.get("model_requests_cnt") == 0
 
         async with test_app.state.session_factory() as session:
             runs = (await session.scalars(select(AgentRun))).all()
@@ -818,6 +841,7 @@ async def test_json_logging_early_429_and_trainer_turn_outcomes(
         and r.get("outcome") == "failed"
         and r.get("error_code") == "LLM_TIMEOUT"
         and r.get("provider") == "mock"
+        and r.get("model_requests_cnt") == 1
         and isinstance(r.get("duration_ms"), int)
         and isinstance(r.get("turn_id"), str)
         for r in records

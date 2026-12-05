@@ -27,9 +27,10 @@
 
 	handle {
 		root * /srv
+		@html path / /index.html
 		route {
 			try_files {path} /index.html
-			header /index.html Cache-Control "no-cache"
+			header @html Cache-Control "no-cache"
 		}
 		file_server
 	}

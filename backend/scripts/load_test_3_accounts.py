@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import secrets
 import statistics
 import time
 import uuid
@@ -149,7 +150,7 @@ async def _setup_account(
         json={
             "email": email,
             "name": f"Load User {index}",
-            "password": "LoadPass123!",
+            "password": f"Load-{secrets.token_urlsafe(18)}!",
         },
     )
     register_data = _assert_status(register_resp, {200, 201}, f"register[{index}]")
@@ -339,6 +340,8 @@ def _build_summary(
     base_url: str,
     total_accounts: int,
     results: list[BurstResult],
+    *,
+    require_draft: bool = True,
 ) -> tuple[dict[str, Any], bool]:
     """Собирает итоговую JSON-сводку прогона и вычисляет флаг успешного прохождения."""
     status_counter: Counter[str] = Counter()
@@ -353,11 +356,17 @@ def _build_summary(
         latencies.append(item.latency_ms)
 
     succeeded = [item for item in results if item.status == 200]
-    all_statuses_allowed = all(item.status in {200, 429} for item in results)
+    all_statuses_allowed = all(
+        item.status == 200 or (item.status == 429 and item.error_code == "LLM_BUSY")
+        for item in results
+    )
     has_success = len(succeeded) >= 1
     replay_ok = has_success and all(item.replay_ok is True for item in succeeded)
     draft_results = [item for item in succeeded if item.draft_id is not None]
-    apply_ok = has_success and all(item.apply_ok is True for item in draft_results)
+    has_required_draft = (not require_draft) or len(draft_results) >= 1
+    apply_ok = (
+        has_success and has_required_draft and all(item.apply_ok is True for item in draft_results)
+    )
 
     p50_ms = round(statistics.median(latencies), 2) if latencies else 0.0
     max_ms = round(max(latencies), 2) if latencies else 0.0
@@ -431,7 +440,12 @@ async def _run_load_test(
             )
         )
 
-    summary, passed = _build_summary(normalized_url, accounts, burst_results)
+    summary, passed = _build_summary(
+        normalized_url,
+        accounts,
+        burst_results,
+        require_draft=(mode != "general"),
+    )
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0 if passed else 1
 

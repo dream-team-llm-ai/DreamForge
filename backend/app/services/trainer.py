@@ -988,6 +988,7 @@ async def _execute_locked_send_message(
             async with asyncio.timeout(wait_cap):
                 await locks.llm_semaphore.acquire()
         except TimeoutError as exc:
+            queue_wait_ms = int((time.monotonic() - wait_started) * 1000)
             raise AppError(
                 code="LLM_BUSY",
                 message="Сервис ИИ-тренера временно перегружен, повторите позже",
@@ -1003,12 +1004,12 @@ async def _execute_locked_send_message(
 
         async with asyncio.timeout(remaining_gen):
             try:
+                model_requests_cnt = 1
                 llm_result = await llm_provider.generate(llm_request)
             finally:
                 locks.llm_semaphore.release()
 
         resolved_model_id = llm_result.model_id
-        model_requests_cnt = 1
         envelope = parse_and_validate_envelope(
             raw_text=llm_result.raw_text,
             requested_mode=norm_mode,
@@ -1228,16 +1229,8 @@ async def _execute_locked_send_message(
                 update(Dialog).where(Dialog.id == dialog_id).values(updated_at=utc_now())
             )
 
-            _log_trainer_turn(
-                turn_id=turn_id,
-                outcome="succeeded",
-                duration_ms=total_duration_ms,
-                queue_wait_ms=queue_wait_ms,
-                provider=provider_name,
-                model_id=llm_result.model_id,
-                model_requests_cnt=model_requests_cnt,
-            )
-            return SendMessageResponse(
+            phase2_duration_ms = total_duration_ms
+            phase2_response = SendMessageResponse(
                 user_message=user_msg_out,
                 assistant_message=_to_assistant_message_out(assistant_msg, draft_row),
             )
@@ -1326,6 +1319,17 @@ async def _execute_locked_send_message(
             message="Не удалось сохранить ответ ИИ-тренера",
             status_code=500,
         ) from exc
+
+    _log_trainer_turn(
+        turn_id=turn_id,
+        outcome="succeeded",
+        duration_ms=phase2_duration_ms,
+        queue_wait_ms=queue_wait_ms,
+        provider=provider_name,
+        model_id=llm_result.model_id,
+        model_requests_cnt=model_requests_cnt,
+    )
+    return phase2_response
 
 
 async def apply_draft(
