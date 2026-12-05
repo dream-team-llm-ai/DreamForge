@@ -1853,6 +1853,117 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
     assert busy_short.headers.get("retry-after") == "5"
     assert ErrorResponse.model_validate(busy_short.json()).error.code == "LLM_BUSY"
 
+    # 29. Если load_materials вернул не все запрошенные коды, mock не цитирует незагруженное.
+    import json
+
+    from app.llm.base import MaterialCatalogItem
+
+    async def _empty_loader(_codes: list[str]) -> dict[str, str]:
+        return {}
+
+    partial_res = await MockLLMProvider().generate(
+        LLMRequest(
+            project_id=pid_note_only,
+            dialog_id=ikr_dlg,
+            mode="research_plan",
+            user_message="Уточни гипотезу 1 по R02",
+            active_field="hypotheses",
+            requested_material_ids=["R02"],
+            available_materials=[
+                MaterialCatalogItem(code="R02", title="Интервью", kind="interview", chars=64)
+            ],
+            materials_by_code={},
+            load_materials=_empty_loader,
+        )
+    )
+    partial_env = json.loads(partial_res.raw_text)
+    assert partial_res.read_source_codes == set()
+    assert partial_env["cited_source_ids"] == []
+    assert partial_env["evidence_quotes"] == []
+    assert partial_env["draft"] is None
+
+    # 30. Превышение дедлайна на предварительных чтениях БД -> 504 LLM_TIMEOUT.
+    import contextlib
+    from typing import Any
+
+    import app.services.trainer as trainer_mod
+
+    orig_sf = app.state.session_factory
+    sf_calls = 0
+
+    class _HungPreSessionFactory:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(orig_sf, name)
+
+        @contextlib.asynccontextmanager
+        async def __call__(self) -> Any:
+            nonlocal sf_calls
+            sf_calls += 1
+            if sf_calls == 1:
+                async with orig_sf() as session:
+                    yield session
+                return
+            await asyncio.sleep(0.2)
+            yield None
+
+    app.state.session_factory = _HungPreSessionFactory()
+    app.state.settings = orig_settings.model_copy(update={"llm_turn_deadline_s": 0.05})
+    try:
+        pre_timeout_resp = await client.post(
+            f"/api/v1/projects/{pid_note_only}/dialogs/{ikr_dlg}/messages",
+            headers=_headers(tok_note_only),
+            json={
+                "client_message_id": "cm-pre-read-timeout",
+                "content": "ИКР при долгом чтении",
+                "mode": "ikr",
+            },
+        )
+    finally:
+        app.state.session_factory = orig_sf
+        app.state.settings = orig_settings
+
+    assert pre_timeout_resp.status_code == 504
+    assert ErrorResponse.model_validate(pre_timeout_resp.json()).error.code == "LLM_TIMEOUT"
+
+    # 31. Таймаут после commit Фазы 1 помечает AgentRun failed и не блокирует повтор 409.
+    orig_bi = trainer_mod.begin_immediate
+    post_commit_tripped = False
+
+    @contextlib.asynccontextmanager
+    async def _timeout_after_p1_commit(factory: Any, **kwargs: Any) -> Any:
+        nonlocal post_commit_tripped
+        async with orig_bi(factory, **kwargs) as session:
+            yield session
+        if not post_commit_tripped and kwargs.get("max_attempts") != 1:
+            post_commit_tripped = True
+            raise TimeoutError("Post-commit PRAGMA reset timeout")
+
+    trainer_mod.begin_immediate = _timeout_after_p1_commit
+    try:
+        p1_post_err = await client.post(
+            f"/api/v1/projects/{pid_note_only}/dialogs/{ikr_dlg}/messages",
+            headers=_headers(tok_note_only),
+            json={
+                "client_message_id": "cm-p1-post-commit",
+                "content": "Сформулируй ИКР",
+                "mode": "ikr",
+            },
+        )
+        assert p1_post_err.status_code == 504
+    finally:
+        trainer_mod.begin_immediate = orig_bi
+
+    p1_post_retry = await client.post(
+        f"/api/v1/projects/{pid_note_only}/dialogs/{ikr_dlg}/messages",
+        headers=_headers(tok_note_only),
+        json={
+            "client_message_id": "cm-p1-post-commit",
+            "content": "Сформулируй ИКР",
+            "mode": "ikr",
+        },
+    )
+    assert p1_post_retry.status_code == 200
+
 
 async def test_mark_run_failed_respects_timeout_under_real_sqlite_lock(
     tmp_path: Path,

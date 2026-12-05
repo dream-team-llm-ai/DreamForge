@@ -695,18 +695,41 @@ class MockLLMProvider:
             if missing_cache and request.load_materials is not None:
                 loaded_texts.update(await request.load_materials(missing_cache))
 
+            unloaded_codes = [code for code in target_codes if code not in loaded_texts]
+            if unloaded_codes:
+                unloaded_str = ", ".join(unloaded_codes)
+                unloaded_payload = {
+                    "mode": request.mode,
+                    "reply": (
+                        f"Не удалось загрузить текст материалов {unloaded_str} для анализа."
+                        if len(unloaded_codes) > 1
+                        else f"Не удалось загрузить текст материала {unloaded_str} для анализа."
+                    ),
+                    "questions": [
+                        "Повторите запрос или проверьте наличие текста у выбранного материала."
+                    ],
+                    "quick_replies": ["Уточнить без материала"],
+                    "cited_source_ids": [],
+                    "evidence_quotes": [],
+                    "draft": None,
+                }
+                return LLMResult(
+                    raw_text=json.dumps(unloaded_payload, ensure_ascii=False),
+                    model_id=self.model_id,
+                    prompt_version=self.prompt_version,
+                    read_source_codes=set(),
+                    agent_steps=[],
+                )
+
             read_codes = set(target_codes)
             cited_ids = list(target_codes)
             primary_code = target_codes[0]
             source_label = ", ".join(target_codes)
             for idx, code in enumerate(target_codes):
-                raw_text = loaded_texts.get(code, "")
-                quote_text, is_seed = _extract_source_quote(code, raw_text)
+                raw_text = loaded_texts[code]
+                quote_text, _ = _extract_source_quote(code, raw_text)
                 evidence_quotes.append({"source_id": code, "quote": quote_text})
-                if idx == 0 and not (is_seed and code == "M01"):
-                    source_excerpt = quote_text
-                elif idx == 0 and is_seed and code == "M01":
-                    # Храним исходную формулировку демо-цитаты только для case M01.
+                if idx == 0:
                     source_excerpt = quote_text
 
             step_label = (

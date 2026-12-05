@@ -10,6 +10,7 @@ from typing import Any, Literal, cast
 from sqlalchemy import func, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
@@ -476,40 +477,56 @@ async def send_message(
     deadline_s = float(settings.llm_turn_deadline_s)
     norm_content, norm_mode, norm_active_field, norm_material_ids = _normalize_send_payload(payload)
 
-    # Быстрый путь проверки владения, конфликта client_message_id и готового ответа до lock.
-    async with session_factory() as session:
-        await _get_owned_dialog(session, project_id, dialog_id, owner_id)
-        existing_msg = await session.scalar(
-            select(Message).where(
-                Message.dialog_id == dialog_id,
-                Message.client_message_id == payload.client_message_id,
-            )
-        )
-        if existing_msg is not None:
-            _assert_same_client_payload(
-                existing_msg,
-                norm_content,
-                norm_mode,
-                norm_active_field,
-                norm_material_ids,
-            )
-            cached = await _load_existing_turn_response(session, existing_msg)
-            if cached is not None:
-                return cached
-
-    if (
-        norm_mode != "general"
-        and norm_active_field is not None
-        and norm_active_field not in ARTIFACT_TOP_LEVEL_KEYS[norm_mode]
-    ):
+    # Быстрый путь проверки владения, client_message_id и валидации под дедлайном.
+    remaining_pre = deadline_s - (time.monotonic() - started_monotonic)
+    if remaining_pre <= 0:
         raise AppError(
-            code="VALIDATION_ERROR",
-            message=f"Недопустимое поле active_field='{norm_active_field}' для режима {norm_mode}",
-            status_code=422,
+            code="LLM_TIMEOUT",
+            message="Превышено время ожидания ответа ИИ-тренера",
+            status_code=504,
         )
+    try:
+        async with asyncio.timeout(remaining_pre), session_factory() as session:
+            await _get_owned_dialog(session, project_id, dialog_id, owner_id)
+            existing_msg = await session.scalar(
+                select(Message).where(
+                    Message.dialog_id == dialog_id,
+                    Message.client_message_id == payload.client_message_id,
+                )
+            )
+            if existing_msg is not None:
+                _assert_same_client_payload(
+                    existing_msg,
+                    norm_content,
+                    norm_mode,
+                    norm_active_field,
+                    norm_material_ids,
+                )
+                cached = await _load_existing_turn_response(session, existing_msg)
+                if cached is not None:
+                    return cached
 
-    async with session_factory() as session:
-        await _validate_project_materials(session, project_id, norm_material_ids)
+            if (
+                norm_mode != "general"
+                and norm_active_field is not None
+                and norm_active_field not in ARTIFACT_TOP_LEVEL_KEYS[norm_mode]
+            ):
+                raise AppError(
+                    code="VALIDATION_ERROR",
+                    message=(
+                        f"Недопустимое поле active_field='{norm_active_field}' "
+                        f"для режима {norm_mode}"
+                    ),
+                    status_code=422,
+                )
+
+            await _validate_project_materials(session, project_id, norm_material_ids)
+    except (TimeoutError, SQLAlchemyTimeoutError) as exc:
+        raise AppError(
+            code="LLM_TIMEOUT",
+            message="Превышено время ожидания ответа ИИ-тренера",
+            status_code=504,
+        ) from exc
 
     async with locks.user_turn_lock(owner_id):
         cached_response: SendMessageResponse | None = None
@@ -711,7 +728,31 @@ async def send_message(
                         onboarding=copy.deepcopy(project.onboarding_json),
                     )
 
-        except TimeoutError as exc:
+        except asyncio.CancelledError:
+            if llm_request is not None:
+                elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
+                with contextlib.suppress(BaseException):
+                    await asyncio.shield(
+                        _mark_run_failed(
+                            session_factory,
+                            turn_id,
+                            "LLM_CANCELLED",
+                            elapsed_ms,
+                            timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+                        )
+                    )
+            raise
+        except (TimeoutError, SQLAlchemyTimeoutError) as exc:
+            if llm_request is not None:
+                elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
+                with contextlib.suppress(BaseException):
+                    await _mark_run_failed(
+                        session_factory,
+                        turn_id,
+                        "LLM_TIMEOUT",
+                        elapsed_ms,
+                        timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+                    )
             raise AppError(
                 code="LLM_TIMEOUT",
                 message="Превышено время ожидания ответа ИИ-тренера",
