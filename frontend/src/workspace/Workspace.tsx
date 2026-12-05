@@ -1,0 +1,313 @@
+import { useEffect, useReducer, useRef, useState, type DragEvent, type PointerEvent } from 'react'
+import type { Profile } from '../api/mockAccount'
+import type { Project } from '../api/mockProject'
+import { trainerApi, type Dialog, type Message } from '../api/mockTrainer'
+import { ProfileBadge } from '../ui'
+import { Icon, IconButton } from './Icon'
+import { initialLayout, updateLayout, type PanelId, type ToolId } from './panels'
+import { groups, toolIds, tools } from './tools'
+import { Trainer, type PromptId } from './Trainer'
+import './workspace.css'
+
+const tabTransferType = 'application/x-dreamforge-tab'
+const stackedPanels = '(max-width: 760px)'
+
+function clampSplit(value: number) {
+  return Math.max(25, Math.min(75, value))
+}
+
+export function Workspace({ profile, project }: { profile: Profile; project: Project }) {
+  const [layout, dispatch] = useReducer(updateLayout, initialLayout)
+  const [stacked, setStacked] = useState(() => matchMedia(stackedPanels).matches)
+  const [collapsed, setCollapsed] = useState(() => matchMedia(stackedPanels).matches)
+  const [projectExpanded, setProjectExpanded] = useState(true)
+  const [split, setSplit] = useState(60)
+  const [menu, setMenu] = useState<PanelId | null>(null)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [draggedTab, setDraggedTab] = useState<ToolId | null>(null)
+  const [dialogs, setDialogs] = useState(() => trainerApi.readDialogs(profile.email))
+  const [activeDialog, setActiveDialog] = useState<string | undefined>(() => dialogs[0]?.id)
+  const [draft, setDraft] = useState('')
+  const [attachment, setAttachment] = useState('')
+  const [pendingDialog, setPendingDialog] = useState<string>()
+  const [chatError, setChatError] = useState('')
+  const panelArea = useRef<HTMLDivElement>(null)
+  const trainerChat = useRef<HTMLDivElement>(null)
+  const visiblePanels = layout.panels.filter(panel => !layout.maximized || panel.id === layout.maximized)
+  const trainerDialog = dialogs.find(dialog => dialog.id === activeDialog)
+  const selectedTool = layout.panels.find(panel => panel.id === layout.focused)?.active
+
+  useEffect(() => {
+    const query = matchMedia(stackedPanels)
+    const resize = (event: MediaQueryListEvent) => setStacked(event.matches)
+    query.addEventListener('change', resize)
+    return () => query.removeEventListener('change', resize)
+  }, [])
+
+  useEffect(() => {
+    try {
+      trainerApi.saveDialogs(profile.email, dialogs)
+    } catch {
+      setChatError('Не удалось сохранить историю диалогов в этом браузере.')
+    }
+  }, [dialogs, profile.email])
+
+  function openTool(tool: ToolId, panel?: PanelId) {
+    dispatch({ type: 'open', tool, panel })
+    setMenu(null)
+  }
+
+  function toggleMenu(panel: PanelId) {
+    dispatch({ type: 'focus', panel })
+    setMenu(current => current === panel ? null : panel)
+  }
+
+  function selectDialog(id?: string) {
+    setActiveDialog(id)
+    setDraft('')
+    setAttachment('')
+    if (trainerChat.current && getComputedStyle(trainerChat.current).display === 'none') {
+      setHistoryOpen(false)
+    }
+  }
+
+  async function send(text: string, topic?: PromptId) {
+    if (pendingDialog || (!text.trim() && !attachment)) return
+
+    const message: Message = { role: 'user', text: text.trim(), attachment: attachment || undefined }
+    const current: Dialog = trainerDialog ?? {
+      id: crypto.randomUUID(),
+      title: (message.text || attachment).slice(0, 80),
+      messages: [],
+    }
+    setActiveDialog(current.id)
+    setDraft('')
+    setAttachment('')
+    setPendingDialog(current.id)
+    setChatError('')
+    setDialogs(existing => [
+      { ...current, messages: [...current.messages, message] },
+      ...existing.filter(dialog => dialog.id !== current.id),
+    ])
+
+    try {
+      const reply = await trainerApi.reply(message, project.name, topic)
+      setDialogs(existing => existing.map(dialog => dialog.id === current.id
+        ? { ...dialog, messages: [...dialog.messages, reply] }
+        : dialog))
+    } catch {
+      setChatError('Не удалось получить ответ. Отправьте сообщение ещё раз.')
+    } finally {
+      setPendingDialog(undefined)
+    }
+  }
+
+  function resizePanels(event: PointerEvent<HTMLDivElement>) {
+    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
+    const bounds = panelArea.current?.getBoundingClientRect()
+    if (!bounds) return
+
+    const position = stacked ? event.clientY - bounds.top : event.clientX - bounds.left
+    const extent = stacked ? bounds.height : bounds.width
+    setSplit(clampSplit(position / extent * 100))
+  }
+
+  function allowDrop(event: DragEvent) {
+    if (!event.dataTransfer.types.includes(tabTransferType)) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+  }
+
+  function dropTab(event: DragEvent, panel: PanelId, before?: ToolId) {
+    const tool = toolIds.find(id => id === event.dataTransfer.getData(tabTransferType))
+    if (!tool) return
+
+    event.preventDefault()
+    event.stopPropagation()
+    dispatch({ type: 'move', panel, tool, before })
+    setDraggedTab(null)
+  }
+
+  function navigationButton(tool: ToolId) {
+    return (
+      <button key={tool} type="button" className={`workspace-nav-item workspace-nav-item--${tool}`}
+        aria-current={selectedTool === tool ? 'page' : undefined} title={tools[tool].label}
+        onClick={() => openTool(tool)}>
+        <Icon name={tool === 'trainer' ? 'trainer-nav' : tools[tool].icon} />
+        <span>{tools[tool].label}</span>
+      </button>
+    )
+  }
+
+  return (
+    <div className={collapsed ? 'workspace workspace--collapsed' : 'workspace'}>
+      <aside className="workspace-sidebar">
+        <div className="workspace-brand">
+          <strong>AI PDLC-тренер</strong>
+          <IconButton icon="collapse" label={collapsed ? 'Развернуть меню' : 'Свернуть меню'}
+            aria-expanded={!collapsed} onClick={() => {
+              setCollapsed(current => !current)
+              setProjectExpanded(true)
+            }} />
+        </div>
+        <button className="workspace-project" type="button" title={project.name} aria-expanded={projectExpanded}
+          aria-controls="workspace-project-navigation" onClick={() => setProjectExpanded(current => !current)}>
+          <Icon name="folder" /><span>{project.name}</span><Icon name="chevron" />
+        </button>
+        <nav className="workspace-nav" id="workspace-project-navigation" aria-label="Инструменты проекта" hidden={!projectExpanded}>
+          {navigationButton('overview')}
+          {groups.map(group => <section key={group.label} aria-label={group.label}>
+            <h2>{group.label}</h2>
+            {group.items.map(navigationButton)}
+          </section>)}
+        </nav>
+        <nav className="workspace-nav workspace-nav--footer" aria-label="Помощь">
+          {navigationButton('materials')}
+          {navigationButton('trainer')}
+        </nav>
+      </aside>
+      <main className="workspace-main">
+        <header className="workspace-profile"><ProfileBadge profile={profile} /></header>
+        <div className="workspace-panels" ref={panelArea}>
+          {visiblePanels.map((panel, index) => {
+            const other = layout.panels.find(candidate => candidate.id !== panel.id)
+            return (
+              <div className="workspace-panel-slot" key={panel.id}
+                style={visiblePanels.length === 2 ? { flex: index === 0 ? split : 100 - split } : undefined}>
+                {index === 1 && <div className="workspace-divider" role="separator" tabIndex={0}
+                  aria-label="Размер панелей" aria-orientation={stacked ? 'horizontal' : 'vertical'}
+                  aria-valuemin={25} aria-valuemax={75} aria-valuenow={Math.round(split)}
+                  onPointerDown={event => {
+                    if (event.button !== 0) return
+                    event.currentTarget.setPointerCapture(event.pointerId)
+                  }}
+                  onPointerMove={resizePanels}
+                  onKeyDown={event => {
+                    const previous = stacked ? 'ArrowUp' : 'ArrowLeft'
+                    const next = stacked ? 'ArrowDown' : 'ArrowRight'
+                    if (event.key !== previous && event.key !== next) return
+                    event.preventDefault()
+                    setSplit(value => clampSplit(value + (event.key === previous ? -5 : 5)))
+                  }} />}
+                <section className={draggedTab ? 'workspace-panel workspace-panel--drop' : 'workspace-panel'}
+                  aria-label={panel.id === 'left' ? 'Первая панель' : 'Вторая панель'}
+                  onPointerDown={() => dispatch({ type: 'focus', panel: panel.id })}
+                  onDragOver={allowDrop} onDrop={event => dropTab(event, panel.id)}>
+                  <div className="workspace-toolbar">
+                    <div className="workspace-tab-strip">
+                      <div className="workspace-tabs" role="tablist" aria-label="Вкладки панели">
+                        {panel.tabs.map(tool => (
+                          <div key={tool} className={panel.active === tool ? 'workspace-tab workspace-tab--active' : 'workspace-tab'}
+                            draggable onDragStart={event => {
+                              event.dataTransfer.setData(tabTransferType, tool)
+                              event.dataTransfer.effectAllowed = 'move'
+                              setDraggedTab(tool)
+                            }} onDragEnd={() => setDraggedTab(null)}
+                            onDragOver={allowDrop} onDrop={event => dropTab(event, panel.id, tool)}>
+                            <button type="button" role="tab" id={`tab-${panel.id}-${tool}`}
+                              aria-selected={panel.active === tool} aria-controls={`panel-${panel.id}`}
+                              onClick={() => openTool(tool, panel.id)}
+                              title={other ? `${tools[tool].label} · Alt + ←/→ для переноса` : tools[tool].label}
+                              onKeyDown={event => {
+                                const direction = panel.id === 'left' ? 'ArrowRight' : 'ArrowLeft'
+                                if (other && event.altKey && event.key === direction) {
+                                  event.preventDefault()
+                                  dispatch({ type: 'move', panel: other.id, tool })
+                                }
+                              }}>
+                              <Icon name={tools[tool].icon} /><span>{tools[tool].label}</span>
+                            </button>
+                            <IconButton icon="close" label={`Закрыть вкладку «${tools[tool].label}»`}
+                              onClick={() => dispatch({ type: 'close-tab', panel: panel.id, tool })} />
+                          </div>
+                        ))}
+                      </div>
+                      <IconButton icon="plus" label="Новая вкладка" aria-expanded={menu === panel.id}
+                        onClick={() => toggleMenu(panel.id)} />
+                    </div>
+                    <div className="workspace-toolbar-actions">
+                      {panel.active === 'trainer' && <IconButton icon="history" label="История диалогов"
+                        aria-expanded={historyOpen} aria-controls={historyOpen ? 'trainer-history' : undefined}
+                        onClick={() => {
+                          setMenu(null)
+                          setHistoryOpen(current => !current)
+                        }} />}
+                      {other ? (
+                        <>
+                          <IconButton icon="maximize" label={layout.maximized ? 'Восстановить панели' : 'Развернуть панель'}
+                            onClick={() => dispatch({ type: 'maximize', panel: panel.id })} />
+                          <IconButton icon="panel-close" label="Закрыть панель"
+                            onClick={() => {
+                              setMenu(null)
+                              dispatch({ type: 'close-panel', panel: panel.id })
+                            }} />
+                        </>
+                      ) : <IconButton icon="split" label="Разделить рабочую область" onClick={() => {
+                        setMenu(null)
+                        dispatch({ type: 'split', panel: panel.id })
+                      }} />}
+                    </div>
+                  </div>
+                  {menu === panel.id && (
+                    <div className="workspace-menu" aria-label="Открыть инструмент"
+                      onKeyDown={event => {
+                        if (event.key === 'Escape') setMenu(null)
+                      }}>
+                      {toolIds.map(tool => (
+                        <button key={tool} type="button" onClick={() => openTool(tool, panel.id)}>
+                          <Icon name={tools[tool].icon} />{tools[tool].label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="workspace-panel-content" id={`panel-${panel.id}`}
+                    role={panel.active ? 'tabpanel' : undefined}
+                    aria-labelledby={panel.active ? `tab-${panel.id}-${panel.active}` : undefined}
+                    onPointerDown={() => setMenu(null)}>
+                    {panel.active === 'trainer' ? (
+                      <div className={historyOpen ? 'trainer-region trainer-region--with-history' : 'trainer-region'}>
+                        {historyOpen && (
+                          <aside className="trainer-history" id="trainer-history" aria-labelledby="trainer-history-title"
+                            onKeyDown={event => {
+                              if (event.key === 'Escape') setHistoryOpen(false)
+                            }}>
+                            <header className="trainer-history-header">
+                              <h2 id="trainer-history-title">Диалоги</h2>
+                              <IconButton icon="new-dialog" label="Новый диалог" onClick={() => selectDialog()} />
+                              <IconButton icon="close-history" label="Закрыть историю" onClick={() => setHistoryOpen(false)} />
+                            </header>
+                            <ul className="trainer-history-list">
+                              {dialogs.map(dialog => (
+                                <li key={dialog.id}>
+                                  <button type="button" title={dialog.title}
+                                    aria-current={activeDialog === dialog.id ? 'true' : undefined}
+                                    onClick={() => selectDialog(dialog.id)}>{dialog.title}</button>
+                                </li>
+                              ))}
+                            </ul>
+                          </aside>
+                        )}
+                        <div className="trainer-chat" ref={trainerChat}>
+                          <Trainer dialog={trainerDialog} draft={draft} attachment={attachment} busy={Boolean(pendingDialog)}
+                            onDraft={setDraft} onAttachment={setAttachment} onSend={send} />
+                          {chatError && <p className="workspace-chat-error" role="alert">{chatError}</p>}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="workspace-placeholder">
+                        {panel.active ? <><h1>{tools[panel.active].label}</h1><p>Инструмент пока в разработке.</p></>
+                          : <button type="button" className="text-button" onClick={() => toggleMenu(panel.id)}>
+                            Открыть инструмент
+                          </button>}
+                      </div>
+                    )}
+                  </div>
+                </section>
+              </div>
+            )
+          })}
+        </div>
+      </main>
+    </div>
+  )
+}

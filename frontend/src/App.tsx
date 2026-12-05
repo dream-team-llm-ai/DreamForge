@@ -4,17 +4,21 @@ import { ProjectCreation } from './ProjectCreation'
 import { Registration } from './Registration'
 import { Onboarding } from './Onboarding'
 import { projectApi } from './api/mockProject'
+import { onboardingApi } from './api/mockOnboarding'
+import { Workspace } from './workspace/Workspace'
 
-type Screen = 'registration' | 'project' | 'onboarding'
+type Screen = 'registration' | 'project' | 'onboarding' | 'workspace'
 
 const titles: Record<Screen, string> = {
   registration: 'Регистрация',
   project: 'Создание проекта',
   onboarding: 'Онбординг',
+  workspace: 'ИИ-тренер',
 }
 
 function projectScreen(profile: Profile): Screen {
-  return projectApi.readProject(profile.email) ? 'onboarding' : 'project'
+  if (!projectApi.readProject(profile.email)) return 'project'
+  return onboardingApi.readDraft(profile.email).completed ? 'workspace' : 'onboarding'
 }
 
 export function App() {
@@ -31,7 +35,13 @@ export function App() {
   }
 
   if (profile && screen === 'onboarding') {
-    return <Onboarding profile={profile} onBack={() => setScreen('project')} />
+    return <Onboarding profile={profile} onBack={() => setScreen('project')}
+      onComplete={() => setScreen('workspace')} />
+  }
+
+  if (profile && screen === 'workspace') {
+    const project = projectApi.readProject(profile.email)
+    if (project) return <Workspace profile={profile} project={project} />
   }
 
   return <Registration profile={profile} onComplete={nextProfile => {

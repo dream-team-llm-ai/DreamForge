@@ -17,14 +17,20 @@ export function PrimaryButton(props: ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button {...props} className="primary-button" />
 }
 
+export function ProfileBadge({ profile }: { profile: Profile }) {
+  return (
+    <div className="project-profile">
+      <span className="project-avatar" aria-hidden="true">{Array.from(profile.name)[0]?.toLocaleUpperCase('ru')}</span>
+      <span className="project-user" title={profile.name}>{profile.name}</span>
+    </div>
+  )
+}
+
 export function ProjectHeader({ profile }: { profile: Profile }) {
   return (
     <header className="project-header">
       <Brand compact />
-      <div className="project-profile">
-        <span className="project-avatar" aria-hidden="true">{Array.from(profile.name)[0]?.toLocaleUpperCase('ru')}</span>
-        <span className="project-user" title={profile.name}>{profile.name}</span>
-      </div>
+      <ProfileBadge profile={profile} />
     </header>
   )
 }

@@ -27,7 +27,11 @@ const steps = [
   },
 ] as const
 
-export function Onboarding({ profile, onBack }: { profile: Profile; onBack: () => void }) {
+export function Onboarding({ profile, onBack, onComplete }: {
+  profile: Profile
+  onBack: () => void
+  onComplete: () => void
+}) {
   const [draft, setDraft] = useState(() => onboardingApi.readDraft(profile.email))
   const [ideaError, setIdeaError] = useState(false)
   const [storageError, setStorageError] = useState(false)
@@ -54,7 +58,7 @@ export function Onboarding({ profile, onBack }: { profile: Profile; onBack: () =
     }
 
     if (draft.step === 2) {
-      save({ ...draft, completed: true })
+      if (save({ ...draft, completed: true })) onComplete()
     } else {
       save({ ...draft, step: draft.step === 0 ? 1 : 2 })
     }
@@ -112,9 +116,6 @@ export function Onboarding({ profile, onBack }: { profile: Profile; onBack: () =
               <PrimaryButton type="submit">{draft.step === 2 ? 'Завершить' : 'Далее'}</PrimaryButton>
             </div>
             {storageError && <p className="onboarding-notice field-error" role="alert">Не удалось сохранить ответы в этом браузере.</p>}
-            {draft.completed && draft.step === 2 && !storageError && (
-              <p className="onboarding-notice" role="status">Онбординг завершён. Ответы сохранены.</p>
-            )}
           </form>
         </div>
       </main>
