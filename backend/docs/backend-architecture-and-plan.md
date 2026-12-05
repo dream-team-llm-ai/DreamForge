@@ -13,8 +13,8 @@
 - **Надёжность SQLite WAL и `BEGIN IMMEDIATE`:** для `SQLAlchemy + aiosqlite` задаётся `isolation_level=None` у драйвера + `connect` listener выставляет строго по порядку `PRAGMA busy_timeout=5000;` → `PRAGMA foreign_keys=ON;`, `PRAGMA journal_mode=WAL;` включается при инициализации БД (`init_db`), пишущие операции используют явный контекстный менеджер `begin_immediate(...)` (без глобального `begin`-listener на `SELECT`), а согласованное чтение ленты диалога — `begin_read_snapshot(...)` (`BEGIN`). Пока Uvicorn в **1 воркер** (`--workers 1`), `apply_draft` дополнительно защищён процессным `asyncio.Lock`; короткие транзакции закрываются **до** ожидания очереди/LLM. **Обязательное правило миграций:** `Alembic` (baseline + проверка на пустой БД и копии Stage 1) подключается строго **до** любых изменений схемы БД, т.к. `create_all()` существующие таблицы не обновляет.
 - **Агентный runtime, безопасность и провайдеры (ADR 0005):**
   - **Stage 1 («База»)** в `main` реализован на `MockLLMProvider` с полной SQLite WAL-персистентностью и единым парсером; в **Волне 1 (`6–9.12`)** подключается тонкий **`AgentRunner` (~350 строк) поверх `httpx==0.29.0`** без `LangChain` / `gigachat` SDK: бюджет **`max_model_requests = 3`** (`401` refresh в `60 с` дедлайне), ленивый каталог `available_materials` + инструменты `get_materials` (по коду) и `get_artifact` с nonce-обёрткой, локальный `validate_draft` с diff-гардом + **нормализованная проверка цитат по точному текстовому снимку (slice), переданному модели в этом ходе**, `agent_runs` + редактированные `agent_steps` в `messages.meta_json`, один базовый педагогический стиль `teach` (1 шаг за ход, починка пробела, без мета-болтовни). Отдельные таблицы `agent_steps` / `ai_call_logs`, `FTS5` и `SSE` вынесены в **Post-MVP (после `19.12`)**.
-  - Конфигурация окружения задаётся через `LLM_ENV` (`dev|prod`; при `LLM_ENV=prod` `verify=False` запрещён), сертификаты Минцифры (`*.crt`/`*.cer`) хранятся **строго вне репозитория**; для публичного VPS (`Semaphore(1)` на PERS) включаются `REGISTRATION_ENABLED` / allowlist и дневной лимит ходов на пользователя. По кабинету Freemium (до `06.09.2027`) доступно ~365 млн токенов (`Ultra` 50M, `Max` ~25M, `Pro` ~40M, `Lite` ~250M), но строго **1 поток**; `openai_compat` (Cloud.ru `Semaphore(16)`) оставлен в **Post-MVP** как условный резерв (подключается только после регрессионного прогона адаптера).
-- **Проектные проверки:** `ruff check`, `ruff format --check`, `mypy`, `pytest`, `hurl` и `.\scripts\check-scope.ps1` (+ GitHub Actions CI в Волне 1).
+  - Конфигурация окружения задаётся через `LLM_ENV` (`dev|prod`; при `LLM_ENV=prod` `verify=False` запрещён), сертификаты Минцифры (`*.crt`/`*.cer`) хранятся **строго вне репозитория**; для публичного VPS (`Semaphore(1)` на PERS) реализованы Argon2-семафор (`AUTH_ARGON2_MAX_CONCURRENCY`, `429 AUTH_BUSY`), дневной UTC-бюджет ходов по статусам `running` + `succeeded` (`DAILY_TURN_LIMIT_PER_USER` / `DAILY_TURN_LIMIT_GLOBAL`, `429 LLM_BUDGET_EXCEEDED`; сбои `failed` квоту не расходуют) и структурированные JSON-логи (`LOG_FORMAT=json`); `REGISTRATION_ENABLED` / allowlist и per-IP rate limiter сознательно не включались. По кабинету Freemium (до `06.09.2027`) доступно ~365 млн токенов (`Ultra` 50M, `Max` ~25M, `Pro` ~40M, `Lite` ~250M), но строго **1 поток**; `openai_compat` (Cloud.ru `Semaphore(16)`) оставлен в **Post-MVP** как условный резерв (подключается только после регрессионного прогона адаптера).
+- **Проектные проверки:** `ruff check`, `ruff format --check`, `mypy`, `pytest`, `hurl` и `.\scripts\check-scope.ps1` + GitHub Actions CI (`.github/workflows/ci.yml` — выполнено в `PR #62`).
 
 ---
 
@@ -45,7 +45,7 @@
 ## 3. Выбор приоритетов до защиты 19 декабря
 
 При подтверждённой дате финала **19.12.2026** (и критериях апробации `>= 3` команд / `>= 80%` по валидности артефактов, полезности подсказок и объяснению решений) критически важно не распыляться:
-- **Ядро защиты (Волна 1 → репетиция 13.12):** довести **один железобетонный сквозной сценарий** на VPS через Caddy (`Вход → Проект → Онбординг → Материал M01 → ИКР / План исследования / SMARTER → Ход живого PERS → Проверенная цитата → ✓ Применить / F5 → Объяснение решения`), где уже работают все 21 API-операции Stage 1.
+- **Ядро защиты (Волна 1–2 → заморозка 13.12):** довести **один железобетонный сквозной сценарий** на VPS через Caddy (`Вход → Проект → Онбординг → Материал M01 → ИКР / План исследования / SMARTER → Ход живого PERS → Проверенная цитата → ✓ Применить / F5 → Объяснение решения`), где уже работают все 21 API-операции Stage 1 (стыковка Vite SPA с `/api/v1` перенесена на конец Волны 2 до заморозки `13.12`).
 - **Отобранные дополнения (Волна 2, строго после зелёной репетиции основного пути и при наличии Alembic):**
   1. Опциональное поле `rationale` («Почему это решение?» / `Think out loud`) в `apply_draft` *(тело запроса остаётся опциональным, чтобы не сломать Stage 1)*;
   2. Ручной CRUD `backlog_items` (`executor: human | agent`, `executor_reason`) + детерминированный `POST /projects/{id}/backlog/{item_id}/agent-brief` **без** агентного `upsert_items`;
@@ -64,8 +64,8 @@ backend/
 │   ├── core/
 │   │   ├── security.py          # pwdlib[argon2], PyJWT (24h, Bearer)
 │   │   ├── errors.py            # Единые доменные ошибки {"error": {"code", "message", "details"}}
-│   │   ├── concurrency.py       # Per-user asyncio.Lock (429 LLM_BUSY) + глобальный Semaphore (1 для GigaChat PERS)
-│   │   └── logging.py           # Логирование без секретов/PII
+│   │   ├── concurrency.py       # Per-user asyncio.Lock (429 LLM_BUSY) + глобальный Semaphore (LLM/PERS) + Argon2-семафор (429 AUTH_BUSY)
+│   │   └── logging.py           # Логирование без секретов/PII + LOG_FORMAT=json (_JsonRedactingFormatter: allowlist + redaction)
 │   ├── storage/
 │   │   ├── database.py          # Async SQLAlchemy, WAL / busy_timeout=5000 / foreign_keys=ON, get_owned_project (+ Alembic до 1-й миграции схемы)
 │   │   └── models.py            # ORM-модели 9 таблиц Stage 1 (UTCDateTime + partial unique)
@@ -89,6 +89,8 @@ backend/
 │   └── export_openapi.py        # Выгрузка contracts/openapi.json со стабильными operationId
 ├── data/
 │   └── prompts/                 # Runtime-копия промптов v2.1 (из ai/prompts/) для Docker/VPS
+├── scripts/
+│   └── load_test_3_accounts.py  # Нагрузочный тест 3 одновременных аккаунтов на VPS (PR #63)
 ├── tests/
 │   ├── conftest.py              # Принудительно mock + блок сокетов + временная SQLite WAL (lifespan_context) + AsyncClient
 │   ├── test_health.py           # health, SQLite WAL, begin_read_snapshot, 422/413/500, SecretRedactingFilter, reaper
@@ -96,12 +98,16 @@ backend/
 │   ├── test_openapi_snapshot.py # Сверка живого /openapi.json со снимком contracts/openapi.json (21 операция)
 │   ├── test_auth_projects.py    # auth, PATCH (extra=forbid), онбординг, overview («Разработка»), материалы M01/R02
 │   ├── test_artifacts_drafts.py # PUT version:0/409, сквозной ход message -> draft -> apply -> F5, дубли, STALE, отмена/#timeout/#badjson
+│   ├── test_vps_guardrails.py   # 11 TDD-тестов Argon2-семафора, дневного UTC-бюджета и JSON-логов (итого 54 pytest; PR #63)
 │   ├── test_gigachat_oauth.py   # (Волна 1) TokenManager (expires_at мс, 401 refresh) на httpx.MockTransport
 │   └── smoke.hurl               # HTTP smoke-прогон против живого uvicorn --workers 1 --port 8000
 ├── .env.example                 # Только шаблон переменных (без реальных ключей и сертификатов)
 ├── pyproject.toml               # ruff, pytest, mypy
-└── requirements.txt
+├── requirements.txt
+└── requirements-dev.txt         # Dev-зависимости для локальной проверки и CI (PR #62)
 ```
+
+Конфигурация CI и VPS-деплоя вынесена в `.github/workflows/ci.yml` (`PR #62`), `.dockerignore` и папку `deploy/` (`Dockerfile.backend`, `Dockerfile.caddy`, `Caddyfile`, `docker-compose.yml`, `README.md` — `PR #63`).
 
 **Правило границ `app/llm/`:** провайдер (`gigachat`, `openai_compat`, `mock`) отвечает **только** за транспорт и возвращает сырой `LLMResult`. Извлечение JSON, Pydantic-валидация, 1 repair-запрос и запись в `ai_call_logs` живут в `parser.py` и `gateway.py` единым образом для всех провайдеров.
 
@@ -152,7 +158,7 @@ backend/
   - `GET /api/v1/projects/{project_id}/modules/{module}/dialog` — **операция открытия модуля** (`get-or-create` первого диалога под `BEGIN IMMEDIATE`; не вызывать из фонового prefetch)
   - `POST /api/v1/projects/{project_id}/dialogs/{dialog_id}/messages` — ход тренера `{content, mode, active_field?, material_ids?, client_message_id}` *(будущие опциональные поля стиля/подсказки должны сохранять совместимость и входить в проверку повтора `client_message_id`)*:
     - **Правило retry по `client_message_id`:** ответа ещё нет → регенерировать и привязать через `reply_to_id`; ответ уже есть → вернуть готовый ответ без повторного вызова LLM; генерация сейчас идёт → `409 GENERATION_IN_PROGRESS`. Осиротевшие user-сообщения без ответа не дублируются в `history`.
-  - `POST /api/v1/projects/{project_id}/drafts/{draft_id}/apply` — применить черновик к `artifacts`: в **Stage 1** и **Волне 1** вызывается **без тела запроса**; при добавлении в **Волне 2** опционального `rationale` («Почему это решение?»), **само тело запроса остаётся опциональным** (вызов без тела и `{}` сохраняют прежнее поведение; повтор `apply` не перезаписывает `rationale` на первой созданной версии `artifact_versions`):
+  - `POST /api/v1/projects/{project_id}/drafts/{draft_id}/apply` — применить черновик к `artifacts`: в **Stage 1** вызывается **без тела запроса**; при добавлении в **Волне 2** опционального `rationale` («Почему это решение?»), **само тело запроса остаётся опциональным** (вызов без тела и `{}` сохраняют прежнее поведение; повтор `apply` не перезаписывает `rationale` на первой созданной версии `artifact_versions`):
     - Ответ: `{"draft_status": "applied", "target": {"kind": "artifact", "id": "..."}, "artifact_version": 2, "updated_data": {...}}`
   - `POST /api/v1/projects/{project_id}/drafts/{draft_id}/dismiss`
 
@@ -209,19 +215,19 @@ backend/
      ```
      *(Тот же `client_message_id` с другим payload → `409 CLIENT_MESSAGE_ID_CONFLICT`; повтор уже записанного `client_message_id` в активном статусе `running` (после F5) → `409 GENERATION_IN_PROGRESS`, после чего React поллит `GET /dialogs/{dialog_id}` каждые `2 с` до появления `assistant_message`; новый конкурирующий запрос с другим `client_message_id` во время активного хода → `429 LLM_BUSY` с `Retry-After`. Потоковый SSE перенесён в **Post-MVP**.)*
 2. **`GET /api/v1/projects/{project_id}/dialogs/{dialog_id}`:** возвращает `{"id", "title", "module_type", "turns": [...]}` — каждый элемент `turns` имеет структуру `{user_message, assistant_message, run_status}` (`run_status`: `running | succeeded | failed | null`; для незавершённого хода `assistant_message: null`, что позволяет клиенту по `run_status` отличить polling от повтора POST с тем же `client_message_id` после F5).
-3. **`POST /api/v1/projects/{project_id}/drafts/{draft_id}/apply`** (в Stage 1 и Волне 1 **без тела**; в Волне 2 опционально `{rationale?}`, пустое тело и `{}` сохраняют прежнее поведение): возвращает `{"draft_status": "applied", "target": {"kind": "artifact", "id": "..."}, "artifact_version": 2, "updated_data": {...}}`. Ошибки: `409 DRAFT_STALE`, `409 DRAFT_DISMISSED`. После `apply` React обновляет локальное состояние артефакта и `version`.
+3. **`POST /api/v1/projects/{project_id}/drafts/{draft_id}/apply`** (поддерживает вызов **без тела**; в Волне 2 опционально `{rationale?}`, пустое тело и `{}` сохраняют прежнее поведение): возвращает `{"draft_status": "applied", "target": {"kind": "artifact", "id": "..."}, "artifact_version": 2, "updated_data": {...}}`. Ошибки: `409 DRAFT_STALE`, `409 DRAFT_DISMISSED`. После `apply` React обновляет локальное состояние артефакта и `version`.
 4. **`PUT /api/v1/projects/{project_id}/artifacts/{module}`** (`GET` и `PUT` возвращают единый DTO `{id, module_type, status, version, data}`; для пустого артефакта `version: 0`):
    - Запрос: `{"expected_version": 2, "data": {...}}` (`expected_version` обязателен, конфликт версий → `409 ARTIFACT_VERSION_CONFLICT`).
 
 **Единые коды ошибок (`{"error": {"code", "message", "details"}}`):**
-`AUTH_INVALID_CREDENTIALS` (`401`), `AUTH_TOKEN_EXPIRED` (`401`), `EMAIL_ALREADY_EXISTS` (`409`), `FORBIDDEN` (`403`), `NOT_FOUND` (`404`), `METHOD_NOT_ALLOWED` (`405`), `PAYLOAD_TOO_LARGE` (`413`), `VALIDATION_ERROR` (`422`), `GENERATION_IN_PROGRESS` (`409`), `CLIENT_MESSAGE_ID_CONFLICT` (`409`), `DRAFT_STALE` (`409`), `DRAFT_DISMISSED` (`409`), `ARTIFACT_VERSION_CONFLICT` (`409`), `LLM_BUSY` (`429` + `Retry-After`), `LLM_BUDGET_EXCEEDED` *(Волна 1)*, `LLM_REFUSED` (`422`), `SOURCE_NOT_IN_PROJECT` (`400`), `LLM_TIMEOUT` (`504`), `LLM_PROVIDER_ERROR` (`502`), `LLM_INVALID_JSON` (`502`), `SPRINT_CAPACITY_EXCEEDED` *(Post-MVP)*, `INTERNAL_ERROR` (`500`); внутренний `agent_runs.error_code` при отмене запроса — `LLM_CANCELLED`. *(Общий OpenAPI-декларатор `COMMON_ERROR_RESPONSES` привязан ко всем маршрутам; точные схемы DTO заморожены в `contracts/openapi.json` — `21` HTTP-операция на `16` путях.)*
+`AUTH_INVALID_CREDENTIALS` (`401`), `AUTH_TOKEN_EXPIRED` (`401`), `AUTH_BUSY` (`429` + `Retry-After`), `EMAIL_ALREADY_EXISTS` (`409`), `FORBIDDEN` (`403`), `NOT_FOUND` (`404`), `METHOD_NOT_ALLOWED` (`405`), `PAYLOAD_TOO_LARGE` (`413`), `VALIDATION_ERROR` (`422`), `GENERATION_IN_PROGRESS` (`409`), `CLIENT_MESSAGE_ID_CONFLICT` (`409`), `DRAFT_STALE` (`409`), `DRAFT_DISMISSED` (`409`), `ARTIFACT_VERSION_CONFLICT` (`409`), `LLM_BUSY` (`429` + `Retry-After`), `LLM_BUDGET_EXCEEDED` (`429` + `Retry-After`), `LLM_REFUSED` (`422`), `SOURCE_NOT_IN_PROJECT` (`400`), `LLM_TIMEOUT` (`504`), `LLM_PROVIDER_ERROR` (`502`), `LLM_INVALID_JSON` (`502`), `SPRINT_CAPACITY_EXCEEDED` *(Post-MVP)*, `INTERNAL_ERROR` (`500`); внутренний `agent_runs.error_code` при отмене запроса — `LLM_CANCELLED`. *(Общий OpenAPI-декларатор `COMMON_ERROR_RESPONSES` привязан ко всем маршрутам; точные схемы DTO заморожены в `contracts/openapi.json` — `21` HTTP-операция на `16` путях.)*
 
-### 6.1. Стыковка с текущим прототипом Vite (`dev/frontend` → Волна 1 `6–9.12`)
+### 6.1. Стыковка с текущим прототипом Vite (`dev/frontend` → конец Волны 2, до заморозки `13.12`)
 
-В `main` (`7f56ff5`) и `dev/frontend` уже реализованы экраны регистрации, входа, создания проекта, 3-шагового онбординга, рабочей области со split-панелями, обзора проекта, ИИ-тренера с историей, теории, ИКР, плана исследования и SMARTER (пока на `localStorage`-моках). При переключении на REST API на **Волне 1** `contracts/openapi.json` остаётся каноном, а TS-адаптер фронта закрывает различия на клиенте (сперва проверяя сценарий на `mock`-бэкенде, затем на живом `PERS` без смены DTO; тихий фолбэк в `localStorage` **запрещён**):
+В `main` (`7f56ff5`) и `dev/frontend` уже реализованы экраны регистрации, входа, создания проекта, 3-шагового онбординга, рабочей области со split-панелями, обзора проекта, ИИ-тренера с историей, теории, ИКР, плана исследования и SMARTER (пока на `localStorage`-моках). При переключении на REST API **в конце Волны 2 (`10–13.12`, до заморозки `13.12`)** `contracts/openapi.json` остаётся каноном, а TS-адаптер фронта закрывает различия на клиенте (сперва проверяя сценарий на `mock`-бэкенде, затем на живом `PERS` без смены DTO; тихий фолбэк в `localStorage` **запрещён**):
 - **Auth и проект:** экран «Вход» (`288:2`) → `POST /auth/login`; передача `password` в `/auth/register`, сохранение JWT и асинхронный бутстрап `GET /auth/me` + `GET /projects`, выход на вход при `401`; маппинг `name ↔ title` (при возврате «Назад» из онбординга вызывать `PATCH /projects/{id}`, не повторный `POST`; лишние поля в `PATCH` отклоняются с `422`); онбординг `PUT /onboarding` вызывается на шаге 2 «Завершить» (`experience_level <= 1000`).
 - **Обзор проекта и артефакты:** маппинг ключей UI `research | stories | sprints` ↔ API `research_plan | story_map | sprint` (фаза 3 имеет заголовок `Разработка`); маппинг ИКР (`levels[0..2]` / `funnel[{id,text}]` ↔ `level_1_self_service..3` / `funnel_levels[{order,text}]`) и SMARTER (`criteria.timeBound` ↔ плоский `time_bound`, включая `SendMessageRequest.active_field`); инициализация пустой формы по `version: 0` без авто-`PUT`, сохранение ввода пользователя при `409 ARTIFACT_VERSION_CONFLICT`, обновление `version` после `apply`.
-- **ИИ-тренер, материалы и сеть:** фильтрация диалогов клиента по `module_type` из `GET /dialogs` (отказ от синтетического `demo-smarter` в пользу `POST /dialogs` / `GET /modules/{module}/dialog`), текстовые материалы через `GET/POST /materials` (загрузка файлов — Post-MVP), применение черновика через `POST /drafts/{id}/apply` (**без тела запроса** на Волне 1), `vite.config.ts` dev-proxy `/api → http://127.0.0.1:8000`, таймаут клиента `>= 75 с`, сохранение `client_message_id` для повторов и чёткое разделение `409 GENERATION_IN_PROGRESS` (polling `GET /dialogs/{id}` каждые `2 с`) vs `429 LLM_BUSY` (`Retry-After`).
+- **ИИ-тренер, материалы и сеть:** фильтрация диалогов клиента по `module_type` из `GET /dialogs` (отказ от синтетического `demo-smarter` в пользу `POST /dialogs` / `GET /modules/{module}/dialog`), текстовые материалы через `GET/POST /materials` (загрузка файлов — Post-MVP), применение черновика через `POST /drafts/{id}/apply` (вызов **без тела запроса** сохраняет совместимость и при добавлении опционального `rationale` в Волне 2), `vite.config.ts` dev-proxy `/api → http://127.0.0.1:8000`, таймаут клиента `>= 75 с`, сохранение `client_message_id` для повторов и чёткое разделение `409 GENERATION_IN_PROGRESS` (polling `GET /dialogs/{id}` каждые `2 с`) vs `429 LLM_BUSY` (`Retry-After`).
 
 ---
 
@@ -236,123 +242,10 @@ backend/
    - `base_revisions_json` снимается строго **при сборке контекста**, а не при сохранении ответа модели.
    - Захват `pending → applying`, проверка `base_revisions_json`, запись версии в `artifacts`/`artifact_versions` (вкл. опциональный `rationale` в Волне 2; идемпотентный повтор не перезаписывает первую запись) и сохранение `applied` выполняются в **одной транзакции (`BEGIN IMMEDIATE`)**. При `DRAFT_STALE` откат полный.
    - Списки в `scope="field"`: модель возвращает **полный обновлённый список**, а `validate_draft` применяет **diff-гард** сохранения нетронутых элементов.
-3. **Архитектура деплоя на VPS к пилоту `14–18.12`:**
-   - Реверс-прокси **Caddy** отдаёт статический билд **React + TS + Vite** (`dist/`) и проксирует `/api/*` на backend с **одного origin** (`sslip.io` HTTPS). Таймаут прокси `>= 90s` (выше дедлайна `60 с`, клиент Vite `>= 75 с`).
-   - Конфигурация к защите **19 декабря**: Docker `Python 3.12`, `--workers 1` + `SQLite WAL` (`BEGIN IMMEDIATE`) + `GigaChat PERS` (`Semaphore(1)`) + `REGISTRATION_ENABLED`/allowlist + дневной лимит ходов + структурированные JSON-логи задержек/`429`. Из-за ограничения Freemium в `1 поток` сессии `>= 3` команд проводятся в разнесённых слотах (после нагрузочного теста 3 одновременных аккаунтов до `9.12`). `PostgreSQL`, multi-worker, `SSE` и `Cloud.ru` (условный резерв) вынесены в **Post-MVP**.
-   - **Резервный режим защиты:** локальный стенд с тем же API и `LLM_PROVIDER=mock`. *(Секретные детали сервера в публичный Git не помещаются.)*
-
----
-
-## 8. Детальный поэтапный план реализации (Этап 0 → Stage 1 «База» → Спринты 1–3)
-
-**Итоги Stage 0–1 (05.12.2026):** к показу Экватора выдана **чистая, полностью проверенная «База» (Stage 1)** на `mock`-провайдере с реальной SQLite WAL, сквозным сценарием (учитывающим имя проекта из `request.project_title`), `seed`-данными и замороженным `contracts/openapi.json` (`21` HTTP-операция на `16` путях). Далее план развивается по Спринтам 1–3.
-
-### Что реализовано в Stage 1 (`21` HTTP-операция на `16` путях) и расширения Волны 1–2 / Post-MVP:
-- **Служебные и Auth:**
-  - `GET /api/v1/health` → `{"status": "ok", "llm_provider": "...", "db": "ok"}`
-  - `POST /api/v1/auth/register` (`{name, email, password}` >= 8 симв.), `POST /api/v1/auth/login`, `GET /api/v1/auth/me`
-- **Проекты, Онбординг и Обзор:**
-  - `GET /api/v1/projects`, `POST /api/v1/projects`, `GET /api/v1/projects/{project_id}`, `PATCH /api/v1/projects/{project_id}` (`ConfigDict(extra="forbid")` — лишние поля вроде `name` отклоняются с `422 VALIDATION_ERROR`)
-  - `PUT /api/v1/projects/{project_id}/onboarding` (устанавливает `onboarding_completed = true`; `experience_level <= 1000`)
-  - `GET /api/v1/projects/{project_id}/overview` — вычисляемый маршрут: в **Stage 1** и базовом пилоте расчёт идёт по артефактам `ikr`, `research_plan`, `smarter`; для `canvas`, `story_map`, `backlog` и `sprint` (фаза `implementation`, заголовок **«Разработка»**) возвращается `not_started`; при `needs_idea_help == true` рекомендованный шаг → «Разобрать идею»
-- **Артефакты (`ikr`, `research_plan`, `smarter`; `canvas`/`story_map` — Post-MVP):**
-  - `GET /api/v1/projects/{project_id}/artifacts/{module}`
-  - `PUT /api/v1/projects/{project_id}/artifacts/{module}` (создаёт очередную запись в `artifact_versions`, `source="manual"`)
-  - *(Волна 2, опционально после репетиции)* `POST /api/v1/projects/{project_id}/artifacts/smarter/assess` — явный on-demand критик (`pass | missing | unknown`) по сохранённой `artifact_version` строго **вне** 3-шагового хода чата
-- **Материалы *(Stage 1)*, Бэклог и `AgentBrief` *(условно Волна 2 / Post-MVP)*:**
-  - `GET /api/v1/projects/{project_id}/materials`, `POST /api/v1/projects/{project_id}/materials` (`M01`/`R02` — готово в Stage 1)
-  - *(Волна 2 только после репетиции основного пути, иначе Post-MVP)* ручной `GET/POST/PATCH/DELETE /api/v1/projects/{project_id}/backlog` (поля `executor: "human" | "agent"`, `executor_reason`; без агентного `upsert_items`) и идемпотентный `POST /api/v1/projects/{project_id}/backlog/{item_id}/agent-brief` (детерминированный пересчёт без записей в БД и без вызова LLM)
-- **Диалоги ИИ-тренера и Черновики:**
-  - `GET /api/v1/projects/{project_id}/dialogs`, `POST /api/v1/projects/{project_id}/dialogs`, `GET /api/v1/projects/{project_id}/dialogs/{dialog_id}`
-  - `GET /api/v1/projects/{project_id}/modules/{module}/dialog` — **операция открытия модуля** (`get-or-create` первого диалога под `BEGIN IMMEDIATE`; не вызывать из фонового prefetch)
-  - `POST /api/v1/projects/{project_id}/dialogs/{dialog_id}/messages` — ход тренера `{content, mode, active_field?, material_ids?, client_message_id}` (с опциональными полями стиля/подсказки в будущем только при обратной совместимости и включении в проверку повтора `client_message_id`)
-  - `POST /api/v1/projects/{project_id}/drafts/{draft_id}/apply` — в **Stage 1** без тела запроса; если в **Волне 2** добавляется опциональный `rationale` («Почему это решение?»), **само тело запроса остаётся опциональным** (вызов без тела и `{}` сохраняют старое поведение, повтор `apply` не перезаписывает первую запись в `artifact_versions`)
-  - `POST /api/v1/projects/{project_id}/drafts/{draft_id}/dismiss`
-
-**Перенесено в Post-MVP (после 19 декабря):**
-`sprints` (`/sprints/*`, `/tasks`, `/start`), `canvas`, `story_map`, агентный `backlog upsert_items`, `GET .../versions`, `POST .../restore`, `PATCH /artifacts/{module}`, `DELETE /projects/{id}`, `DELETE /dialogs/{id}`, `GET /theory/{module}` (статика на frontend), загрузка бинарных файлов, серверные фильтры бэклога, потоковый `SSE` и заголовок `Idempotency-Key`.
-
-### Замороженные HTTP-примеры для React + TypeScript + Vite frontend
-
-Все пути ниже имеют префикс `/api/v1/projects/{project_id}`. `mock` и живой `PERS`-агент возвращают строго одинаковые DTO; таймаут HTTP-клиента в Vite ставится `>= 75 с`.
-
-1. **`POST /api/v1/projects/{project_id}/dialogs/{dialog_id}/messages`** (включая успешный повтор по `client_message_id`):
-   - Запрос: `{"client_message_id": "uuid", "content": "Уточни вторую гипотезу по интервью M01", "mode": "research_plan", "active_field": "hypotheses"}` *(материалы подгружает сам агент через `get_materials` из каталога `available_materials`)*.
-   - Ответ `200`:
-     ```json
-     {
-       "user_message": {
-         "id": "msg_1",
-         "client_message_id": "uuid",
-         "content": "Уточни вторую гипотезу по интервью M01",
-         "mode": "research_plan",
-         "active_field": "hypotheses",
-         "material_ids": [],
-         "created_at": "2026-12-05T12:00:00Z"
-       },
-       "assistant_message": {
-         "id": "msg_2",
-         "turn_id": "turn_1",
-         "reply_to_id": "msg_1",
-         "reply": "...",
-         "questions": ["..."],
-         "quick_replies": [],
-         "cited_source_ids": ["M01"],
-         "evidence_quotes": [{"source_id": "M01", "quote": "..."}],
-         "agent_steps": [
-           {"type": "step_started", "seq": 1, "kind": "tool_call", "label_ru": "Читаю интервью M01", "tool_name": "get_materials"},
-           {"type": "tool_result", "seq": 2, "status": "ok", "source_codes": ["M01"], "duration_ms": 12},
-           {"type": "draft_ready", "seq": 3, "draft_id": "draft_1", "source_codes": ["M01"]}
-         ],
-         "draft": {
-           "id": "draft_1",
-           "status": "pending",
-           "artifact_type": "research_plan",
-           "scope": "field",
-           "target_field": "hypotheses",
-           "target_label": "Гипотезы",
-           "summary": "Уточнение 2-й гипотезы с опорой на M01",
-           "patch": {"hypotheses": [{"statement": "...", "verification_method": "...", "success_criterion": "..."}]},
-           "base_revisions": {"artifact": 0},
-           "cited_source_ids": ["M01"]
-         },
-         "created_at": "2026-12-05T12:00:01Z"
-       }
-     }
-     ```
-     *(Тот же `client_message_id` с другим payload → `409 CLIENT_MESSAGE_ID_CONFLICT`; повтор уже записанного `client_message_id` в активном статусе `running` (после F5) → `409 GENERATION_IN_PROGRESS`, после чего React поллит `GET /dialogs/{dialog_id}` каждые `2 с` до появления `assistant_message`; новый конкурирующий запрос с другим `client_message_id` во время активного хода → `429 LLM_BUSY` с `Retry-After`. Потоковый SSE вынесен в Post-MVP.)*
-2. **`GET /api/v1/projects/{project_id}/dialogs/{dialog_id}`:** возвращает `{"id", "title", "module_type", "turns": [...]}` — каждый элемент `turns` имеет структуру `{user_message, assistant_message, run_status}` (`run_status`: `running | succeeded | failed | null`).
-3. **`POST /api/v1/projects/{project_id}/drafts/{draft_id}/apply`** (в Stage 1 **без тела**; в Волне 2 опционально может принимать `{rationale?}`, при этом пустое тело и `{}` полностью сохраняют совместимость): возвращает `{"draft_status": "applied", "target": {"kind": "artifact", "id": "..."}, "artifact_version": 2, "updated_data": {...}}`. Ошибки: `409 DRAFT_STALE`, `409 DRAFT_DISMISSED`. После `apply` React обновляет локальное состояние артефакта и `version`.
-4. **`PUT /api/v1/projects/{project_id}/artifacts/{module}`** (`GET` и `PUT` возвращают `{id, module_type, status, version, data}`; для пустого артефакта `version: 0`): запрос `{"expected_version": 2, "data": {...}}` (конфликт → `409 ARTIFACT_VERSION_CONFLICT`).
-
-**Единые коды ошибок (`{"error": {"code", "message", "details"}}`):**
-`AUTH_INVALID_CREDENTIALS` (`401`), `AUTH_TOKEN_EXPIRED` (`401`), `EMAIL_ALREADY_EXISTS` (`409`), `FORBIDDEN` (`403`), `NOT_FOUND` (`404`), `METHOD_NOT_ALLOWED` (`405`), `PAYLOAD_TOO_LARGE` (`413`), `VALIDATION_ERROR` (`422`), `GENERATION_IN_PROGRESS` (`409`), `CLIENT_MESSAGE_ID_CONFLICT` (`409`), `DRAFT_STALE` (`409`), `DRAFT_DISMISSED` (`409`), `ARTIFACT_VERSION_CONFLICT` (`409`), `LLM_BUSY` (`429` + `Retry-After`), `LLM_BUDGET_EXCEEDED` *(Волна 1)*, `LLM_REFUSED` (`422`), `SOURCE_NOT_IN_PROJECT` (`400`), `LLM_TIMEOUT` (`504`), `LLM_PROVIDER_ERROR` (`502`), `LLM_INVALID_JSON` (`502`), `SPRINT_CAPACITY_EXCEEDED` *(Post-MVP)*, `INTERNAL_ERROR` (`500`); внутренний `agent_runs.error_code` при отмене запроса — `LLM_CANCELLED`. *(Точные схемы заморожены в `contracts/openapi.json` — `21` HTTP-операция на `16` путях.)*
-
-### 6.1. Стыковка с текущим прототипом Vite (`dev/frontend` → Волна 1 `6–9.12`)
-
-В `main` и `dev/frontend` уже реализованы экраны регистрации, входа, создания проекта, 3-шагового онбординга, рабочего пространства со split-панелями, обзора проекта, ИИ-тренера с историей, теории, ИКР, плана исследования и SMARTER (пока на `localStorage`-моках). При переключении на REST API на **Волне 1** `contracts/openapi.json` остаётся каноном, а TS-адаптер фронта закрывает отличия на клиенте:
-- **Порядок интеграции:** сначала на локальном/VPS backend в режиме `mock` проходится базовый сценарий (`вход → проект → онбординг → материал M01 → ИКР/План/SMARTER → ИИ-тренер → apply → F5`), затем включается живой `GigaChat PERS` без смены HTTP DTO. При ошибке API **запрещён** тихий откат в `localStorage`.
-- **Auth и проект:** экран «Вход» (`288:2`) → `POST /auth/login`; передача `password` в `/auth/register`, сохранение JWT и асинхронный бутстрап `GET /auth/me` + `GET /projects`, выход на вход при `401`; маппинг `name ↔ title` (при возврате «Назад» из онбординга вызывать `PATCH /projects/{id}`, не повторный `POST`; лишние поля в `PATCH` дают `422`); онбординг `PUT /onboarding` вызывается на шаге 2 «Завершить» (`experience_level <= 1000`).
-- **Обзор проекта и артефакты:** маппинг ключей UI `research | stories | sprints` ↔ API `research_plan | story_map | sprint` (фаза 3 имеет заголовок `Разработка`); маппинг ИКР (`levels[0..2]` / `funnel[{id,text}]` ↔ `level_1_self_service..3` / `funnel_levels[{order,text}]`) и SMARTER (`criteria.timeBound` ↔ плоский `time_bound`, вкл. `active_field`); инициализация пустой формы по `version: 0` без авто-`PUT`, сохранение пользовательского ввода при `409 ARTIFACT_VERSION_CONFLICT`, обновление `version` после `apply`.
-- **ИИ-тренер, материалы и сеть:** фильтрация диалогов клиента по `module_type` из `GET /dialogs` (без `demo-smarter`), текстовые материалы через `GET/POST /materials` (загрузка файлов — в Post-MVP), применение черновика `POST /drafts/{id}/apply` (без тела на Волне 1), `vite.config.ts` dev-proxy `/api → http://127.0.0.1:8000`, таймаут клиента `>= 75 с`, сохранение `client_message_id` для повторов и чёткое разделение `409 GENERATION_IN_PROGRESS` (polling `GET /dialogs/{id}` каждые `2 с`) vs `429 LLM_BUSY` (`Retry-After`).
-
----
-
-## 7. Ключевые механизмы под капотом и деплой на VPS
-
-1. **Пайплайн ИИ-хода и `AgentRunner` (`app/agent/` + `app/llm/gigachat.py`):**
-   - **Без `LangChain` и `gigachat` SDK на этапе PERS:** прямой `httpx.AsyncClient(0.29.0)` на `https://api.giga.chat/v1`; `TokenManager` на `:9443/api/v2/oauth` с нормализацией `expires_at`, обновлением за 90 с под `asyncio.Lock` и штатным `401` refresh (`is_auth_call=1`, не тратит 3 логических шага, но входит в `60 с` дедлайн).
-   - `ssl.create_default_context(cafile=...)` с цепочкой Минцифры (`Root` + `Sub CA`); `verify=False` запрещён в `prod`.
-   - Блокировки, конкурентность и отмена: проверка готового ответа по `client_message_id` **до** очереди в LLM; транзакция сохранения user-сообщения и сборки контекста закрывается **до** ожидания `Semaphore(1)` (`min(10 с, остаток)` → `429 LLM_BUSY`; каждый модельный вызов внутри 1 хода заново учитывает остаток `60 с` при захвате слота); после `asyncio.CancelledError` выдерживается **`GIGACHAT_CANCEL_COOLDOWN_SEC = 2.0`**.
-   - Единый дедлайн **`LLM_TURN_DEADLINE_S=60`**, `max_model_requests = 3`, `retries=0` в транспорте; Шаг 1 (`function_call="auto"` + `functions`), Шаг 2 (`functions_state_id` + `role="function"` + `function_call="none"` + `X-Session-ID` + флаг `json_schema`), Шаг 3 резервный repair (при остатке `>= 20 с`). Выход `get_materials` / `get_artifact` оборачивается в nonce-разделитель; `validate_draft` сверяет `cited_source_ids` и нормализованный текст `quote` (NFC + переносы/пробелы, без `ё`/`е` и без fuzzy-матчинга) строго по снимку материала, переданному модели в этом ходе.
-2. **Атомарный и безопасный `apply_draft`:**
-   - `base_revisions_json` снимается строго **при сборке контекста**.
-   - Захват `pending → applying`, проверка ревизий, запись в `artifacts`/`artifact_versions` (вкл. опциональный `rationale` при его передаче в Волне 2, без перезаписи при повторе) и перевод в `applied` выполняются в **одной транзакции (`BEGIN IMMEDIATE`)**. При `DRAFT_STALE` откат полный.
-   - Списки в `scope="field"`: модель возвращает **полный обновлённый список**, а `validate_draft` применяет **diff-гард** сохранения нетронутых элементов.
-3. **Архитектура деплоя на VPS к пилоту 14–18 декабря:**
-   - Реверс-прокси **Caddy** отдаёт статический билд **React + TS + Vite** (`dist/`) и проксирует `/api/*` на backend с **одного origin** (`sslip.io` HTTPS). Таймаут прокси `>= 90s` (выше дедлайна `60 с`, клиент Vite `>= 75 с`).
-   - Конфигурация для 19.12: Docker `Python 3.12`, `--workers 1` + `SQLite WAL` (`BEGIN IMMEDIATE`) + `GigaChat PERS` (`Semaphore(1)`) + `REGISTRATION_ENABLED`/allowlist + дневной лимит ходов + структурированные JSON-логи задержек/`429`. Из-за ограничения Freemium в `1 поток` пилотные сессии `>= 3` команд проводятся в разнесённых временных слотах (после обязательного нагрузочного теста 3 одновременных аккаунтов до `9.12`).
-   - **Резервный режим защиты:** локальный стенд с тем же API и `LLM_PROVIDER=mock`. *(Секретные детали сервера в публичный Git не помещаются.)*
+3. **Архитектура деплоя на VPS к пилоту `14–18.12` (конфигурация `deploy/` и `.dockerignore` готова в `PR #63` строго для VPS):**
+   - Реверс-прокси **Caddy** (`deploy/Caddyfile`, `deploy/Dockerfile.caddy`) отдаёт статический билд **React + TS + Vite** (`dist/`) и проксирует `/api/*` на backend с **одного origin** (`{$DREAMFORGE_DOMAIN::80}`, для VPS — `sslip.io` HTTPS). Таймаут прокси `>= 90s` (выше дедлайна `60 с`, клиент Vite `>= 75 с`).
+   - Конфигурация к защите **19 декабря**: Docker `Python 3.12` (`deploy/Dockerfile.backend`, `deploy/docker-compose.yml`), `--workers 1` + `SQLite WAL` (`BEGIN IMMEDIATE`) + `GigaChat PERS` (`Semaphore(1)`) + Argon2-семафор (`429 AUTH_BUSY`) + дневной UTC-бюджет ходов по статусам `running` + `succeeded` (`429 LLM_BUDGET_EXCEEDED`) + структурированные JSON-логи задержек/`429` (`LOG_FORMAT=json`; `REGISTRATION_ENABLED` / allowlist и per-IP rate limiter сознательно не добавлялись). Из-за ограничения Freemium в `1 поток` сессии `>= 3` команд проводятся в разнесённых слотах (после прогона готового [`load_test_3_accounts.py`](../scripts/load_test_3_accounts.py) против живого PERS на VPS до `9.12`). `PostgreSQL`, multi-worker, `SSE` и `Cloud.ru` (условный резерв) вынесены в **Post-MVP**.
+   - **Резервный режим защиты:** локальный стенд с тем же API и `LLM_PROVIDER=mock` (инструкция VPS-деплоя — в [`deploy/README.md`](../../deploy/README.md)). *(Секретные детали сервера в публичный Git не помещаются.)*
 
 ---
 
@@ -360,19 +253,20 @@ backend/
 
 **Выполнено (05.12.2026 — Экватор):**
 - **Этап 0 (`PERS-spike`):** подтверждены на `Python 3.14.7 + httpx 0.29.0` + CA Минцифры OAuth `:9443`, `api.giga.chat/v1`, нативный `functions` + `json_schema`, кэш `X-Session-ID` (~94.5%), `GIGACHAT_CANCEL_COOLDOWN_SEC = 2.0` и дедлайн `60 с`. В кабинете Freemium доступно ~365M токенов (`Ultra` 50M, `Max` ~25M, `Pro` ~40M, `Lite` ~250M), строго `1 поток`.
-- **Этап 1 (`Stage 1` «База»):** реализованы `21` HTTP-операция на `16` путях (`contracts/openapi.json`), `9` таблиц SQLite WAL, `seed.py`, `MockLLMProvider`, `43` теста `pytest`, `2x Hurl smoke`, а также UI-прототип в `frontend/` и синхронизация правил агентов.
+- **Этап 1 (`Stage 1` «База»):** реализованы `21` HTTP-операция на `16` путях (`contracts/openapi.json`), `9` таблиц SQLite WAL, `seed.py`, `MockLLMProvider`, `43` теста на момент Экватора (`54` `pytest` после `PR #63`), `2x Hurl smoke`, а также UI-прототип в `frontend/` и синхронизация правил агентов.
 
-### Волна 1 (`6–9 декабря`) — Сквозная связка на VPS, живой PERS, цитаты и CI
-1. **Стыковка Vite SPA + VPS + CI:** подключить `frontend/src/` к `/api/v1` (по чеклисту §6.1: сперва на локальном `mock`), настроить `.github/workflows/ci.yml` (`ruff`, `mypy`, `pytest` на `mock`, `frontend npm run build`), развернуть Docker (`Python 3.12`) + **Caddy** single-origin (`>= 90s`, `--workers 1`, лимиты `/auth/*`, `REGISTRATION_ENABLED`/allowlist, дневной бюджет ходов).
-2. **Живой `AgentRunner` (`app/agent/` + `gigachat.py` + `gateway.py` + `prompts.py`):** цикл `max_model_requests = 3`, дедлайн `60 с`, `Semaphore(1)`, cooldown `2.0s`, read-tools `get_materials` (по коду) и `get_artifact` с nonce-обёртками, нормализованная **slice-проверка цитат** по фактически переданному снимку, `agent_runs` + редактированные `agent_steps` в `messages.meta_json`, структурированные JSON-логи задержек/`429`, `test_gigachat_oauth.py` (`MockTransport`) и slice-тесты парсера.
-3. **Промпты v2.1 + замеры PERS до 9 декабря:** перенести канон из `ai/prompts/` в `backend/data/prompts/` с одним базовым стилем `teach` (1 шаг за ход, починка пробела, без мета-болтовни про методику). Провести сравнительный замер **`GigaChat-2-Pro` vs 1 кандидат (`GigaChat-3-Ultra` или `GigaChat-2-Max`)** и **стресс-тест 3 одновременных ходов с разных аккаунтов на VPS** (плюс длинный материал, отмена и повтор после F5).
+### Волна 1 (`6–9 декабря`) — Живой PERS, цитаты, CI и VPS-контур
+- [ ] **Пункт 1 — Живой `AgentRunner` + `GigaChat PERS` + промпты `v2.1` + живые замеры до 9 декабря:** подключить `app/agent/` + `gigachat.py` + `gateway.py` + `prompts.py` (цикл `max_model_requests = 3`, дедлайн `60 с`, `Semaphore(1)`, cooldown `2.0s`, read-tools `get_materials` по коду и `get_artifact` с nonce-обёртками, нормализованная slice-проверка цитат по фактически переданному снимку, `agent_runs` + редактированные `agent_steps` в `messages.meta_json`, `test_gigachat_oauth.py` на `MockTransport` и slice-тесты парсера). Перенести канон из `ai/prompts/` в `backend/data/prompts/` с базовым стилем `teach`, провести сравнительный замер **`GigaChat-2-Pro` vs 1 кандидат (`GigaChat-3-Ultra` или `GigaChat-2-Max`)** и прогнать готовый `backend/scripts/load_test_3_accounts.py` против живого PERS на VPS (плюс длинный материал, отмена и повтор после F5). *(Стыковка Vite SPA с `/api/v1` перенесена на конец Волны 2 до заморозки `13.12`.)*
+- [x] **Пункт 2 (выполнено — `PR #62`, `703c8e5`) — GitHub Actions CI:** настроен `.github/workflows/ci.yml` (`backend` на Python 3.12: `ruff format --check`, `ruff check`, `mypy --strict`, `pytest`; `frontend` на Node 22.14: `npm ci` + `npm run build`; официальные actions на SHA-пинах, без `paths`-фильтра, `permissions: contents: read`) и `backend/requirements-dev.txt`.
+- [x] **Пункт 3 (выполнено — `PR #63`, `e44976d`) — VPS guardrails, Docker/Caddy single-origin и нагрузочный скрипт 3 аккаунтов:** реализованы общий Argon2-семафор (`429 AUTH_BUSY`, `asyncio.shield` + drain в `lifespan`), дневной UTC-бюджет ходов в `BEGIN IMMEDIATE` по статусам `running` + `succeeded` (`429 LLM_BUDGET_EXCEEDED`, сбои `failed` квоту не расходуют), структурированное JSON-логирование с 16-ключевым allowlist и маскированием (`test_vps_guardrails.py`: +11 TDD-тестов → `54 pytest`), конфиги Docker + Caddy для VPS (`.dockerignore`, `deploy/`) и скрипт `backend/scripts/load_test_3_accounts.py` (проверен на локальном `mock`; `REGISTRATION_ENABLED` / allowlist и per-IP лимитер сознательно не включались).
 
-### Волна 2 (`10–13 декабря`, заморозка 13.12) — Стабилизация, сухой пилот и отобранные дополнения
-1. **Alembic до изменения схемы:** подключить `Alembic` (baseline-миграция, проверка и на чистой БД, и на копии базы Stage 1).
-2. **Приоритетные дополнения (после стабильной работы Волны 1):**
-   - опциональное поле `rationale` («Почему это решение?») при `apply_draft` *(тело запроса остаётся опциональным, запись на `artifact_versions`, повтор не перезаписывает)*;
-   - только после зелёной репетиции основного пути: ручной CRUD `backlog_items` (`executor: human | agent`, `executor_reason`, без агентного `upsert_items`) + идемпотентный детерминированный `POST /projects/{id}/backlog/{item_id}/agent-brief` и, при запасе времени, on-demand SMARTER-критик (`POST .../smarter/assess`) вне чата.
-3. **Живой прогон поддерживаемых evals (`evals/run.py`) и подготовка пилота:** прогнать на живом PERS поддерживаемые сценарии (`E01`, `E02`, `E04`, `E05`, адаптированный анти-спойлер на ИКР/SMARTER), детерминированные `E09`/`E10` в `pytest` (`E03`/`E06`/`E07`/`E08` — вне объёма 19.12); подготовить **протокол замера** с тремя явными числителями/знаменателями и учётом ошибок/таймаутов.
+### Волна 2 (`10–13 декабря`, заморозка 13.12) — Стабилизация, сухой пилот, дополнения и стыковка фронта
+- [ ] **1. `Alembic` до изменения схемы:** подключить `Alembic` (baseline-миграция, проверка и на чистой БД, и на копии базы Stage 1).
+- [ ] **2. Приоритетные дополнения (после стабильной работы Пункта 1 Волны 1):**
+  - опциональное поле `rationale` («Почему это решение?») при `apply_draft` *(тело запроса остаётся опциональным, запись на `artifact_versions`, повтор не перезаписывает)*;
+  - только после зелёной репетиции основного пути: ручной CRUD `backlog_items` (`executor: human | agent`, `executor_reason`, без агентного `upsert_items`) + идемпотентный детерминированный `POST /projects/{id}/backlog/{item_id}/agent-brief` и, при запасе времени, on-demand SMARTER-критик (`POST .../smarter/assess`) вне чата.
+- [ ] **3. Живой прогон поддерживаемых evals (`evals/run.py`) и подготовка пилота:** прогнать на живом PERS поддерживаемые сценарии (`E01`, `E02`, `E04`, `E05`, адаптированный анти-спойлер на ИКР/SMARTER), детерминированные `E09`/`E10` в `pytest` (`E03`/`E06`/`E07`/`E08` — вне объёма 19.12); подготовить **протокол замера** с тремя явными числителями/знаменателями и учётом ошибок/таймаутов.
+- [ ] **4. Стыковка `frontend` (Vite SPA) с `/api/v1` (перенесено из Волны 1 на конец Волны 2, до заморозки `13.12`):** подключить `frontend/src/` к REST API по чеклисту §6.1 (сперва проверка на локальном `mock`, затем на живом PERS через VPS/Caddy, без тихого фолбэка в `localStorage`) и закрыть сквозной браузерный сценарий к гейту `13.12`.
 - **Go/No-Go Гейт на 13 декабря (заморозка релиза перед пилотом):**
   1. Весь клиентский сценарий Stage 1 (вход → проект → онбординг → `M01` → ИКР/План/SMARTER → ход → `apply` → F5) проходит в браузере через VPS.
   2. Живой `GigaChat PERS` выдаёт применимый черновик с проверенной цитатой по снимку.
