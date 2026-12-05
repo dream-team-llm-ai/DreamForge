@@ -177,3 +177,10 @@
   - выполнена повторная синхронизация всех веток (`main`, `dev/backend`, `dev/docs`, `dev/frontend`) без затрагивания `frontend/`.
 - Изменены контракты/решения: обновлена описательная сноска экранов Figma в [contracts/backend-ai.md](../../contracts/backend-ai.md) и [ADR 0005](../../docs/decisions/0005-llm-json-contract-and-providers.md); HTTP-контракт [contracts/openapi.json](../../contracts/openapi.json) не менялся.
 - Дальше: связка Vite SPA с `/api/v1` и реализация `AgentRunner` + `GigaChat PERS` в **Sprint 1**.
+
+## 2026-12-05 (согласование инструкций ИИ-агентов для Sprint 1–3 и фиксация UI в main) — maint/sync-agents-protocol / dev/backend — Agent: antigravity (оператор: @Gupkagrop)
+- Сделано:
+  - зафиксирован UI этапа 1 из `dev/frontend` в `main` (`PR #59`, без конфликтов) с полной синхронизацией всех 4 веток;
+  - через мейнтейнерский PR актуализированы и согласованы инструкции для ИИ-агентов (`Antigravity`, `Codex`, `Claude Code`, `Cursor`) на этап Sprint 1–3: [AGENTS.md](../../AGENTS.md) (§4 протокол интеграции `backend ↔ frontend ↔ ai` и актуальный стек), [contracts/README.md](../../contracts/README.md), [backend/AGENTS.md](../../backend/AGENTS.md), [frontend/AGENTS.md](../../frontend/AGENTS.md), [frontend/README.md](../../frontend/README.md), [ai/AGENTS.md](../../ai/AGENTS.md), [ai/README.md](../../ai/README.md) и [.cursor/rules/dreamforge.mdc](../../.cursor/rules/dreamforge.mdc).
+- Изменены контракты/решения: в [contracts/README.md](../../contracts/README.md) добавлен [contracts/openapi.json](../../contracts/openapi.json) и правило обратной совместимости `/api/v1` (схемы самого `openapi.json` не менялись).
+- Дальше: старт стыковки Vite SPA с локальным Stage 1 API (`LLM_PROVIDER=mock`) на `dev/frontend` и реализация Sprint 1 (`AgentRunner` + `GigaChat PERS`, `backlog`, VPS/Caddy) на `dev/backend`.

@@ -36,9 +36,17 @@
 - **Участники без ИИ:** от них **не требуются** Conventional Commits, `team/status/*.md` и скрипты — учитывай их работу в веб-правках или перенесённую из чата/Miro наравне с агентской.
 - **GitHub CLI (`gh`):** используется опционально для PR (если не установлен — выдай человеку готовый текст PR для создания на сайте).
 - **Совместные файлы:** `contracts/` правит только указанный в шапке редактор (отдельным коммитом), остальные предлагают через PR/чат. `docs/decisions/` оформляются по `0000-template.md` через PR.
-- **Код:** пишется только после принятия ADR о стеке соответствующей роли.
+- **Код:** пишется в `backend/` и `frontend/` по стеку из §5; новые ADR оформляются в `docs/decisions/` по `0000-template.md`.
 
-## 4. Стек
+## 4. Протокол интеграции (`backend ↔ frontend ↔ ai`)
 
-- **Backend:** принят [ADR 0002](docs/decisions/0002-backend-stack.md) — `Python 3.12+`, `FastAPI`, `Pydantic v2`, `SQLAlchemy`, `SQLite (WAL)`, `pwdlib[argon2]`, `PyJWT`, `REST + SSE`, `OpenAI-compatible API`.
-- **Frontend и AI-модель:** выбираются в Sprint 0 (ADR `0003` и ADR `0004`).
+- **Contract-first (`/api/v1`):** канон HTTP DTO — [contracts/openapi.json](contracts/openapi.json) (`backend` экспортирует из кода отдельным коммитом `docs(contracts): ...`); контракт агента — [contracts/backend-ai.md](contracts/backend-ai.md); карта экранов — [contracts/ui-sitemap.md](contracts/ui-sitemap.md).
+- **Обратная совместимость и порядок PR:** правки в `/api/v1` обратно совместимы (сначала сервер поддерживает новый формат, потом мигрирует клиент). Если задача `frontend` зависит от нового API — первым вливается совместимый PR `dev/backend → main`, затем `dev/frontend` делает `git merge origin/main` и вливает UI-PR (до мерджа API экран можно верстать на временной фикстуре).
+- **Локальная стыковка без тихого фолбэка:** для повседневной работы `frontend` подключается к локальному `backend` в режиме `LLM_PROVIDER=mock` (`seed.py` + `uvicorn --workers 1`, см. [backend/README.md](backend/README.md)) через Vite proxy `/api → http://127.0.0.1:8000` (таймаут клиента `>= 75 с`, сервер `60 с`, Caddy `>= 90 с`). **Запрещён** автоматический откат на `localStorage` при ошибке API; локальные моки — только для изолированной вёрстки ещё не выпущенных модулей.
+- **Приёмка спринта:** в конце каждого спринта `main` должен собираться и проходить сквозной сценарий показа через реальный HTTP API (локально и на VPS).
+
+## 5. Стек и текущий этап
+
+- **Backend (`Stage 1` готов):** [ADR 0002](docs/decisions/0002-backend-stack.md) + проект [ADR 0005](docs/decisions/0005-llm-json-contract-and-providers.md) — `Python 3.12+`, `FastAPI`, `Pydantic v2`, `SQLAlchemy 2.x (async)`, `SQLite WAL`, `pwdlib[argon2]`, `PyJWT`, `JSON-first + AgentRunner` (`httpx==0.29.0`, `GigaChat PERS` в Sprint 1 → `SSE` в Sprint 2 → `Cloud.ru` + `PostgreSQL` в Sprint 3).
+- **Frontend (`Stage 1` UI готов):** `React 19`, `TypeScript 5.9`, `Vite 7` (SPA, `frontend/package.json`; оформить `ADR 0003`); чеклист стыковки с `/api/v1` — [backend/docs/backend-architecture-and-plan.md](backend/docs/backend-architecture-and-plan.md) (раздел `6.1`).
+- **AI:** `ADR 0004`, канонические промпты `v2.1` и `E01–E10` (`ai/prompts/`, [backend/docs/ai-engineer-package-v2.md](backend/docs/ai-engineer-package-v2.md)).
