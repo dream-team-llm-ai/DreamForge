@@ -474,3 +474,70 @@ def test_parse_list_diff_guard_protects_siblings_and_allows_addition() -> None:
         )
     assert swap_exc.value.status_code == 502
     assert swap_exc.value.code == "LLM_INVALID_JSON"
+
+    # 7. Перестановка [B, A, C, D] при добавлении нового элемента также отклоняется (502),
+    # а одиночная правка + добавление [A, B', C, D] — допускается.
+    extra_d = {
+        "statement": "Гипотеза 4",
+        "verification_method": "Тест",
+        "success_criterion": "80%",
+        "status": "unverified",
+    }
+    append_and_swap = _envelope_json(
+        {
+            "mode": "research_plan",
+            "draft": {
+                "artifact_type": "research_plan",
+                "scope": "field",
+                "target_field": "hypotheses",
+                "target_label": "Гипотезы",
+                "summary": "Добавление с перестановкой",
+                "patch": {
+                    "hypotheses": [
+                        existing_hypotheses[1],
+                        existing_hypotheses[0],
+                        existing_hypotheses[2],
+                        extra_d,
+                    ]
+                },
+            },
+        }
+    )
+    with pytest.raises(AppError) as append_swap_exc:
+        parse_and_validate_envelope(
+            raw_text=append_and_swap,
+            requested_mode="research_plan",
+            read_source_codes=set(),
+            current_artifact_data=current_data,
+        )
+    assert append_swap_exc.value.status_code == 502
+    assert append_swap_exc.value.code == "LLM_INVALID_JSON"
+
+    valid_edit_and_append = _envelope_json(
+        {
+            "mode": "research_plan",
+            "draft": {
+                "artifact_type": "research_plan",
+                "scope": "field",
+                "target_field": "hypotheses",
+                "target_label": "Гипотезы",
+                "summary": "Правка и добавление",
+                "patch": {
+                    "hypotheses": [
+                        existing_hypotheses[0],
+                        b_prime,
+                        existing_hypotheses[2],
+                        extra_d,
+                    ]
+                },
+            },
+        }
+    )
+    parsed_valid = parse_and_validate_envelope(
+        raw_text=valid_edit_and_append,
+        requested_mode="research_plan",
+        read_source_codes=set(),
+        current_artifact_data=current_data,
+    )
+    assert parsed_valid.draft is not None
+    assert len(parsed_valid.draft.patch["hypotheses"]) == 4

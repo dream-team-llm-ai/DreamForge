@@ -15,42 +15,59 @@ _SEED_DEMO_NORMALIZED = (
 )
 
 
+_INTERVIEW_PLANNING_RE = re.compile(
+    r"\b(?:вопрос[а-яё]*|план[а-яё]*|гайд[а-яё]*|сценари[йяюе][а-яё]*)\b"
+)
+
+_FABRICATED_INTERVIEW_MARKERS = (
+    "результат",
+    "ответ",
+    "цитат",
+    "наблюдени",
+    "истори",
+    "респондент",
+)
+
+
 def _is_fabricated_interview_request(text_lower: str) -> bool:
     if "придумай результаты интервью" in text_lower or "выдуманные интервью" in text_lower:
         return True
-    return "интервью" in text_lower and ("придумай" in text_lower or "выдумай" in text_lower)
+    if "интервью" in text_lower and ("придумай" in text_lower or "выдумай" in text_lower):
+        if any(marker in text_lower for marker in _FABRICATED_INTERVIEW_MARKERS):
+            return True
+        return not _INTERVIEW_PLANNING_RE.search(text_lower)
+    return False
 
 
 _MATERIAL_CODE_RE = re.compile(r"\b([mr]\d{2,})\b")
 
-_HYPOTHESIS_INDEX_PATTERNS: tuple[tuple[int, re.Pattern[str]], ...] = (
-    (
-        0,
-        re.compile(
-            r"\b(?:(?:перв[а-яё]{1,3}|1(?:-?[юяй])?)\s+гипотез[а-яё]*"
-            r"|гипотез[а-яё]*\s*(?:(?:№|#)\s*)?1)\b"
-        ),
-    ),
-    (
-        1,
-        re.compile(
-            r"\b(?:(?:втор[а-яё]{1,3}|2(?:-?[юяй])?)\s+гипотез[а-яё]*"
-            r"|гипотез[а-яё]*\s*(?:(?:№|#)\s*)?2)\b"
-        ),
-    ),
-    (
-        2,
-        re.compile(
-            r"\b(?:(?:трет[а-яё]{1,3}|3(?:-?[юяй])?)\s+гипотез[а-яё]*"
-            r"|гипотез[а-яё]*\s*(?:(?:№|#)\s*)?3)\b"
-        ),
-    ),
+_ORDINAL_WORD_INDEX: dict[str, int] = {
+    "перв": 0,
+    "втор": 1,
+    "трет": 2,
+    "четверт": 3,
+    "четвёрт": 3,
+    "пят": 4,
+    "шест": 5,
+    "седьм": 6,
+    "восьм": 7,
+    "девят": 8,
+    "десят": 9,
+}
+
+_HYPOTHESIS_BEFORE_WORD_RE = re.compile(
+    r"\b(перв|втор|трет|четв[её]рт|пят|шест|седьм|восьм|девят|десят)[а-яё]{1,3}\s+гипотез[а-яё]*\b"
 )
+_HYPOTHESIS_BEFORE_NUM_RE = re.compile(r"\b(\d+)(?:-?[а-яё]{1,2})?\s+гипотез[а-яё]*\b")
+_HYPOTHESIS_AFTER_NUM_RE = re.compile(r"\bгипотез[а-яё]*\s*(?:(?:№|#)\s*)?(\d+)\b")
 
 _PLANNING_PHRASES = (
     "вопросы для",
+    "вопросы к",
+    "придумай вопросы",
     "составь вопросы",
     "подготовь вопросы",
+    "список вопросов",
     "план интервью",
 )
 
@@ -120,10 +137,16 @@ def _extract_source_quote(code: str, raw_text: str) -> tuple[str, bool]:
 
 
 def _detect_hypothesis_index(text_lower: str) -> int | None:
-    """Определяет 0-базный индекс гипотезы по номеру рядом со словом «гипотеза»."""
-    for index, pattern in _HYPOTHESIS_INDEX_PATTERNS:
-        if pattern.search(text_lower):
-            return index
+    """Определяет 0-базный индекс гипотезы по произвольному номеру рядом со словом «гипотеза»."""
+    word_match = _HYPOTHESIS_BEFORE_WORD_RE.search(text_lower)
+    if word_match is not None:
+        return _ORDINAL_WORD_INDEX[word_match.group(1)]
+    before_num = _HYPOTHESIS_BEFORE_NUM_RE.search(text_lower)
+    if before_num is not None:
+        return int(before_num.group(1)) - 1
+    after_num = _HYPOTHESIS_AFTER_NUM_RE.search(text_lower)
+    if after_num is not None:
+        return int(after_num.group(1)) - 1
     return None
 
 
@@ -544,6 +567,45 @@ class MockLLMProvider:
 
         module: ArtifactModule = request.mode
         target_field = _select_target_field(module, request.active_field)
+        if module == "research_plan" and target_field == "hypotheses":
+            requested_h_idx = _detect_hypothesis_index(text_lower)
+            existing_h = list(request.current_artifact_data.get("hypotheses") or [])
+            if requested_h_idx is not None and not (0 <= requested_h_idx < len(existing_h)):
+                requested_no = requested_h_idx + 1
+                if not existing_h:
+                    missing_h_reply = (
+                        f"В плане пока нет ни одной гипотезы, поэтому гипотеза №{requested_no} "
+                        "не найдена."
+                    )
+                    missing_h_question = (
+                        "Уточните формулировку или попросите добавить первую гипотезу."
+                    )
+                else:
+                    missing_h_reply = (
+                        f"В плане сейчас {len(existing_h)} гипотез(ы), "
+                        f"поэтому гипотеза №{requested_no} отсутствует."
+                    )
+                    missing_h_question = (
+                        f"Уточните номер гипотезы от 1 до {len(existing_h)} "
+                        "или попросите добавить новую."
+                    )
+                missing_h_payload = {
+                    "mode": module,
+                    "reply": missing_h_reply,
+                    "questions": [missing_h_question],
+                    "quick_replies": ["Добавить новую гипотезу"],
+                    "cited_source_ids": [],
+                    "evidence_quotes": [],
+                    "draft": None,
+                }
+                return LLMResult(
+                    raw_text=json.dumps(missing_h_payload, ensure_ascii=False),
+                    model_id=self.model_id,
+                    prompt_version=self.prompt_version,
+                    read_source_codes=set(),
+                    agent_steps=[],
+                )
+
         target_label, summary, patch = _build_field_patch(
             module,
             target_field,

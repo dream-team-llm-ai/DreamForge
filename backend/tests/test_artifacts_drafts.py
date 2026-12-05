@@ -1371,3 +1371,88 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
         trainer_mod.begin_immediate = orig_begin_imm
 
     assert elapsed_hang < 0.5
+
+    # 15. «Придумай вопросы для интервью» в research_questions не путается с фабрикацией.
+    tok_q, pid_q = await _register_and_create_project(client, email="invent_q@example.com")
+    dlg_q = (
+        await client.get(
+            f"/api/v1/projects/{pid_q}/modules/research_plan/dialog",
+            headers=_headers(tok_q),
+        )
+    ).json()["id"]
+    invent_q_resp = await client.post(
+        f"/api/v1/projects/{pid_q}/dialogs/{dlg_q}/messages",
+        headers=_headers(tok_q),
+        json={
+            "client_message_id": "cm-invent-q",
+            "content": "Придумай вопросы для интервью",
+            "mode": "research_plan",
+            "active_field": "research_questions",
+        },
+    )
+    assert invent_q_resp.status_code == 200
+    assert invent_q_resp.json()["assistant_message"]["draft"] is not None
+    assert (
+        invent_q_resp.json()["assistant_message"]["draft"]["target_field"] == "research_questions"
+    )
+    assert invent_q_resp.json()["assistant_message"]["cited_source_ids"] == []
+
+    fake_answers_resp = await client.post(
+        f"/api/v1/projects/{pid_q}/dialogs/{dlg_q}/messages",
+        headers=_headers(tok_q),
+        json={
+            "client_message_id": "cm-fake-answers",
+            "content": "Придумай ответы на вопросы интервью",
+            "mode": "research_plan",
+            "active_field": "hypotheses",
+        },
+    )
+    assert fake_answers_resp.status_code == 200
+    assert fake_answers_resp.json()["assistant_message"]["draft"] is None
+
+    # 16. Номера гипотез > 3 редактируются по индексу, а несуществующий номер просит уточнения.
+    four_hyps = [
+        {
+            "statement": f"Исходная гипотеза {idx}",
+            "verification_method": "Интервью",
+            "success_criterion": "50%",
+        }
+        for idx in range(1, 5)
+    ]
+    put_four = await client.put(
+        f"/api/v1/projects/{pid_q}/artifacts/research_plan",
+        headers=_headers(tok_q),
+        json={"expected_version": 0, "data": {"hypotheses": four_hyps}},
+    )
+    assert put_four.status_code == 200
+    saved_four = put_four.json()["data"]["hypotheses"]
+
+    edit_h4 = await client.post(
+        f"/api/v1/projects/{pid_q}/dialogs/{dlg_q}/messages",
+        headers=_headers(tok_q),
+        json={
+            "client_message_id": "cm-edit-h4",
+            "content": "Уточни гипотезу 4",
+            "mode": "research_plan",
+            "active_field": "hypotheses",
+        },
+    )
+    assert edit_h4.status_code == 200
+    h4_patch = edit_h4.json()["assistant_message"]["draft"]["patch"]["hypotheses"]
+    assert len(h4_patch) == 4
+    assert h4_patch[:3] == saved_four[:3]
+    assert h4_patch[3]["statement"] != saved_four[3]["statement"]
+
+    missing_h5 = await client.post(
+        f"/api/v1/projects/{pid_q}/dialogs/{dlg_q}/messages",
+        headers=_headers(tok_q),
+        json={
+            "client_message_id": "cm-missing-h5",
+            "content": "Уточни гипотезу 5",
+            "mode": "research_plan",
+            "active_field": "hypotheses",
+        },
+    )
+    assert missing_h5.status_code == 200
+    assert missing_h5.json()["assistant_message"]["draft"] is None
+    assert "№5" in missing_h5.json()["assistant_message"]["reply"]

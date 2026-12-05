@@ -94,13 +94,14 @@ def _validate_list_diff_guard(
         old_keys = [_canonical_json(item) for item in normalized_old]
         new_keys = [_canonical_json(item) for item in normalized_new]
         preserved_in_order = _lcs_length(old_keys, new_keys)
+        retained_total = sum((Counter(old_keys) & Counter(new_keys)).values())
         if preserved_in_order < len(old_value) - 1:
             raise AppError(
                 code="LLM_INVALID_JSON",
                 message="Черновик перезаписал или переставил слишком много элементов списка",
                 status_code=502,
             )
-        if Counter(old_keys) == Counter(new_keys) and new_keys[: len(old_keys)] != old_keys:
+        if preserved_in_order < retained_total:
             raise AppError(
                 code="LLM_INVALID_JSON",
                 message="Черновик нарушил порядок существующих элементов списка",
