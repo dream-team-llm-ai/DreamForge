@@ -9,7 +9,7 @@
   - Пакет для AI-инженера: [docs/ai-engineer-package-v2.md](docs/ai-engineer-package-v2.md)
   - Стек: [ADR 0002](../docs/decisions/0002-backend-stack.md) (принято) + проект [ADR 0005](../docs/decisions/0005-llm-json-contract-and-providers.md) (`JSON-first + AgentRunner + Sber GigaChat PERS → Cloud.ru`, предложено)
   - Согласованный контракт с AI (`backend` + `ai` 05.12): [contracts/backend-ai.md](../contracts/backend-ai.md)
-  - OpenAPI-контракт для frontend (`21` HTTP-операция `/api/v1`): [contracts/openapi.json](../contracts/openapi.json)
+  - OpenAPI-контракт для frontend (`21` операция `/api/v1` Stage 1; расширяется в Волнах 1–2 под `10` требований и `320:3` с обратной совместимостью): [contracts/openapi.json](../contracts/openapi.json)
 
 ## Быстрый старт (Stage 1 — `mock`)
 
@@ -26,9 +26,7 @@
    - `.\backend\.venv\Scripts\ruff.exe check backend`
    - `.\backend\.venv\Scripts\mypy.exe backend\app`
    - `.\backend\.venv\Scripts\mypy.exe backend\scripts\load_test_3_accounts.py`
-   - `.\backend\.venv\Scripts\pytest.exe backend\tests -q` (`54` теста)
-   - `hurl --test backend\tests\smoke.hurl`
-   - `.\scripts\check-scope.ps1`
+   - `pytest` (`54` теста) + `hurl --test backend\tests\smoke.hurl` + `alembic upgrade head` *(обязательно после подключения Alembic `6–7.12`)* + `.\scripts\check-scope.ps1`
 
 > [!NOTE]
-> Инфраструктура CI (`.github/workflows/ci.yml`, `PR #62`) и деплой на VPS (`Docker + Caddy`, `PR #63`) уже готовы: см. [deploy/README.md](../deploy/README.md) и нагрузочный скрипт [`load_test_3_accounts.py`](scripts/load_test_3_accounts.py).
+> Инфраструктура CI (`.github/workflows/ci.yml`, `PR #62`) и деплой на VPS (`Docker + Caddy`, `PR #63`) уже готовы: см. [deploy/README.md](../deploy/README.md) и нагрузочный скрипт [`load_test_3_accounts.py`](scripts/load_test_3_accounts.py). К защите **19.12** в Волнах 1–2 добавляются Alembic (`6–7.12`), команды `5–7` человек, `320:3` и все `10` требований кейса.

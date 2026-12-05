@@ -15,14 +15,14 @@
 - Согласованный контракт с сервером: [contracts/backend-ai.md](../contracts/backend-ai.md) (согласующий — `ai`, редактор — `backend`).
 - Архитектура агента и дорожная карта до защиты **19 декабря**: проект [ADR 0005](../docs/decisions/0005-llm-json-contract-and-providers.md) (`AgentRunner` поверх `httpx==0.29.0`, прямой `Sber GigaChat PERS` к `19.12`; `Cloud.ru` в Post-MVP) и пакет [backend/docs/ai-engineer-package-v2.md](../backend/docs/ai-engineer-package-v2.md).
 
-## Актуальные задачи (`Волны 1–3 до 19.12`)
+## Актуальные задачи (`Волны 1–2 до заморозки 13.12 → защита 19.12`)
 
-- **`prompts/` — единый редакционный канон (SSOT) v2.1** (синхронизируется в runtime-копию `backend/data/prompts/` для Docker/VPS):
-  - базовый педагогический стиль **`teach`** (1 логический шаг за ход, починка пробела понимания до движения дальше, без мета-болтовни про методику; динамические подсказки передаются **вне** `messages[0]` для кэша `X-Session-ID`);
-  - ленивый каталог `available_materials`, инструменты **`get_materials`** (по коду) и **`get_artifact`**, точные дословные `evidence_quotes` и строгий JSON без `propose_draft` (без API-ключей!).
-- **`tests/` и честная матрица `E01–E10`:**
-  - живой прогон на `GigaChat PERS` (**замер до `9.12`**: `GigaChat-2-Pro` vs 1 кандидат `3-Ultra`/`2-Max`): **`E01`**, **`E02`**, **`E04`**, **`E05`** и адаптированный `E08` (анти-«сделай за меня» на ИКР/SMARTER);
-  - детерминированные `pytest` (`E09`, `E10`);
-  - Post-MVP после `19.12`: `E03` (`search_materials`/FTS5), `E06` (`sprint`), `E07` (`project_memory`), `E08` (`Canvas`) и рубрики `R1–R5` для миграции на `Cloud.ru`. Фиксируется наблюдаемый счёт на `k` прогонах.
+- **`prompts/` — единый редакционный канон (SSOT) v2.1 для всех `10` режимов** (синхронизируется в `backend/data/prompts/`):
+  - базовый стиль **`teach`** (1 логический шаг за ход, починка пробела до движения дальше, без мета-болтовни про методику; динамические инструкции смены инструмента и шага — **вне** `messages[0]` для кэша `X-Session-ID`);
+  - добавить отсутствующие промпты для **`canvas`** (`92:422`), **`story_map`** (канон `92:632`), **`research_analysis`** и **`team_review`** (`Daily/Demo/Retro`), а также обновить **`backlog`** (`upsert_items` по `id`+ревизии с предупреждением о дубле заголовка, `executor: human|agent`) и **`sprint`** (численная доступность, `backlog_item_ids`, `implementation_plan`, DoD) по [backend/docs/ai-engineer-package-v2.md](../backend/docs/ai-engineer-package-v2.md);
+  - ленивый каталог `available_materials`, 5 read-tools (**`get_materials`**, **`get_artifact`**, **`get_project_overview`**, **`list_backlog`**, **`get_sprint`**), точные `evidence_quotes` и строгий JSON без `propose_draft` (без API-ключей!).
+- **`tests/` и единый реестр `E01–E12` (покрывает все 10 режимов, `320:3` и команды `5–7` чел.):**
+  - замер до **`9.12`**: `GigaChat-2-Pro` vs `GigaChat-3-Ultra` / `2-Max` + оценка условного Плана B (`Cloud.ru`) на гейте `9.12` (рубрики `R1–R5` + регрессия адаптера);
+  - полный прогон единого канонического реестра **`E01–E12`** до **`13.12`** с фиксацией наблюдаемого счёта на `k` прогонах (`E09`/`E10` в `pytest`; за пределы `19.12` вынесены только `search_materials`/FTS5 и `project_memory`).
 - `docs/decisions/0004-*.md` — сравнение моделей и выбор (`ADR 0004`, из базы `models-comparison.md`).
-- [trainer-concept.md](trainer-concept.md) и `trainer-tasks.md` — обновить схему с устаревшего `LangChain` на `AgentRunner` + `get_materials`/`get_artifact`.
+- [trainer-concept.md](trainer-concept.md) и `trainer-tasks.md` — обновить с `LangChain` на `AgentRunner`, 5 read-tools и 10 режимов.

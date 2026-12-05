@@ -40,6 +40,9 @@ FORWARDED_ALLOW_IPS=172.28.0.10,127.0.0.1
 
 ## 2. Сборка и запуск
 
+> [!IMPORTANT]
+> После подключения **Alembic** в Волне 1 (`6–7.12`) production-деплой на VPS обязан делать резервную копию SQLite и запускать миграцию (`alembic upgrade head`) **отдельным шагом до старта `backend`** — `create_all()` не управляет схемой БД на проде.
+
 Из корня репозитория на VPS, передав внешний `.env` через `--env-file`:
 
 ```bash
@@ -78,6 +81,7 @@ curl -i -sS "https://${DOMAIN}/api/v1/missing"
 docker compose --env-file /etc/dreamforge/prod.env -f deploy/docker-compose.yml up -d --force-recreate backend
 curl -fsS "https://${DOMAIN}/api/v1/health"
 
-# 6. Нагрузочный прогон 3 одновременных аккаунтов (idempotency + HITL apply)
+# 6. Нагрузочные прогоны: smoke 3 аккаунтов, 1 команда (7 аккаунтов) и стресс-тест 15–21 аккаунтов (до 9.12)
 python3 backend/scripts/load_test_3_accounts.py --base-url "https://${DOMAIN}" --accounts 3
+python3 backend/scripts/load_test_3_accounts.py --base-url "https://${DOMAIN}" --accounts 7
 ```
