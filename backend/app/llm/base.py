@@ -1,5 +1,6 @@
 """Базовые типы, DTO и протокол провайдера ИИ-тренера."""
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -29,6 +30,7 @@ class LLMRequest:
     available_materials: list[MaterialCatalogItem] = field(default_factory=list)
     # Используется только провайдером при имитации чтения get_materials, не для системного промпта.
     materials_by_code: dict[str, str] = field(default_factory=dict)
+    load_materials: Callable[[list[str]], Awaitable[dict[str, str]]] | None = None
     current_artifact_data: dict[str, Any] = field(default_factory=dict)
     current_artifact_version: int = 0
     history: list[dict[str, str]] = field(default_factory=list)

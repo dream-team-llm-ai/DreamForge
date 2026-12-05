@@ -613,21 +613,26 @@ async def send_message(
 
                     base_revisions = {"artifact": current_artifact_version}
 
-                    materials = (
-                        await session.scalars(
-                            select(Material)
+                    catalog_rows = (
+                        await session.execute(
+                            select(
+                                Material.code,
+                                Material.title,
+                                Material.kind,
+                                func.length(Material.content),
+                            )
                             .where(Material.project_id == project_id)
                             .order_by(Material.code.asc())
                         )
                     ).all()
                     catalog = [
                         MaterialCatalogItem(
-                            code=mat.code,
-                            title=mat.title,
-                            kind=mat.kind,
-                            chars=len(mat.content),
+                            code=code,
+                            title=title,
+                            kind=kind,
+                            chars=int(chars or 0),
                         )
-                        for mat in materials
+                        for code, title, kind, chars in catalog_rows
                     ]
 
                     all_msgs = (
@@ -649,6 +654,21 @@ async def send_message(
                         history.append({"role": "user", "content": user_item.content})
                         history.append({"role": "assistant", "content": assistant_item.content})
 
+                    async def _load_project_materials(codes: list[str]) -> dict[str, str]:
+                        clean_codes = sorted({c.strip().upper() for c in codes if c.strip()})
+                        if not clean_codes:
+                            return {}
+                        async with session_factory() as read_session:
+                            rows = (
+                                await read_session.execute(
+                                    select(Material.code, Material.content).where(
+                                        Material.project_id == project_id,
+                                        Material.code.in_(clean_codes),
+                                    )
+                                )
+                            ).all()
+                        return {code: content for code, content in rows}
+
                     llm_request = LLMRequest(
                         project_id=project_id,
                         dialog_id=dialog_id,
@@ -657,7 +677,8 @@ async def send_message(
                         active_field=norm_active_field,
                         requested_material_ids=norm_material_ids,
                         available_materials=catalog,
-                        materials_by_code={mat.code: mat.content for mat in materials},
+                        materials_by_code={},
+                        load_materials=_load_project_materials,
                         current_artifact_data=copy.deepcopy(current_artifact_data),
                         current_artifact_version=current_artifact_version,
                         history=history,

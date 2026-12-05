@@ -50,21 +50,37 @@ def _normalize_list_field(
     return raw_items
 
 
-def _lcs_length(left: list[str], right: list[str]) -> int:
-    """Вычисляет длину наибольшей общей подпоследовательности для проверки порядка."""
-    if not left or not right:
-        return 0
-    dp = [0] * (len(right) + 1)
-    for item_l in left:
-        prev = 0
-        for j, item_r in enumerate(right, start=1):
-            cur = dp[j]
-            if item_l == item_r:
-                dp[j] = prev + 1
-            elif dp[j - 1] > dp[j]:
-                dp[j] = dp[j - 1]
-            prev = cur
-    return dp[-1]
+def _compute_prefix_positions(old_keys: list[str], new_keys: list[str]) -> list[int]:
+    """Вычисляет минимальные позиции завершения префиксов old_keys в new_keys за O(N + M)."""
+    m = len(new_keys)
+    pref = [m] * (len(old_keys) + 1)
+    pref[0] = -1
+    j = 0
+    for i, key in enumerate(old_keys):
+        while j < m and new_keys[j] != key:
+            j += 1
+        if j == m:
+            break
+        pref[i + 1] = j
+        j += 1
+    return pref
+
+
+def _compute_suffix_positions(old_keys: list[str], new_keys: list[str]) -> list[int]:
+    """Вычисляет максимальные позиции старта суффиксов old_keys в new_keys за O(N + M)."""
+    m = len(new_keys)
+    suff = [-1] * (len(old_keys) + 1)
+    suff[len(old_keys)] = m
+    j = m - 1
+    for i in range(len(old_keys) - 1, -1, -1):
+        key = old_keys[i]
+        while j >= 0 and new_keys[j] != key:
+            j -= 1
+        if j < 0:
+            break
+        suff[i] = j
+        j -= 1
+    return suff
 
 
 def _validate_list_diff_guard(
@@ -73,7 +89,7 @@ def _validate_list_diff_guard(
     old_value: Any,
     new_value: Any,
 ) -> None:
-    """Защищает непустые списки от усечения или перезаписи соседних элементов."""
+    """Защищает непустые списки от усечения, перестановки или перезаписи соседних элементов."""
     if not isinstance(old_value, list) or len(old_value) == 0:
         return
     if not isinstance(new_value, list):
@@ -93,18 +109,22 @@ def _validate_list_diff_guard(
         normalized_new = _normalize_list_field(module, target_field, new_value)
         old_keys = [_canonical_json(item) for item in normalized_old]
         new_keys = [_canonical_json(item) for item in normalized_new]
-        preserved_in_order = _lcs_length(old_keys, new_keys)
+        pref = _compute_prefix_positions(old_keys, new_keys)
         retained_total = sum((Counter(old_keys) & Counter(new_keys)).values())
-        if preserved_in_order < len(old_value) - 1:
+        if retained_total >= len(old_keys):
+            if pref[len(old_keys)] >= len(new_keys):
+                raise AppError(
+                    code="LLM_INVALID_JSON",
+                    message="Черновик нарушил порядок существующих элементов списка",
+                    status_code=502,
+                )
+            return
+
+        suff = _compute_suffix_positions(old_keys, new_keys)
+        if not any(pref[k] < suff[k + 1] for k in range(len(old_keys))):
             raise AppError(
                 code="LLM_INVALID_JSON",
                 message="Черновик перезаписал или переставил слишком много элементов списка",
-                status_code=502,
-            )
-        if preserved_in_order < retained_total:
-            raise AppError(
-                code="LLM_INVALID_JSON",
-                message="Черновик нарушил порядок существующих элементов списка",
                 status_code=502,
             )
 

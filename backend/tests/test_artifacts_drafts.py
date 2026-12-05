@@ -316,6 +316,7 @@ async def test_failures_retries_and_source_validation(
                 requested_material_ids=request.requested_material_ids,
                 available_materials=request.available_materials,
                 materials_by_code=request.materials_by_code,
+                load_materials=request.load_materials,
                 current_artifact_data=request.current_artifact_data,
                 current_artifact_version=request.current_artifact_version,
                 history=request.history,
@@ -1028,6 +1029,7 @@ async def test_review_regressions_versions_concurrent_apply_history_and_custom_m
                 requested_material_ids=request.requested_material_ids,
                 available_materials=request.available_materials,
                 materials_by_code=request.materials_by_code,
+                load_materials=request.load_materials,
                 current_artifact_data=request.current_artifact_data,
                 current_artifact_version=request.current_artifact_version,
                 history=request.history,
@@ -1456,3 +1458,95 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
     assert missing_h5.status_code == 200
     assert missing_h5.json()["assistant_message"]["draft"] is None
     assert "№5" in missing_h5.json()["assistant_message"]["reply"]
+
+    # 17. «Добавь 2 гипотезы» — это добавление, а «Уточни 2-ю гипотезу» — точечная правка [1].
+    add_count_resp = await client.post(
+        f"/api/v1/projects/{pid_q}/dialogs/{dlg_q}/messages",
+        headers=_headers(tok_q),
+        json={
+            "client_message_id": "cm-add-2-count",
+            "content": "Добавь 2 гипотезы про подписки",
+            "mode": "research_plan",
+            "active_field": "hypotheses",
+        },
+    )
+    assert add_count_resp.status_code == 200
+    add_count_hyp = add_count_resp.json()["assistant_message"]["draft"]["patch"]["hypotheses"]
+    assert len(add_count_hyp) == 5
+    assert add_count_hyp[:4] == saved_four
+
+    edit_2nd_resp = await client.post(
+        f"/api/v1/projects/{pid_q}/dialogs/{dlg_q}/messages",
+        headers=_headers(tok_q),
+        json={
+            "client_message_id": "cm-edit-2nd",
+            "content": "Уточни 2-ю гипотезу",
+            "mode": "research_plan",
+            "active_field": "hypotheses",
+        },
+    )
+    assert edit_2nd_resp.status_code == 200
+    edit_2nd_hyp = edit_2nd_resp.json()["assistant_message"]["draft"]["patch"]["hypotheses"]
+    assert len(edit_2nd_hyp) == 4
+    assert edit_2nd_hyp[0] == saved_four[0]
+    assert edit_2nd_hyp[1]["statement"] != saved_four[1]["statement"]
+    assert edit_2nd_hyp[2:] == saved_four[2:]
+
+    # 18. Ленивая загрузка материалов: upfront materials_by_code пуст, читаются только нужные коды.
+    await client.post(
+        f"/api/v1/projects/{pid_q}/materials",
+        headers=_headers(tok_q),
+        json={"title": "Заметка 1", "kind": "note", "content": "Текст M01 для ленивой проверки"},
+    )
+    await client.post(
+        f"/api/v1/projects/{pid_q}/materials",
+        headers=_headers(tok_q),
+        json={"title": "Интервью 2", "kind": "interview", "content": "Текст R02 только по запросу"},
+    )
+
+    lazy_calls: list[list[str]] = []
+    upfront_dicts: list[dict[str, str]] = []
+
+    class _LazySpyProvider(MockLLMProvider):
+        async def generate(self, request: LLMRequest) -> LLMResult:
+            upfront_dicts.append(dict(request.materials_by_code))
+            orig_loader = request.load_materials
+
+            async def _wrapped_loader(codes: list[str]) -> dict[str, str]:
+                lazy_calls.append(list(codes))
+                assert orig_loader is not None
+                return await orig_loader(codes)
+
+            request.load_materials = _wrapped_loader
+            return await super().generate(request)
+
+    app.state.llm_provider = _LazySpyProvider()
+    try:
+        no_src = await client.post(
+            f"/api/v1/projects/{pid_q}/dialogs/{dlg_q}/messages",
+            headers=_headers(tok_q),
+            json={
+                "client_message_id": "cm-lazy-none",
+                "content": "Начнём обсуждение проекта",
+                "mode": "general",
+            },
+        )
+        assert no_src.status_code == 200
+
+        only_r02 = await client.post(
+            f"/api/v1/projects/{pid_q}/dialogs/{dlg_q}/messages",
+            headers=_headers(tok_q),
+            json={
+                "client_message_id": "cm-lazy-r02",
+                "content": "Уточни гипотезу 1 по R02",
+                "mode": "research_plan",
+                "active_field": "hypotheses",
+            },
+        )
+        assert only_r02.status_code == 200
+        assert only_r02.json()["assistant_message"]["cited_source_ids"] == ["R02"]
+    finally:
+        app.state.llm_provider = MockLLMProvider()
+
+    assert upfront_dicts == [{}, {}]
+    assert lazy_calls == [["R02"]]

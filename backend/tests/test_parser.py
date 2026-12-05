@@ -541,3 +541,32 @@ def test_parse_list_diff_guard_protects_siblings_and_allows_addition() -> None:
     )
     assert parsed_valid.draft is not None
     assert len(parsed_valid.draft.patch["hypotheses"]) == 4
+
+    # 8. Линейная сложность O(N + M) на большом списке (1500 элементов) без квадратичного зависания.
+    import time
+
+    large_goals = [f"Цель исследования #{idx}" for idx in range(1500)]
+    large_appended = [*large_goals, "Цель исследования #1500"]
+    large_payload = _envelope_json(
+        {
+            "mode": "research_plan",
+            "draft": {
+                "artifact_type": "research_plan",
+                "scope": "field",
+                "target_field": "goals",
+                "target_label": "Цели исследования",
+                "summary": "Добавлена цель",
+                "patch": {"goals": large_appended},
+            },
+        }
+    )
+    started_large = time.monotonic()
+    parsed_large = parse_and_validate_envelope(
+        raw_text=large_payload,
+        requested_mode="research_plan",
+        read_source_codes=set(),
+        current_artifact_data={"goals": large_goals},
+    )
+    elapsed_large = time.monotonic() - started_large
+    assert parsed_large.draft is not None
+    assert elapsed_large < 0.5
