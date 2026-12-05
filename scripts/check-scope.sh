@@ -34,23 +34,36 @@ DENY_PREFIXES=()
 case "$BRANCH" in
   dev/*)
     ROLE="${BRANCH#dev/}"
-    LINE="$(grep -E "^${ROLE}:" "$CONF" | tr -d '\r' || true)"
-    if [ -z "$LINE" ]; then echo "scope-guard: роль '$ROLE' не найдена в team/scopes.conf"; exit 1; fi
-    set -f
-    read -r -a RULES <<< "${LINE#*:}"
-    set +f
-    for r in "${RULES[@]}"; do
-      case "$r" in
-        "*") ALLOW_ALL=1 ;;
-        !*) DENY_PREFIXES+=("${r#!}") ;;
-        *) ALLOW_PREFIXES+=("$r") ;;
-      esac
-    done
+    ;;
+  maint/*|dependabot/*)
+    echo "scope-guard: служебная ветка '$BRANCH' — проверяем только секреты и лимит размера."
     ;;
   *)
-    echo "scope-guard: ветка '$BRANCH' не является dev/<роль> — проверяем только секреты и лимит размера."
+    case "${ACTOR_LOGIN:-}" in
+      adoroannegare|shtukaturka228) ROLE="frontend" ;;
+      Gupkagrop) ROLE="backend" ;;
+      salkaroo|kwistren|kirillku-02) ROLE="docs" ;;
+      *)
+        echo "scope-guard: ветка '$BRANCH' не является dev/<роль> — проверяем только секреты и лимит размера."
+        ;;
+    esac
     ;;
 esac
+
+if [ -n "$ROLE" ]; then
+  LINE="$(grep -E "^${ROLE}:" "$CONF" | tr -d '\r' || true)"
+  if [ -z "$LINE" ]; then echo "scope-guard: роль '$ROLE' не найдена в team/scopes.conf"; exit 1; fi
+  set -f
+  read -r -a RULES <<< "${LINE#*:}"
+  set +f
+  for r in "${RULES[@]}"; do
+    case "$r" in
+      "*") ALLOW_ALL=1 ;;
+      !*) DENY_PREFIXES+=("${r#!}") ;;
+      *) ALLOW_PREFIXES+=("$r") ;;
+    esac
+  done
+fi
 
 if [ "$MODE" = "auto" ]; then
   if [ "${CI:-false}" = "true" ]; then
@@ -114,7 +127,7 @@ file_size_bytes() {
 for f in "${FILES[@]}"; do
   [ -z "$f" ] && continue
 
-  # 1. Проверка зоны (только для веток dev/<роль>, включая удаления)
+  # 1. Проверка зоны (когда ROLE определена из dev/<роль> или ACTOR_LOGIN, включая удаления)
   if [ -n "$ROLE" ]; then
     ok=0
     if [ "$ALLOW_ALL" -eq 1 ]; then
