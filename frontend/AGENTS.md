@@ -3,7 +3,7 @@
 > [!NOTE]
 > Правила для агента frontend-разработчика. Дополняют корневой [AGENTS.md](../AGENTS.md). Ветка: `dev/frontend`.
 
-Можно менять: `frontend/`, `contracts/`, `docs/decisions/`, `team/status/frontend.md`.
+Можно менять: всё, кроме `backend/` и `team/status/backend.md` (см. [team/scopes.conf](../team/scopes.conf)).
 
 ## Задачи Sprint 0
 

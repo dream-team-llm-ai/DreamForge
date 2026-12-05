@@ -135,7 +135,7 @@ Backend работает с моделями через единый шлюз (`
 - **Единый дедлайн хода (`LLM_TURN_DEADLINE_S=60`):** ограничивает всё время выполнения хода (включая OAuth `:9443`, `401` refresh, очередь, до `3` логических вызовов агента, локальные инструменты и repair; в `PERS-spike` 2 шага заняли ~3.1 с); таймаут клиента React + Vite ставится `>= 75 с`.
 - **Логические шаги vs транспортный refresh:** бюджет **`max_model_requests = 3`** (1: tool-call, 2: финальный ответ, 3: резервный repair после `validate_draft` при остатке `>= 20 с`). Штатное обновление токена при `401` под `asyncio.Lock` логируется отдельно (`is_auth_call=1`) и **не тратит** лимит 3 шагов, **но входит в общий дедлайн `60 с`**. При `finish_reason="length"` запрашивается новый короткий JSON целиком; при `finish_reason="blacklist"` сразу возвращается `LLM_REFUSED`.
 - **Двухуровневая защита и cooldown отмены:**
-  1. Per-user `asyncio.Lock` → `409 GENERATION_IN_PROGRESS`.
+  1. Повтор активного `client_message_id` → `409 GENERATION_IN_PROGRESS`; конкурентный новый ход того же пользователя (per-user `asyncio.Lock`) → `429 LLM_BUSY` с заголовком `Retry-After`.
   2. Глобальный `Semaphore(1)` для `gigachat` (`Semaphore(16)` для Cloud.ru) → ожидание `<= min(10 с, остаток)`, затем `429 LLM_BUSY` с заголовком `Retry-After`. Локальные чтения БД и `validate_draft` выполняются вне семафора; при отмене запроса `PERS` выдерживается **`GIGACHAT_CANCEL_COOLDOWN_SEC = 2.0`**.
 - **Бюджет и размер контекста:**
   - `API_KEY` / `GIGACHAT_AUTH_KEY` хранятся строго в `.env` на сервере;
@@ -172,7 +172,7 @@ Backend работает с моделями через единый шлюз (`
 
 ### 5.1. Жизненный цикл одного хода
 1. Пользователь пишет в правую панель диалога открытого модуля (поддерживаются несколько диалогов модуля для экрана `130:2` «История» без `UNIQUE(project_id, module_type)`) или в общий чат «ИИ-тренер».
-2. Backend проверяет JWT, владение проектом, уже завершённый ответ по `client_message_id` (строго **до** очереди в LLM!), per-user lock (`409 GENERATION_IN_PROGRESS`), лимиты и глобальный семафор (`429 LLM_BUSY` при занятости > 10 с). Тот же `client_message_id` с другим payload даёт `409 CLIENT_MESSAGE_ID_CONFLICT`.
+2. Backend проверяет JWT, владение проектом, уже завершённый ответ или активный ход по `client_message_id` (`409 GENERATION_IN_PROGRESS`, строго **до** очереди в LLM!), конкурентный новый ход того же пользователя под per-user lock (`429 LLM_BUSY` с `Retry-After`), лимиты и глобальный семафор (`429 LLM_BUSY` при занятости > 10 с). Тот же `client_message_id` с другим payload даёт `409 CLIENT_MESSAGE_ID_CONFLICT`.
 3. В короткой транзакции (закрывается до ожидания LLM!) сохраняется пользовательское сообщение в `messages` и снимается контекст вместе с композитными ревизиями `base_revisions_json` цели (`artifact.current_version`, `projects.backlog_version`, `sprints.version`) и лёгким каталогом `available_materials` (без текстов!).
 4. Агентный runtime (`AgentRunner` поверх `gateway.run_turn()`, дедлайн `60 с`, `max_model_requests = 3`) при необходимости вызывает `get_materials` / `search_materials` / `get_artifact`, локальный `validate_draft` (включая diff-гард списков) и завершает ход.
 5. Парсер извлекает ровно один JSON-объект (`raw_decode`, снятие одной внешней обёртки markdown-блока json и проверка остатка после объекта), валидирует через Pydantic (`AIEnvelope` + схему целевого `mode`), проверяет `response.mode == request.mode`, `cited_source_ids` против **фактически прочитанных в этом ходе материалов** и (для `sprint`) что `backlog_item_ids ⊆ project_backlog`.

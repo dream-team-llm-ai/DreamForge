@@ -1,0 +1,82 @@
+"""Pydantic-схемы запросов и ответов для аутентификации."""
+
+from datetime import datetime
+from typing import Annotated, Literal
+
+from email_validator import EmailNotValidError, validate_email
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, WithJsonSchema, field_validator
+
+
+def _strip_if_str(value: object) -> object:
+    """Обрезает пробелы по краям строкового значения до валидации длины."""
+    return value.strip() if isinstance(value, str) else value
+
+
+def _validate_email_allowing_local(value: str) -> str:
+    """Проверяет формат email (допуская .local для демо-стенда) без ограничения доменов."""
+    stripped = value.strip()
+    local_part, sep, domain = stripped.partition("@")
+    is_local_tld = bool(sep) and domain.lower().endswith(".local") and len(domain) > 6
+    probe = f"{local_part}@{domain[:-6]}.org" if is_local_tld else stripped
+    try:
+        info = validate_email(probe, check_deliverability=False)
+    except EmailNotValidError as exc:
+        raise ValueError("Некорректный адрес электронной почты") from exc
+    if is_local_tld:
+        normalized_domain = info.domain[:-4] + ".local"
+        return f"{info.local_part}@{normalized_domain}".lower()
+    return info.normalized.lower()
+
+
+EmailField = Annotated[
+    str,
+    AfterValidator(_validate_email_allowing_local),
+    WithJsonSchema({"type": "string", "format": "email"}),
+]
+
+
+class RegisterRequest(BaseModel):
+    """Запрос на регистрацию нового пользователя."""
+
+    name: str = Field(min_length=1, max_length=200)
+    email: EmailField
+    password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("name", "email", mode="before")
+    @classmethod
+    def strip_text_fields(cls, value: object) -> object:
+        """Удаляет крайние пробелы у имени и email перед основной валидацией."""
+        return _strip_if_str(value)
+
+
+class LoginRequest(BaseModel):
+    """Запрос на вход по email и паролю."""
+
+    email: EmailField
+    # Ограничиваем длину пароля при входе для защиты от CPU-DoS в Argon2.
+    password: str = Field(min_length=1, max_length=128)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def strip_email(cls, value: object) -> object:
+        """Удаляет крайние пробелы у email перед проверкой формата."""
+        return _strip_if_str(value)
+
+
+class UserOut(BaseModel):
+    """Публичный профиль пользователя без чувствительных полей."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    email: str
+    created_at: datetime
+
+
+class AuthTokenResponse(BaseModel):
+    """Ответ при регистрации или входе с JWT-токеном доступа."""
+
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    user: UserOut

@@ -27,13 +27,25 @@ BRANCH="${ROLE_BRANCH:-${GITHUB_HEAD_REF:-$(git branch --show-current)}}"
 CONF="$ROOT/team/scopes.conf"
 
 ROLE=""
-PREFIXES=()
+RULES=()
+ALLOW_ALL=0
+ALLOW_PREFIXES=()
+DENY_PREFIXES=()
 case "$BRANCH" in
   dev/*)
     ROLE="${BRANCH#dev/}"
-    LINE="$(grep -E "^${ROLE}:" "$CONF" || true)"
+    LINE="$(grep -E "^${ROLE}:" "$CONF" | tr -d '\r' || true)"
     if [ -z "$LINE" ]; then echo "scope-guard: роль '$ROLE' не найдена в team/scopes.conf"; exit 1; fi
-    read -r -a PREFIXES <<< "${LINE#*:}"
+    set -f
+    read -r -a RULES <<< "${LINE#*:}"
+    set +f
+    for r in "${RULES[@]}"; do
+      case "$r" in
+        "*") ALLOW_ALL=1 ;;
+        !*) DENY_PREFIXES+=("${r#!}") ;;
+        *) ALLOW_PREFIXES+=("$r") ;;
+      esac
+    done
     ;;
   *)
     echo "scope-guard: ветка '$BRANCH' не является dev/<роль> — проверяем только секреты и лимит размера."
@@ -105,8 +117,15 @@ for f in "${FILES[@]}"; do
   # 1. Проверка зоны (только для веток dev/<роль>, включая удаления)
   if [ -n "$ROLE" ]; then
     ok=0
-    for p in "${PREFIXES[@]}"; do
-      case "$f" in "$p"*) ok=1; break ;; esac
+    if [ "$ALLOW_ALL" -eq 1 ]; then
+      ok=1
+    else
+      for p in "${ALLOW_PREFIXES[@]}"; do
+        case "$f" in "$p"*) ok=1; break ;; esac
+      done
+    fi
+    for dp in "${DENY_PREFIXES[@]}"; do
+      case "$f" in "$dp"*) ok=0; break ;; esac
     done
     if [ "$ok" -eq 0 ]; then VIOLATIONS+=("$f"); fi
   fi
@@ -151,7 +170,7 @@ FAIL=0
 if [ "${#VIOLATIONS[@]}" -gt 0 ]; then
   echo "scope-guard: роль '$ROLE' изменила файлы вне своей зоны:"
   printf '  - %s\n' "${VIOLATIONS[@]}"
-  echo "Разрешённые пути: ${PREFIXES[*]}"
+  echo "Правила зоны ($ROLE): ${RULES[*]}"
   FAIL=1
 fi
 if [ "${#SECRET_VIOLATIONS[@]}" -gt 0 ]; then
