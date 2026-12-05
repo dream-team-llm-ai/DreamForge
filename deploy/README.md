@@ -58,15 +58,39 @@ ENV_FILE=/etc/dreamforge/prod.env
 COMPOSE="docker compose --env-file ${ENV_FILE} -f deploy/docker-compose.yml"
 TS=$(date -u +%Y%m%dT%H%M%SZ)
 
-# 1. Зафиксируйте тег текущего рабочего образа backend до пересборки и соберите новые образы
-PREV_BACKEND_ID=$($COMPOSE images -q backend | head -n1 || true)
-PREV_BACKEND_TAG=$($COMPOSE config --images | grep -E 'backend' | head -n1 || true)
-if [ -n "${PREV_BACKEND_ID}" ]; then docker tag "${PREV_BACKEND_ID}" dreamforge-backend:rollback; fi
+# 1. Зафиксируйте тег текущего рабочего образа backend и метаданные отката до пересборки
+BACKEND_TAG=$($COMPOSE config --images | grep -E '(^|[-_/])backend(:|$)' | head -n1)
+test -n "${BACKEND_TAG}"
+
+ROLLBACK_IMAGE=""
+if docker image inspect "${BACKEND_TAG}" >/dev/null 2>&1; then
+  ROLLBACK_IMAGE="dreamforge-backend:rollback-${TS}"
+  docker tag "${BACKEND_TAG}" "${ROLLBACK_IMAGE}"
+fi
+
+ROLLBACK_META="${HOME}/.dreamforge-rollback.env"
+BACKUP_PATH="/data/dreamforge.backup-${TS}.sqlite"
+(
+  umask 077
+  printf 'ENV_FILE=%q\nTS=%q\nBACKUP_PATH=%q\nBACKEND_TAG=%q\nROLLBACK_IMAGE=%q\n' \
+    "${ENV_FILE}" "${TS}" "${BACKUP_PATH}" "${BACKEND_TAG}" "${ROLLBACK_IMAGE}" > "${ROLLBACK_META}"
+)
+
 $COMPOSE build
 
 # 2. Остановите запись старого backend, сделайте уникальный UTC-бэкап SQLite и примените миграции (при сбое скрипт прервётся до up)
 $COMPOSE stop backend
-$COMPOSE run --rm --no-deps backend python -c "import sqlite3; src=sqlite3.connect('/data/dreamforge.sqlite'); dst=sqlite3.connect('/data/dreamforge.backup-${TS}.sqlite'); src.backup(dst); dst.close(); src.close()"
+$COMPOSE run --rm --no-deps -e BACKUP_PATH="${BACKUP_PATH}" backend python -c "
+import os, sqlite3
+src_p, dst_p = '/data/dreamforge.sqlite', os.environ['BACKUP_PATH']
+if os.path.isfile(src_p):
+    src, dst = sqlite3.connect(src_p), sqlite3.connect(dst_p)
+    src.backup(dst)
+    dst.close()
+    src.close()
+else:
+    print('Первый деплой: SQLite ещё не создана, бэкап пропущен')
+"
 
 # ТОЛЬКО при разовом переходе существующей БД Stage 1 на Alembic:
 # $COMPOSE run --rm --no-deps backend alembic stamp 0001_stage1_baseline
@@ -74,13 +98,42 @@ $COMPOSE run --rm --no-deps backend python -c "import sqlite3; src=sqlite3.conne
 $COMPOSE run --rm --no-deps backend alembic upgrade head
 $COMPOSE run --rm --no-deps backend alembic check
 
-# При сбое миграции откатите базу ИЗ БЭКАПА И прежний образ backend до повторного запуска:
-# $COMPOSE run --rm --no-deps backend python -c "import sqlite3; src=sqlite3.connect('/data/dreamforge.backup-${TS}.sqlite'); dst=sqlite3.connect('/data/dreamforge.sqlite'); src.backup(dst); dst.close(); src.close()"
-# if [ -n "${PREV_BACKEND_TAG}" ]; then docker tag dreamforge-backend:rollback "${PREV_BACKEND_TAG}"; fi
-# $COMPOSE up -d --no-build backend
-
 # 3. Поднимите сервисы и проверьте статус (выполняется только после успешных upgrade и check)
 $COMPOSE up -d
+$COMPOSE ps
+```
+
+### Откат при сбое миграции
+
+Если `alembic upgrade head` или `alembic check` завершились ошибкой, выполняйте откат в отдельной команде (метаданные берутся из `~/.dreamforge-rollback.env`, поэтому шаг не зависит от переменных прошлой оболочки и останавливается до запуска, если бэкап или прежний образ отсутствуют):
+
+```bash
+set -euo pipefail
+ROLLBACK_META="${HOME}/.dreamforge-rollback.env"
+test -f "${ROLLBACK_META}"
+# shellcheck disable=SC1090
+source "${ROLLBACK_META}"
+
+: "${ENV_FILE:?Отсутствует ENV_FILE в ${ROLLBACK_META}}"
+: "${BACKUP_PATH:?Отсутствует BACKUP_PATH в ${ROLLBACK_META}}"
+: "${BACKEND_TAG:?Отсутствует BACKEND_TAG в ${ROLLBACK_META}}"
+: "${ROLLBACK_IMAGE:?Нет прежнего образа backend для отката — остановка до запуска нового образа}"
+
+docker image inspect "${ROLLBACK_IMAGE}" >/dev/null 2>&1
+COMPOSE="docker compose --env-file ${ENV_FILE} -f deploy/docker-compose.yml"
+
+$COMPOSE stop backend
+docker tag "${ROLLBACK_IMAGE}" "${BACKEND_TAG}"
+$COMPOSE run --rm --no-deps -e BACKUP_PATH="${BACKUP_PATH}" backend python -c "
+import os, sqlite3
+b, d = os.environ['BACKUP_PATH'], '/data/dreamforge.sqlite'
+assert os.path.isfile(b) and os.path.getsize(b) > 0, f'Бэкап не найден или пуст: {b}'
+src, dst = sqlite3.connect(b), sqlite3.connect(d)
+src.backup(dst)
+dst.close()
+src.close()
+"
+$COMPOSE up -d --no-build backend
 $COMPOSE ps
 ```
 

@@ -11,12 +11,13 @@
   - Согласованный контракт с AI (`backend` + `ai` 05.12): [contracts/backend-ai.md](../contracts/backend-ai.md)
   - OpenAPI-контракт для frontend (`29` операций `/api/v1` на Волне 1.1 с 100% обратной совместимостью прежних `21` операций Stage 1; расширяется дальше в Волне 2 до заморозки `11.12`): [contracts/openapi.json](../contracts/openapi.json)
 
-## Быстрый старт (Stage 1 — `mock`)
+## Быстрый старт (Волна 1.1 — `mock`)
 
-1. Подготовь окружение из [`.env.example`](.env.example) в `backend/.env`: задай уникальный `JWT_SECRET` (минимум 32 байта UTF-8, без префиксов `change-me*`/`placeholder*`) и оставь `LLM_PROVIDER=mock` *(для Stage 1 зафиксирован только `mock`; `gigachat` отклоняется на старте до подключения адаптера в Волне 1)*, `LLM_ENV=dev`.
-2. Локально заполни демо-базу («Сканер подписок» + `M01`) и запусти сервер строго в 1 воркер **именно из папки `backend/`** (чтобы корректно импортировался пакет `app` и создавалась локальная относительная БД `./dreamforge.sqlite`):
+1. Подготовь окружение из [`.env.example`](.env.example) в `backend/.env`: задай уникальный `JWT_SECRET` (минимум 32 байта UTF-8, без префиксов `change-me*`/`placeholder*`) и оставь `LLM_PROVIDER=mock` *(для Шага 1.1 активен `mock`; `gigachat` подключается в Шаге 1.2)*, `LLM_ENV=dev`.
+2. Локально примени миграции Alembic, заполни демо-базу («Сканер подписок» + `M01`) и запусти сервер строго в 1 воркер **именно из папки `backend/`** (чтобы корректно импортировался пакет `app` и создавалась локальная относительная БД `./dreamforge.sqlite`):
    ```powershell
    Push-Location backend
+   .\.venv\Scripts\alembic.exe upgrade head
    .\.venv\Scripts\python.exe -m app.seed
    .\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000 --workers 1
    ```
