@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from typing import Any
 
 from app.core.errors import AppError
 
@@ -15,6 +16,8 @@ class RuntimeLocks:
     user_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
     apply_draft_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     llm_semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
+    argon2_semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
+    shielded_tasks: set[asyncio.Task[Any]] = field(default_factory=set)
 
     def get_user_lock(self, user_id: str) -> asyncio.Lock:
         """Возвращает или лениво создаёт блокировку для указанного пользователя."""
