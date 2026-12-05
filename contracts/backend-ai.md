@@ -5,7 +5,7 @@
 
 ## Провайдеры и подключение к модели
 
-Настройки провайдеров хранятся строго в `.env` на backend (никогда не попадают на frontend и в Git). На Этапе 1 используется конфигурация **`gigachat` (прямой Sber PERS) + `mock`**; `openai_compat` (Cloud.ru) подключается заменой одного адаптера `LLMProvider` на Этапе 2 (Финал):
+Настройки провайдеров хранятся строго в `.env` на backend (никогда не попадают на frontend и в Git). На **Stage 1 (`mock`-база к Экватору)** активен только `mock`-провайдер (`LLM_PROVIDER=gigachat` отклоняется на старте); в **Sprint 1** подключается живой **`gigachat` (прямой Sber PERS)**, а `openai_compat` (Cloud.ru) подключается заменой одного адаптера `LLMProvider` к Финалу:
 
 1. **`gigachat` (прямой REST `https://api.giga.chat/v1`, без `LangChain` и `gigachat` SDK):**
    - OAuth 2.0: `POST https://ngw.devices.sberbank.ru:9443/api/v2/oauth` (`Authorization: Basic <GIGACHAT_AUTH_KEY>`, `RqUID`, `scope=GIGACHAT_API_PERS`, 10 req/s, токен 30 мин; в `PERS-spike` подтверждено: `200 OK`, `356 мс`, `expires_at` = 13 цифр в **миллисекундах**, обновление за 90 с под `asyncio.Lock` + штатный `401` refresh без траты лимита 3 шагов, **но с вхождением в общий дедлайн `60 с`**).
@@ -28,7 +28,7 @@
   - `current_artifact`: текущее состояние открытого артефакта и `version`;
   - `backlog_items`: текущие задачи бэклога (передаётся для `backlog` и `sprint`);
   - `related_artifacts_summary`: краткие выжимки заполненных этапов проекта;
-  - `available_materials`: **лёгкий каталог** доступных материалов (`[{"id": "M01", "title": "...", "tags": [...], "chars": 2410}]`) **без полных текстов** — тексты загружаются только по решению агента через `get_materials` / `search_materials`;
+  - `available_materials`: **лёгкий каталог** доступных материалов (`{"code": "M01", "title": "...", "kind": "note", "chars": 2410}` на Stage 1; в Sprint 1 добавляются `id`/`tags`) **без полных текстов** — тексты загружаются только по решению агента через `get_materials` / `search_materials` (живой цикл с per-turn nonce-обёртками подключается в Sprint 1);
   - `history`: последние до `12` завершённых сообщений диалога;
   - `user_message`: текущее сообщение пользователя (до `4000` символов).
 
@@ -70,12 +70,12 @@
 
 | Режим | Этап | Назначение |
 |---|---|---|
-| `general` | **Экватор 05.12** | Стартовый чат: идея, маршрут PDLC, ответы по методикам (`draft: null`) |
-| `ikr` | **Экватор 05.12** | 3 уровня ИКР + воронка ИКР |
-| `research_plan` | **Экватор 05.12** | 6 разделов плана исследования по Figma `92:212` (поля `methods` и `status` опциональны для совместимости) |
-| `smarter` | **Экватор 05.12** | 7 критериев (`S, M, A, R, T, E, R`; `final_statement` опционально) |
-| `backlog` / `canvas` / `story_map` | **Экватор (`?`, 1 из 3 — рек. `backlog`) → Финал** | Формирование бэклога (с `epic`, `story_points`/`estimate_hours`), Lean Canvas (9 блоков) или USM |
-| `sprint` | **Экватор 05.12 (при подтверждении п.8)** | Цель, сроки, доступность, привязка `backlog_item_ids`, план реализации с ИИ, DoD |
+| `general` | **Stage 1 (`mock`, готово)** | Стартовый чат: идея, маршрут PDLC, ответы по методикам (`draft: null`) |
+| `ikr` | **Stage 1 (`mock`, готово)** | 3 уровня ИКР + воронка ИКР |
+| `research_plan` | **Stage 1 (`mock`, готово)** | 6 разделов плана исследования по Figma `92:212` (поля `methods` и `status` опциональны для совместимости) |
+| `smarter` | **Stage 1 (`mock`, готово)** | 7 критериев (`S, M, A, R, T, E, R`; `final_statement` опционально) |
+| `backlog` / `canvas` / `story_map` | **Sprint 1–2 (по выбору `?` — рек. `backlog`)** | Формирование бэклога (с `epic`, `story_points`/`estimate_hours`), Lean Canvas (9 блоков) или USM |
+| `sprint` | **Sprint 2 (при подтверждении п.8)** | Цель, сроки, доступность, привязка `backlog_item_ids`, план реализации с ИИ, DoD |
 | `research_analysis`, `team_review` | **Вне Экватора (Финал при подтверждении)** | Анализ заметок со ссылками `R01`/`R02` и встречи Daily/Demo/Retro |
 
 *(Подробные JSON-схемы `draft.patch` по всем 14 фреймам Figma 1280 + 4 фреймам 1440 зафиксированы в [backend/docs/ai-engineer-package-v2.md](../backend/docs/ai-engineer-package-v2.md), а тексты системных промптов и тесты `T01–T09` размещены в [backend/data/prompts/](../backend/data/prompts/).)*
@@ -85,10 +85,11 @@
 - **Единый дедлайн хода (`LLM_TURN_DEADLINE_S=60`) и бюджет шагов (`max_model_requests = 3`):** ограничивает всё время выполнения хода (включая OAuth `:9443`, `401` refresh, ожидание очереди `Semaphore(1)`, до 3 логических вызовов модели, локальные инструменты и repair; по замерам `PERS-spike` 2 шага на `GigaChat-2-Pro` заняли ~3.1 с). Клиентский таймаут React + Vite ставится **`>= 75` с**, прокси Caddy **`>= 90` с**.
 - **Ретраи и repair:** в пределах `max_model_requests = 3` (`1` tool-call, `2` финал, `3` repair при остатке `>= 20` с) допускается `1` repair при невалидном JSON или ошибке `validate_draft`; `retries=0` в транспорте; штатное обновление OAuth `401` под `asyncio.Lock` логируется отдельно (`is_auth_call=1`), **не расходует** лимит 3 логических шагов, **но входит в общий дедлайн `60 с`**. При `finish_reason="length"` запрашивается новый короткий JSON целиком; при `finish_reason="blacklist"` сразу возвращается `LLM_REFUSED`.
 - **Защита от дублей, гонок и сбоев:**
-  - проверка уже готового ответа по `client_message_id` выполняется **до** очереди в LLM; тот же `client_message_id` с другим payload → `409 CLIENT_MESSAGE_ID_CONFLICT`; при `409 GENERATION_IN_PROGRESS` (после F5) React переходит на polling `GET /dialogs/{id}` каждые `2` с;
+  - проверка уже готового ответа по `client_message_id` выполняется **до** очереди в LLM; тот же `client_message_id` с другим payload → `409 CLIENT_MESSAGE_ID_CONFLICT`; повтор уже записанного `client_message_id` в активном статусе `running` (например, после F5) → `409 GENERATION_IN_PROGRESS`, после чего React переходит на polling `GET /dialogs/{id}` каждые `2` с и различает `running` vs `failed` по `TurnOut.run_status`;
+  - новый запрос пользователя (не принятый ранее ход, например из второй вкладки), пришедший во время активной генерации другого хода того же пользователя → `429 LLM_BUSY` с заголовком `Retry-After` (без перевода в polling несуществующего хода);
   - композитный снимок `base_revisions_json` (например `{"artifact": 2}` или `{"sprint": 1, "backlog": 4}`) снимается строго **при сборке контекста**, а захват `pending → applying` и запись результата при `POST .../drafts/{draft_id}/apply` выполняются в **одной транзакции (`BEGIN IMMEDIATE`)** (`409 DRAFT_STALE` при конфликте).
 - **Конкурентность, контекст и бюджет:**
-  - per-user `asyncio.Lock` → `409 GENERATION_IN_PROGRESS`;
+  - per-user `asyncio.Lock` → `429 LLM_BUSY` (для нового конкурирующего запроса) vs `409 GENERATION_IN_PROGRESS` (для повтора уже сохранённого `client_message_id` в `running`);
   - глобальный `Semaphore(1)` для `gigachat` (`Semaphore(16)` для Cloud.ru) → ожидание `<= min(10 с, остаток)`, затем `429 LLM_BUSY` с `Retry-After`; после `asyncio.CancelledError` выдерживается `GIGACHAT_CANCEL_COOLDOWN_SEC = 2.0`;
   - вход `<= 4000` символов, история `<= 12` сообщений, промпт `<= 8k` токенов, `max_tokens ~1500` (~`4.8` симв./токен на русском по замеру `PERS-spike`);
   - аудит трасс в `agent_runs` / `agent_steps` / `ai_call_logs` (OTel GenAI + кэш `precached_prompt_tokens`) и eval-гейт `E01–E10`: **100%** на `E02/E04/E09/E10`; на траекториях — **`3/3` в PR (`k=3`)** и **`>= 9/10` перед миграцией на Cloud.ru (`k=10`, оценка `p >= 95%`, `pass^3 >= 85%`)**.
