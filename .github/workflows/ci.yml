@@ -35,7 +35,12 @@ jobs:
       - name: Lint
         run: ruff check .
       - name: Typecheck
-        run: mypy app
+        run: mypy app scripts/load_test_3_accounts.py
+      - name: Check Alembic migrations
+        run: |
+          ALEMBIC_DATABASE_URL="sqlite:///./_ci_alembic_check.sqlite" alembic upgrade head
+          ALEMBIC_DATABASE_URL="sqlite:///./_ci_alembic_check.sqlite" alembic check
+          rm -f _ci_alembic_check.sqlite*
       - name: Tests
         run: python -m pytest -q -x
 

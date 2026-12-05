@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from app.core.errors import AppError
-from app.llm.parser import parse_and_validate_envelope
+from app.llm.parser import _validate_list_diff_guard, parse_and_validate_envelope
 
 
 def _envelope_json(overrides: dict[str, Any] | None = None) -> str:
@@ -542,11 +542,16 @@ def test_parse_list_diff_guard_protects_siblings_and_allows_addition() -> None:
     assert parsed_valid.draft is not None
     assert len(parsed_valid.draft.patch["hypotheses"]) == 4
 
-    # 8. Линейная сложность O(N + M) на большом списке (1500 элементов) без квадратичного зависания.
+    # 8. O(N + M) diff-guard на 1500 элементах и лимит Pydantic (> 50 целей) -> 502.
     import time
 
     large_goals = [f"Цель исследования #{idx}" for idx in range(1500)]
     large_appended = [*large_goals, "Цель исследования #1500"]
+    started_large = time.monotonic()
+    _validate_list_diff_guard("research_plan", "goals", large_goals, large_appended)
+    elapsed_large = time.monotonic() - started_large
+    assert elapsed_large < 0.5
+
     large_payload = _envelope_json(
         {
             "mode": "research_plan",
@@ -560,16 +565,15 @@ def test_parse_list_diff_guard_protects_siblings_and_allows_addition() -> None:
             },
         }
     )
-    started_large = time.monotonic()
-    parsed_large = parse_and_validate_envelope(
-        raw_text=large_payload,
-        requested_mode="research_plan",
-        read_source_codes=set(),
-        current_artifact_data={"goals": large_goals},
-    )
-    elapsed_large = time.monotonic() - started_large
-    assert parsed_large.draft is not None
-    assert elapsed_large < 0.5
+    with pytest.raises(AppError) as large_exc:
+        parse_and_validate_envelope(
+            raw_text=large_payload,
+            requested_mode="research_plan",
+            read_source_codes=set(),
+            current_artifact_data={"goals": large_goals},
+        )
+    assert large_exc.value.status_code == 502
+    assert large_exc.value.code == "LLM_INVALID_JSON"
 
     # 9. Сдвиг соседнего элемента при той же длине [A, B, C] -> [B, X, C] отклоняется (502).
     shifted_same_len = _envelope_json(

@@ -14,7 +14,8 @@ from app.schemas.artifact import (
     compute_artifact_status,
     validate_artifact_data,
 )
-from app.storage.database import begin_immediate, get_owned_project
+from app.services.membership import get_accessible_project
+from app.storage.database import begin_immediate
 from app.storage.models import Artifact, ArtifactVersion, utc_now
 
 
@@ -25,7 +26,7 @@ async def get_artifact(
     module: ArtifactModule,
 ) -> ArtifactOut:
     """Возвращает текущий артефакт модуля или пустой снимок версии 0."""
-    await get_owned_project(session, project_id, owner_id)
+    await get_accessible_project(session, project_id, owner_id)
     stmt = select(Artifact).where(
         Artifact.project_id == project_id,
         Artifact.module_type == module,
@@ -71,15 +72,15 @@ async def persist_artifact_version(
             module_type=module,
             status=new_status,
             current_version=new_version,
-            data_json=copy.deepcopy(validated_data),
+            data_json=validated_data,
         )
         session.add(artifact)
         await session.flush()
     else:
         artifact.status = new_status
         artifact.current_version = new_version
-        # Присваиваем новый словарь, чтобы SQLAlchemy гарантированно отследил изменение JSON.
-        artifact.data_json = copy.deepcopy(validated_data)
+        # Присваиваем новый dict, чтобы SQLAlchemy гарантированно отследил изменение JSON.
+        artifact.data_json = validated_data
         artifact.updated_at = utc_now()
 
     version_row = ArtifactVersion(
@@ -103,7 +104,7 @@ async def put_artifact(
 ) -> ArtifactOut:
     """Атомарно сохраняет артефакт при совпадении expected_version и пишет снимок версии."""
     async with begin_immediate(session_factory) as session:
-        await get_owned_project(session, project_id, owner_id)
+        await get_accessible_project(session, project_id, owner_id)
         stmt = select(Artifact).where(
             Artifact.project_id == project_id,
             Artifact.module_type == module,
@@ -122,7 +123,7 @@ async def put_artifact(
                 },
             )
 
-        artifact, _validated_data = await persist_artifact_version(
+        artifact, validated_data = await persist_artifact_version(
             session,
             project_id=project_id,
             module=module,
@@ -139,5 +140,5 @@ async def put_artifact(
             module_type=module,
             status=artifact.status,
             version=artifact.current_version,
-            data=copy.deepcopy(artifact.data_json),
+            data=validated_data,
         )

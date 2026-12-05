@@ -9,7 +9,7 @@
   - Пакет для AI-инженера: [docs/ai-engineer-package-v2.md](docs/ai-engineer-package-v2.md)
   - Стек: [ADR 0002](../docs/decisions/0002-backend-stack.md) (принято) + проект [ADR 0005](../docs/decisions/0005-llm-json-contract-and-providers.md) (`JSON-first + AgentRunner + Sber GigaChat PERS → Cloud.ru`, предложено)
   - Согласованный контракт с AI (`backend` + `ai` 05.12): [contracts/backend-ai.md](../contracts/backend-ai.md)
-  - OpenAPI-контракт для frontend (`21` операция `/api/v1` Stage 1; расширяется в Волнах 1–2 под `10` требований и `320:3` с обратной совместимостью): [contracts/openapi.json](../contracts/openapi.json)
+  - OpenAPI-контракт для frontend (`29` операций `/api/v1` на Волне 1.1 с 100% обратной совместимостью прежних `21` операций Stage 1; расширяется дальше в Волне 2 до заморозки `11.12`): [contracts/openapi.json](../contracts/openapi.json)
 
 ## Быстрый старт (Stage 1 — `mock`)
 
@@ -24,9 +24,8 @@
 3. Во втором терминале из корня репозитория (пока `uvicorn` из шага 2 запущен) проверь все 7 локальных сенсоров:
    - `.\backend\.venv\Scripts\ruff.exe format --check backend`
    - `.\backend\.venv\Scripts\ruff.exe check backend`
-   - `.\backend\.venv\Scripts\mypy.exe backend\app`
-   - `.\backend\.venv\Scripts\mypy.exe backend\scripts\load_test_3_accounts.py`
-   - `pytest` (`54` теста) + `hurl --test backend\tests\smoke.hurl` + `alembic upgrade head` *(обязательно после подключения Alembic `6–7.12`)* + `.\scripts\check-scope.ps1`
+   - `.\backend\.venv\Scripts\mypy.exe --config-file backend\pyproject.toml backend\app backend\scripts\load_test_3_accounts.py`
+   - `.\backend\.venv\Scripts\pytest.exe backend\tests -q` (`72` теста) + `hurl --test backend\tests\smoke.hurl` + `alembic upgrade head` + `alembic check` + `.\scripts\check-scope.ps1`
 
 > [!NOTE]
 > Инфраструктура CI (`.github/workflows/ci.yml`, `PR #62`) и деплой на VPS (`Docker + Caddy`, `PR #63`) уже готовы: см. [deploy/README.md](../deploy/README.md) и нагрузочный скрипт [`load_test_3_accounts.py`](scripts/load_test_3_accounts.py). К защите **19.12** в режиме **Backend-first** (`6–9.12` Волна 1: Alembic, команды `5–7` человек, `320:3`, живой `PERS` и гейт `9.12` с API/VPS-приёмкой без UI → `10–11.12` все `10` требований кейса и Backend API Freeze) закрывается весь серверный контур, после чего в `11–13.12` выполняется привязка `frontend`.

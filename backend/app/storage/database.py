@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import Depends, Request
-from sqlalchemy import event, select, text, update
+from sqlalchemy import case, event, text, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import (
@@ -18,8 +18,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from app.core.errors import AppError
-from app.storage.models import AgentRun, Base, Project, utc_now
+from app.storage.models import AgentRun, Base, utc_now
 
 
 def create_engine_and_factory(
@@ -28,7 +27,12 @@ def create_engine_and_factory(
     """Создаёт AsyncEngine с PRAGMA-настройками SQLite и фабрику AsyncSession."""
     is_sqlite = database_url.startswith("sqlite")
     connect_args: dict[str, Any] = {"isolation_level": None} if is_sqlite else {}
-    engine = create_async_engine(database_url, connect_args=connect_args, echo=False)
+    engine = create_async_engine(
+        database_url,
+        connect_args=connect_args,
+        echo=False,
+        hide_parameters=True,
+    )
 
     if is_sqlite:
 
@@ -39,6 +43,7 @@ def create_engine_and_factory(
             try:
                 cursor.execute("PRAGMA busy_timeout=5000;")
                 cursor.execute("PRAGMA foreign_keys=ON;")
+                cursor.execute("PRAGMA synchronous=NORMAL;")
             finally:
                 cursor.close()
 
@@ -46,13 +51,17 @@ def create_engine_and_factory(
     return engine, session_factory
 
 
-async def init_db(engine: AsyncEngine) -> None:
-    """Включает SQLite WAL вне транзакции записи и создаёт таблицы Stage 1."""
+async def configure_sqlite_wal(engine: AsyncEngine) -> None:
+    """Включает SQLite WAL вне транзакции записи без вызова create_all()."""
     if engine.dialect.name == "sqlite":
         async with engine.connect() as conn:
             autocommit_conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
             await autocommit_conn.execute(text("PRAGMA journal_mode=WAL;"))
 
+
+async def init_db(engine: AsyncEngine) -> None:
+    """Включает SQLite WAL и создаёт таблицы (только для dev/test, не для prod)."""
+    await configure_sqlite_wal(engine)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
@@ -174,31 +183,25 @@ SessionFactoryDep = Annotated[
 ]
 
 
-async def get_owned_project(
-    session: AsyncSession,
-    project_id: str,
-    owner_id: str,
-) -> Project:
-    """Возвращает проект текущего владельца либо 404 NOT_FOUND без раскрытия чужих ID."""
-    stmt = select(Project).where(Project.id == project_id, Project.owner_id == owner_id)
-    project = await session.scalar(stmt)
-    if project is None:
-        raise AppError(code="NOT_FOUND", message="Проект не найден", status_code=404)
-    return project
-
-
 async def reap_stale_runs(
     session: AsyncSession,
     stale_seconds: int,
     now: datetime | None = None,
 ) -> int:
-    """Переводит зависшие запуски running старше stale_seconds в failed с кодом LLM_TIMEOUT."""
+    """Переводит зависшие запуски running (или все при stale_seconds <= 0) в failed LLM_TIMEOUT."""
     current_time = now or utc_now()
-    cutoff = current_time - timedelta(seconds=stale_seconds)
-    stmt = (
-        update(AgentRun)
-        .where(AgentRun.status == "running", AgentRun.created_at < cutoff)
-        .values(status="failed", error_code="LLM_TIMEOUT", finished_at=current_time)
+    stmt = update(AgentRun).where(AgentRun.status == "running")
+    if stale_seconds > 0:
+        cutoff = current_time - timedelta(seconds=stale_seconds)
+        stmt = stmt.where(AgentRun.created_at < cutoff)
+    stmt = stmt.values(
+        status="failed",
+        error_code="LLM_TIMEOUT",
+        model_requests_cnt=case(
+            (AgentRun.model_requests_cnt > 0, AgentRun.model_requests_cnt),
+            else_=1,
+        ),
+        finished_at=current_time,
     )
     result = await session.execute(stmt)
     if isinstance(result, CursorResult):
