@@ -642,6 +642,7 @@
             "type": "string"
           },
           "password": {
+            "maxLength": 128,
             "minLength": 1,
             "title": "Password",
             "type": "string"
@@ -658,6 +659,7 @@
         "description": "Запрос на добавление заметки или транскрипта интервью в проект.",
         "properties": {
           "content": {
+            "maxLength": 100000,
             "minLength": 1,
             "title": "Content",
             "type": "string"
@@ -766,11 +768,13 @@
         "properties": {
           "experience_level": {
             "default": "",
+            "maxLength": 100,
             "title": "Experience Level",
             "type": "string"
           },
           "idea_summary": {
             "default": "",
+            "maxLength": 2000,
             "title": "Idea Summary",
             "type": "string"
           },
@@ -781,6 +785,7 @@
           },
           "team_info": {
             "default": "",
+            "maxLength": 500,
             "title": "Team Info",
             "type": "string"
           }
