@@ -1,7 +1,9 @@
 """Хэширование паролей Argon2, JWT-токены и зависимость текущего пользователя."""
 
+import asyncio
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Any
 
 import jwt
 from fastapi import Depends, Request
@@ -12,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.concurrency import run_in_threadpool
 
 from app.config import Settings
+from app.core.concurrency import RuntimeLocks
 from app.core.errors import AppError
 from app.storage.models import User
 
@@ -20,14 +23,66 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 _WWW_AUTH_HEADERS = {"WWW-Authenticate": "Bearer"}
 
 
-async def hash_password(password: str) -> str:
+async def _run_argon2[T](
+    locks: RuntimeLocks,
+    timeout_s: float,
+    fn: Callable[..., T],
+    *args: Any,
+) -> T:
+    """Выполняет CPU-операцию Argon2 в общем слоте конкурентности с защитой от отмены."""
+    try:
+        async with asyncio.timeout(timeout_s):
+            await locks.argon2_semaphore.acquire()
+    except TimeoutError as exc:
+        raise AppError(
+            code="AUTH_BUSY",
+            message="Сервис аутентификации временно перегружен, повторите позже",
+            status_code=429,
+            headers={"Retry-After": "2"},
+        ) from exc
+
+    try:
+        task: asyncio.Task[T] = asyncio.create_task(run_in_threadpool(fn, *args))
+    except BaseException:
+        locks.argon2_semaphore.release()
+        raise
+
+    locks.shielded_tasks.add(task)
+
+    def _on_done(done_task: asyncio.Task[T]) -> None:
+        locks.shielded_tasks.discard(done_task)
+        locks.argon2_semaphore.release()
+        if not done_task.cancelled():
+            done_task.exception()
+
+    # Регистрируем callback до shield, чтобы слот освобождался строго по завершении потока.
+    task.add_done_callback(_on_done)
+    return await asyncio.shield(task)
+
+
+async def hash_password(
+    password: str,
+    *,
+    locks: RuntimeLocks | None = None,
+    timeout_s: float = 2.0,
+) -> str:
     """Хэширует пароль через Argon2 в пуле потоков без блокировки event loop."""
-    return await run_in_threadpool(_password_hash.hash, password)
+    if locks is None:
+        return await run_in_threadpool(_password_hash.hash, password)
+    return await _run_argon2(locks, timeout_s, _password_hash.hash, password)
 
 
-async def verify_password(password: str, password_hash: str) -> bool:
+async def verify_password(
+    password: str,
+    password_hash: str,
+    *,
+    locks: RuntimeLocks | None = None,
+    timeout_s: float = 2.0,
+) -> bool:
     """Проверяет пароль по Argon2-хэшу в пуле потоков."""
-    return await run_in_threadpool(_password_hash.verify, password, password_hash)
+    if locks is None:
+        return await run_in_threadpool(_password_hash.verify, password, password_hash)
+    return await _run_argon2(locks, timeout_s, _password_hash.verify, password, password_hash)
 
 
 def create_access_token(user_id: str, settings: Settings) -> str:

@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -32,6 +32,20 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     stale_run_seconds: int = Field(default=75, ge=10, le=3600)
     max_body_size_bytes: int = Field(default=1048576, ge=64, le=10485760)
+
+    auth_argon2_max_concurrency: int = Field(default=1, ge=1, le=16)
+    auth_argon2_wait_timeout_s: float = Field(default=2.0, gt=0.0, le=30.0)
+    daily_turn_limit_per_user: int | None = Field(default=100, ge=1, le=100000)
+    daily_turn_limit_global: int | None = Field(default=500, ge=1, le=1000000)
+    log_format: Literal["text", "json"] = "text"
+
+    @field_validator("daily_turn_limit_per_user", "daily_turn_limit_global", mode="before")
+    @classmethod
+    def empty_str_to_none(cls, value: Any) -> Any:
+        """Преобразует пустую или пробельную строку из env в None для отключения лимита."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @field_validator("cors_origins")
     @classmethod

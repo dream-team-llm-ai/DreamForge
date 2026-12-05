@@ -4,13 +4,14 @@ import socket
 from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from fastapi import APIRouter, FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from app.config import Settings
+from app.llm.base import LLMProvider
 from app.main import create_app
 
 
@@ -38,17 +39,30 @@ def test_settings_factory(tmp_path: Path) -> Callable[..., Settings]:
         db_name: str = "test.sqlite",
         max_body_size_bytes: int = 1_048_576,
         cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173",
+        llm_turn_deadline_s: int = 60,
+        stale_run_seconds: int = 75,
+        auth_argon2_max_concurrency: int = 1,
+        auth_argon2_wait_timeout_s: float = 2.0,
+        daily_turn_limit_per_user: int | None = 100,
+        daily_turn_limit_global: int | None = 500,
+        log_format: Literal["text", "json"] = "text",
     ) -> Settings:
         db_path = tmp_path / db_name
         return Settings(
             llm_env="dev",
             llm_provider="mock",
+            llm_turn_deadline_s=llm_turn_deadline_s,
             database_url=f"sqlite+aiosqlite:///{db_path.as_posix()}",
             jwt_secret="test-secret-key-at-least-32-bytes-long",
             jwt_expire_hours=24,
             cors_origins=cors_origins,
-            stale_run_seconds=75,
+            stale_run_seconds=stale_run_seconds,
             max_body_size_bytes=max_body_size_bytes,
+            auth_argon2_max_concurrency=auth_argon2_max_concurrency,
+            auth_argon2_wait_timeout_s=auth_argon2_wait_timeout_s,
+            daily_turn_limit_per_user=daily_turn_limit_per_user,
+            daily_turn_limit_global=daily_turn_limit_global,
+            log_format=log_format,
         )
 
     return _make_settings
@@ -65,6 +79,7 @@ def app_client_factory(
         *,
         settings: Settings | None = None,
         extra_routers: Sequence[APIRouter] = (),
+        llm_provider: LLMProvider | None = None,
         raise_app_exceptions: bool = True,
         db_name: str = "test.sqlite",
         max_body_size_bytes: int = 1_048_576,
@@ -73,7 +88,11 @@ def app_client_factory(
             db_name=db_name,
             max_body_size_bytes=max_body_size_bytes,
         )
-        test_app = create_app(settings=resolved, extra_routers=extra_routers)
+        test_app = create_app(
+            settings=resolved,
+            extra_routers=extra_routers,
+            llm_provider=llm_provider,
+        )
         async with (
             test_app.router.lifespan_context(test_app),
             AsyncClient(
