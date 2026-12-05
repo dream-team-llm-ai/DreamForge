@@ -1550,3 +1550,133 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
 
     assert upfront_dicts == [{}, {}]
     assert lazy_calls == [["R02"]]
+
+    # 19. Неявная ссылка «по результатам интервью» при наличии M01(note)+R02(interview)
+    # выбирает именно R02; при двух интервью (R02 и R03) просит уточнить код без черновика;
+    # при одном только M01 без интервью — не подменяет интервью заметкой M01.
+    implicit_r02 = await client.post(
+        f"/api/v1/projects/{pid_q}/dialogs/{dlg_q}/messages",
+        headers=_headers(tok_q),
+        json={
+            "client_message_id": "cm-implicit-interview",
+            "content": "Уточни гипотезу 1 по результатам интервью",
+            "mode": "research_plan",
+            "active_field": "hypotheses",
+        },
+    )
+    assert implicit_r02.status_code == 200
+    assert implicit_r02.json()["assistant_message"]["draft"] is not None
+    assert implicit_r02.json()["assistant_message"]["cited_source_ids"] == ["R02"]
+
+    await client.post(
+        f"/api/v1/projects/{pid_q}/materials",
+        headers=_headers(tok_q),
+        json={"title": "Интервью 3", "kind": "interview", "content": "Текст второго интервью R03"},
+    )
+    ambiguous_interview = await client.post(
+        f"/api/v1/projects/{pid_q}/dialogs/{dlg_q}/messages",
+        headers=_headers(tok_q),
+        json={
+            "client_message_id": "cm-ambiguous-interview",
+            "content": "Уточни гипотезу 1 по результатам интервью",
+            "mode": "research_plan",
+            "active_field": "hypotheses",
+        },
+    )
+    assert ambiguous_interview.status_code == 200
+    assert ambiguous_interview.json()["assistant_message"]["draft"] is None
+    assert "R02" in ambiguous_interview.json()["assistant_message"]["reply"]
+    assert "R03" in ambiguous_interview.json()["assistant_message"]["reply"]
+
+    tok_note_only, pid_note_only = await _register_and_create_project(
+        client, email="note_only@example.com"
+    )
+    await client.post(
+        f"/api/v1/projects/{pid_note_only}/materials",
+        headers=_headers(tok_note_only),
+        json={"title": "Только заметка", "kind": "note", "content": "Текст только заметки M01"},
+    )
+    dlg_note_only = (
+        await client.get(
+            f"/api/v1/projects/{pid_note_only}/modules/research_plan/dialog",
+            headers=_headers(tok_note_only),
+        )
+    ).json()["id"]
+    missing_kind_resp = await client.post(
+        f"/api/v1/projects/{pid_note_only}/dialogs/{dlg_note_only}/messages",
+        headers=_headers(tok_note_only),
+        json={
+            "client_message_id": "cm-no-interview-kind",
+            "content": "Уточни гипотезу по результатам интервью",
+            "mode": "research_plan",
+            "active_field": "hypotheses",
+        },
+    )
+    assert missing_kind_resp.status_code == 200
+    assert missing_kind_resp.json()["assistant_message"]["draft"] is None
+    assert missing_kind_resp.json()["assistant_message"]["cited_source_ids"] == []
+
+    # 20. «Придумай вопросы для интервью с респондентами» создаёт черновик без ложного отказа.
+    resp_questions = await client.post(
+        f"/api/v1/projects/{pid_note_only}/dialogs/{dlg_note_only}/messages",
+        headers=_headers(tok_note_only),
+        json={
+            "client_message_id": "cm-q-respondents",
+            "content": "Придумай вопросы для интервью с респондентами",
+            "mode": "research_plan",
+            "active_field": "research_questions",
+        },
+    )
+    assert resp_questions.status_code == 200
+    assert resp_questions.json()["assistant_message"]["draft"] is not None
+    assert (
+        resp_questions.json()["assistant_message"]["draft"]["target_field"] == "research_questions"
+    )
+
+    # 21. Длинная история (8 завершённых ходов) передаёт в LLM ровно последние 6 пар (12 сообщений).
+    hist_dlg = (
+        await client.post(
+            f"/api/v1/projects/{pid_note_only}/dialogs",
+            headers=_headers(tok_note_only),
+            json={"title": "Длинная история"},
+        )
+    ).json()["id"]
+    for idx in range(1, 9):
+        step_resp = await client.post(
+            f"/api/v1/projects/{pid_note_only}/dialogs/{hist_dlg}/messages",
+            headers=_headers(tok_note_only),
+            json={
+                "client_message_id": f"cm-hist-{idx}",
+                "content": f"Шаг диалога {idx}",
+                "mode": "general",
+            },
+        )
+        assert step_resp.status_code == 200
+
+    seen_hist: list[list[dict[str, str]]] = []
+
+    class _HistoryCapSpyProvider(MockLLMProvider):
+        async def generate(self, request: LLMRequest) -> LLMResult:
+            seen_hist.append(list(request.history))
+            return await super().generate(request)
+
+    app.state.llm_provider = _HistoryCapSpyProvider()
+    try:
+        probe_9 = await client.post(
+            f"/api/v1/projects/{pid_note_only}/dialogs/{hist_dlg}/messages",
+            headers=_headers(tok_note_only),
+            json={
+                "client_message_id": "cm-hist-9",
+                "content": "Шаг диалога 9",
+                "mode": "general",
+            },
+        )
+        assert probe_9.status_code == 200
+    finally:
+        app.state.llm_provider = MockLLMProvider()
+
+    assert len(seen_hist) == 1
+    assert len(seen_hist[0]) == 12
+    assert [m["content"] for m in seen_hist[0] if m["role"] == "user"] == [
+        f"Шаг диалога {idx}" for idx in range(3, 9)
+    ]

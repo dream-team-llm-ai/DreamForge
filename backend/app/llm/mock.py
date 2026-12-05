@@ -25,7 +25,7 @@ _FABRICATED_INTERVIEW_MARKERS = (
     "цитат",
     "наблюдени",
     "истори",
-    "респондент",
+    "диалог",
 )
 
 
@@ -73,26 +73,32 @@ _PLANNING_PHRASES = (
     "план интервью",
 )
 
-_SOURCE_PHRASES = (
-    "по заметк",
-    "из заметк",
-    "по материал",
-    "из материал",
-    "по выписк",
-    "из выписк",
+_INTERVIEW_SOURCE_PHRASES = (
     "по результатам интервью",
     "на основе интервью",
     "по интервью",
+)
+
+_NOTE_SOURCE_PHRASES = (
+    "по заметк",
+    "из заметк",
+    "по выписк",
+    "из выписк",
     "заметк",
+)
+
+_GENERIC_SOURCE_PHRASES = (
+    "по материал",
+    "из материал",
 )
 
 
 def _resolve_mock_sources(
     request: LLMRequest,
     text_lower: str,
-    ordered_catalog_codes: list[str],
-) -> tuple[list[str], list[str]]:
-    """Определяет целевые и отсутствующие коды материалов по запросу и каталогу."""
+) -> tuple[list[str], list[str], tuple[str, str, list[str]] | None]:
+    """Определяет целевые коды материалов, отсутствующие коды и уточнение при неоднозначности."""
+    ordered_catalog_codes = [item.code for item in request.available_materials]
     catalog_set = set(ordered_catalog_codes)
     requested = list(
         dict.fromkeys(
@@ -110,19 +116,63 @@ def _resolve_mock_sources(
         elif request.active_field == "research_questions" and any(
             phrase in text_lower for phrase in _PLANNING_PHRASES
         ):
-            return [], []
-        elif any(phrase in text_lower for phrase in _SOURCE_PHRASES):
-            if "M01" in catalog_set or not ordered_catalog_codes:
-                candidates = ["M01"]
-            else:
-                candidates = [ordered_catalog_codes[0]]
+            return [], [], None
         else:
-            return [], []
+            wants_interview = any(phrase in text_lower for phrase in _INTERVIEW_SOURCE_PHRASES)
+            wants_note = any(phrase in text_lower for phrase in _NOTE_SOURCE_PHRASES)
+            wants_generic = any(phrase in text_lower for phrase in _GENERIC_SOURCE_PHRASES)
+            if not (wants_interview or wants_note or wants_generic):
+                return [], [], None
+
+            if wants_generic or (wants_interview and wants_note):
+                pool = ordered_catalog_codes
+                missing_reply = "В проекте пока нет материалов для анализа."
+                missing_hint = "Добавьте заметку или расшифровку интервью в материалы."
+            elif wants_interview:
+                pool = [
+                    item.code for item in request.available_materials if item.kind == "interview"
+                ]
+                missing_reply = "В проекте пока нет ни одного интервью для анализа."
+                missing_hint = (
+                    "Загрузите расшифровку или заметки интервью (kind='interview') в материалы."
+                )
+            else:
+                pool = [item.code for item in request.available_materials if item.kind == "note"]
+                missing_reply = "В проекте пока нет подходящей заметки для анализа."
+                missing_hint = (
+                    "Добавьте заметку или выписку в материалы, чтобы я опирался на реальные данные."
+                )
+
+            if len(pool) == 1:
+                return pool, [], None
+            if len(pool) > 1:
+                listed = ", ".join(pool)
+                return (
+                    [],
+                    [],
+                    (
+                        f"В проекте несколько подходящих источников ({listed}). "
+                        "Уточните, на какой материал мне опираться.",
+                        f"Указать код материала ({listed}) или выбрать его во вложениях?",
+                        [f"Использовать {code}" for code in pool[:3]],
+                    ),
+                )
+            if not ordered_catalog_codes and not wants_interview:
+                return [], ["M01"], None
+            return (
+                [],
+                [],
+                (
+                    missing_reply,
+                    missing_hint,
+                    ["Уточнить без материала"],
+                ),
+            )
 
     missing = [code for code in candidates if code not in catalog_set]
     if missing:
-        return [], missing
-    return candidates, []
+        return [], missing, None
+    return candidates, [], None
 
 
 def _extract_source_quote(code: str, raw_text: str) -> tuple[str, bool]:
@@ -450,11 +500,9 @@ class MockLLMProvider:
                 agent_steps=[],
             )
 
-        ordered_catalog_codes = [item.code for item in request.available_materials]
-        target_codes, missing_codes = _resolve_mock_sources(
+        target_codes, missing_codes, source_clarification = _resolve_mock_sources(
             request,
             text_lower,
-            ordered_catalog_codes,
         )
 
         if missing_codes:
@@ -479,6 +527,25 @@ class MockLLMProvider:
             }
             return LLMResult(
                 raw_text=json.dumps(payload, ensure_ascii=False),
+                model_id=self.model_id,
+                prompt_version=self.prompt_version,
+                read_source_codes=set(),
+                agent_steps=[],
+            )
+
+        if source_clarification is not None:
+            clarify_reply, clarify_question, clarify_quick = source_clarification
+            clarify_payload = {
+                "mode": request.mode,
+                "reply": clarify_reply,
+                "questions": [clarify_question],
+                "quick_replies": clarify_quick,
+                "cited_source_ids": [],
+                "evidence_quotes": [],
+                "draft": None,
+            }
+            return LLMResult(
+                raw_text=json.dumps(clarify_payload, ensure_ascii=False),
                 model_id=self.model_id,
                 prompt_version=self.prompt_version,
                 read_source_codes=set(),

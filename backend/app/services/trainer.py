@@ -11,6 +11,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased
 
 from app.config import Settings
 from app.core.concurrency import RuntimeLocks
@@ -635,24 +636,28 @@ async def send_message(
                         for code, title, kind, chars in catalog_rows
                     ]
 
-                    all_msgs = (
-                        await session.scalars(
-                            select(Message)
-                            .where(Message.dialog_id == dialog_id)
-                            .order_by(Message.created_at.asc(), Message.id.asc())
+                    user_msg_alias = aliased(Message)
+                    recent_pairs = (
+                        await session.execute(
+                            select(user_msg_alias.content, Message.content)
+                            .join(
+                                user_msg_alias,
+                                (Message.reply_to_id == user_msg_alias.id)
+                                & (user_msg_alias.dialog_id == dialog_id)
+                                & (user_msg_alias.role == "user"),
+                            )
+                            .where(
+                                Message.dialog_id == dialog_id,
+                                Message.role == "assistant",
+                            )
+                            .order_by(Message.created_at.desc(), Message.id.desc())
+                            .limit(6)
                         )
                     ).all()
-                    msg_by_id = {msg.id: msg for msg in all_msgs}
-                    completed_pairs: list[tuple[Message, Message]] = []
-                    for msg in all_msgs:
-                        if msg.role == "assistant" and msg.reply_to_id is not None:
-                            parent = msg_by_id.get(msg.reply_to_id)
-                            if parent is not None and parent.role == "user":
-                                completed_pairs.append((parent, msg))
                     history: list[dict[str, str]] = []
-                    for user_item, assistant_item in completed_pairs[-6:]:
-                        history.append({"role": "user", "content": user_item.content})
-                        history.append({"role": "assistant", "content": assistant_item.content})
+                    for user_content, assistant_content in reversed(recent_pairs):
+                        history.append({"role": "user", "content": user_content})
+                        history.append({"role": "assistant", "content": assistant_content})
 
                     async def _load_project_materials(codes: list[str]) -> dict[str, str]:
                         clean_codes = sorted({c.strip().upper() for c in codes if c.strip()})
