@@ -9,3 +9,20 @@
   - Пакет для AI-инженера: [docs/ai-engineer-package-v2.md](docs/ai-engineer-package-v2.md)
   - Стек: [ADR 0002](../docs/decisions/0002-backend-stack.md) (принято) + проект [ADR 0005](../docs/decisions/0005-llm-json-contract-and-providers.md) (`JSON-first + AgentRunner + Sber GigaChat PERS → Cloud.ru`, предложено)
   - Согласованный контракт с AI (`backend` + `ai` 05.12): [contracts/backend-ai.md](../contracts/backend-ai.md)
+  - OpenAPI-контракт для frontend (`21` HTTP-операция `/api/v1`): [contracts/openapi.json](../contracts/openapi.json)
+
+## Быстрый старт (Stage 1 — Экватор)
+
+1. Подготовь окружение из [`.env.example`](.env.example) в `backend/.env`: задай уникальный `JWT_SECRET` (минимум 32 байта UTF-8, без префиксов `change-me*`/`placeholder*`) и оставь `LLM_PROVIDER=mock`, `LLM_ENV=dev`.
+2. Засейдь демо-данные («Сканер подписок» + `M01`) и запусти сервер строго в 1 воркер:
+   ```powershell
+   .\backend\.venv\Scripts\python.exe -m app.seed
+   .\backend\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000 --workers 1
+   ```
+3. Проверь все 6 локальных сенсоров из корня репозитория:
+   - `.\backend\.venv\Scripts\ruff.exe format --check backend`
+   - `.\backend\.venv\Scripts\ruff.exe check backend`
+   - `.\backend\.venv\Scripts\mypy.exe backend\app`
+   - `.\backend\.venv\Scripts\pytest.exe backend\tests -q`
+   - `hurl --test backend\tests\smoke.hurl`
+   - `.\scripts\check-scope.ps1`
