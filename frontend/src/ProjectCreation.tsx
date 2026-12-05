@@ -1,11 +1,10 @@
 import { useState, type FormEvent } from 'react'
-import backIcon from '../project-back.svg'
 import routeIcon from '../project-route.svg'
 import workspaceIcon from '../project-workspace.svg'
 import trainerIcon from '../project-trainer.svg'
 import type { Profile } from './api/mockAccount'
 import { projectApi, projectDescriptionLimit } from './api/mockProject'
-import { Brand, Field, PrimaryButton } from './ui'
+import { BackButton, Field, PrimaryButton, ProjectHeader } from './ui'
 
 const benefits = [
   ['Персональный маршрут', 'План работы над проектом с учётом вашего опыта.', routeIcon],
@@ -16,9 +15,10 @@ const benefits = [
 type ProjectCreationProps = {
   profile: Profile
   onBack: () => void
+  onComplete: () => void
 }
 
-export function ProjectCreation({ profile, onBack }: ProjectCreationProps) {
+export function ProjectCreation({ profile, onBack, onComplete }: ProjectCreationProps) {
   const [project, setProject] = useState(() => projectApi.readProject(profile.email) ?? {
     name: '',
     description: '',
@@ -41,8 +41,8 @@ export function ProjectCreation({ profile, onBack }: ProjectCreationProps) {
 
     setSaving(true)
     try {
-      setProject(await projectApi.saveProject(profile.email, project))
-      setNotice('Проект сохранён.')
+      await projectApi.saveProject(profile.email, project)
+      onComplete()
     } catch {
       setNotice('Не удалось сохранить проект в этом браузере.')
     } finally {
@@ -52,13 +52,7 @@ export function ProjectCreation({ profile, onBack }: ProjectCreationProps) {
 
   return (
     <div className="project-page">
-      <header className="project-header">
-        <Brand compact />
-        <div className="project-profile">
-          <span className="project-avatar" aria-hidden="true">{Array.from(profile.name)[0]?.toLocaleUpperCase('ru')}</span>
-          <span className="project-user" title={profile.name}>{profile.name}</span>
-        </div>
-      </header>
+      <ProjectHeader profile={profile} />
       <main className="project-main">
         <div className="project-layout">
           <section className="project-card" aria-labelledby="project-title">
@@ -88,10 +82,7 @@ export function ProjectCreation({ profile, onBack }: ProjectCreationProps) {
                 </span>
               </div>
               <div className="project-actions">
-                <button className="project-back" type="button" onClick={onBack}>
-                  <img src={backIcon} alt="" />
-                  Назад
-                </button>
+                <BackButton onClick={onBack} />
                 <PrimaryButton type="submit" disabled={saving}>Создать проект</PrimaryButton>
               </div>
               {notice && <p className="project-notice" role="status">{notice}</p>}

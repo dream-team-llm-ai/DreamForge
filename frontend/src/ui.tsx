@@ -1,6 +1,8 @@
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from 'react'
 import brandIcon from '../registration-brand.svg'
 import headerBrandIcon from '../project-brand.svg'
+import backIcon from '../project-back.svg'
+import type { Profile } from './api/mockAccount'
 
 export function Brand({ compact = false }: { compact?: boolean }) {
   return (
@@ -13,6 +15,27 @@ export function Brand({ compact = false }: { compact?: boolean }) {
 
 export function PrimaryButton(props: ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button {...props} className="primary-button" />
+}
+
+export function ProjectHeader({ profile }: { profile: Profile }) {
+  return (
+    <header className="project-header">
+      <Brand compact />
+      <div className="project-profile">
+        <span className="project-avatar" aria-hidden="true">{Array.from(profile.name)[0]?.toLocaleUpperCase('ru')}</span>
+        <span className="project-user" title={profile.name}>{profile.name}</span>
+      </div>
+    </header>
+  )
+}
+
+export function BackButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button className="project-back" type="button" onClick={onClick}>
+      <img src={backIcon} alt="" />
+      Назад
+    </button>
+  )
 }
 
 type FieldProps = InputHTMLAttributes<HTMLInputElement> & {

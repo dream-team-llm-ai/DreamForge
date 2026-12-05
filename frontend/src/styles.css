@@ -212,7 +212,8 @@ button { cursor: pointer; }
   resize: vertical;
 }
 
-.project-description textarea::-webkit-resizer {
+.project-description textarea::-webkit-resizer,
+.onboarding-fields textarea::-webkit-resizer {
   background: url('../project-resize.svg') no-repeat right 2px bottom 2px;
 }
 
@@ -259,6 +260,95 @@ button { cursor: pointer; }
 
 .project-benefits li:last-child .project-benefit-icon { width: 29.8px; }
 
+.onboarding-main { flex: 1; padding: 48px 24px; }
+.onboarding-layout { max-width: 680px; margin-inline: auto; }
+.onboarding-progress p { letter-spacing: -0.1094px; }
+
+.onboarding-progress ol {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.onboarding-progress li {
+  display: grid;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.onboarding-progress li::before {
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--border);
+  content: "";
+}
+
+.onboarding-progress .onboarding-step-reached::before { background: var(--accent); }
+.onboarding-progress [aria-current="step"] { color: var(--accent); }
+
+.onboarding-card {
+  margin-top: 32px;
+  padding: 30px 32px 32px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.onboarding-card h1 { font-size: 20px; font-weight: 600; line-height: 28px; }
+.onboarding-description { margin-top: 4px; color: var(--muted); }
+.onboarding-fields { display: grid; gap: 22px; margin-top: 24px; }
+
+.onboarding-fields textarea {
+  width: 100%;
+  min-height: 144px;
+  height: 144px;
+  padding: 12px 16px 14px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+
+.onboarding-fields textarea::placeholder { color: #78869c; opacity: 1; }
+.onboarding-fields textarea[aria-invalid="true"] { border-color: var(--danger); }
+.onboarding-checkbox { display: flex; align-items: center; gap: 12px; }
+
+.onboarding-checkbox input {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid #89919c;
+  border-radius: 2px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.onboarding-checkbox input:checked { border-color: var(--accent); background: var(--accent); }
+.onboarding-checkbox input:checked::after {
+  width: 5px;
+  height: 9px;
+  border: solid var(--surface);
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+  content: "";
+}
+
+.onboarding-actions { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 30px; }
+.onboarding-actions .primary-button { width: auto; min-width: 72px; min-height: 40px; padding-inline: 12px; }
+.onboarding-notice { margin-top: 16px; }
+
 @media (max-width: 840px) {
   .project-layout { grid-template-columns: minmax(0, 590px); justify-content: center; }
   .project-benefits { padding-top: 32px; }
@@ -276,4 +366,6 @@ button { cursor: pointer; }
   .project-header { padding-inline: 16px; }
   .project-main { padding: 24px 16px; }
   .project-card, .project-benefits { padding: 24px; }
+  .onboarding-main { padding: 32px 16px; }
+  .onboarding-card { padding: 24px; }
 }
