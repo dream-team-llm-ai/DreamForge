@@ -57,7 +57,7 @@
 |---|---|---|---|
 | `get_materials(source_ids, max_chars_per_source)` | `source_ids: ["M01"]` (`1–3` кода из каталога), лимит `300–1800` симв. (дефолт `1300`) | **Волна 1 (`6–9.12`)** | Читает фрагменты материалов текущего проекта (в nonce). Возвращает `status: "ok" \| "empty"`, `missing_ids` и фиксирует точный текстовый срез (`slice`) для последующей проверки цитаты. |
 | `get_artifact(stage)` | `stage: "ikr" \| "research_plan" \| "research_analysis" \| "smarter" \| "canvas" \| "story_map"` | **Волна 1 (`ikr`, `research_plan`, `smarter`) → Волна 2 (`canvas`, `story_map`, `research_analysis`)** | Загружает полный SSOT-артефакт другого этапа PDLC проекта (в nonce-обёртке). |
-| `get_project_overview()` | Без аргументов | **Волна 2 (`10–13.12`)** | Возвращает сводку прогресса 7 модулей маршрута и размер/состав команды (`5–7` чел.). |
+| `get_project_overview()` | Без аргументов | **Волна 2, Шаг 2.1 (`10.12`)** | Возвращает сводку прогресса 7 модулей маршрута (включая вычисляемые `needs_review` по `artifacts.updated_at` вдоль цепочки `ikr → research_plan → research_analysis → smarter → canvas → story_map`, `current_stage` и `project_status`) и размер/состав команды (`5–7` чел.). |
 | `list_backlog()` | Без аргументов *(опц. фильтр по статусу)* | **Волна 2 (`10–13.12`)** | Возвращает актуальные задачи `backlog_items` с ID, ревизией, приоритетом, статусом, оценками и `executor`. |
 | `get_sprint(sprint_id?)` | `sprint_id?: str` *(по умолчанию активный спринт)* | **Волна 2 (`12–13.12`)** | Возвращает целевой/активный спринт, привязанные `sprint_items`, детерминированную сводку ёмкости и недавние записи `team_reviews`. |
 | `validate_draft(candidate)` | Локальная детерминированная проверка (**без LLM**) | **Обязателен** | Проверяет Pydantic-схему, `cited_source_ids ⊆ read_sources`, нормализованное вхождение `evidence_quotes[].quote` строго в **переданный модели срез материала** (NFC + пробелы/переносы, без `ё`/`е` и fuzzy), **diff-гард списков**, существование ID задач и ёмкость спринта. |
@@ -196,12 +196,15 @@
     "available_materials": [
       {"code": "M01", "title": "Интервью #1 (студент, забытые подписки)", "kind": "interview", "status": "conducted", "chars": 2410}
     ],
-    "related_artifacts_summary": {"ikr": "..."},
+    "related_artifacts_summary": [
+      {"module": "ikr", "status": "done", "version": 2, "needs_review": false},
+      {"module": "smarter", "status": "in_progress", "version": 1, "needs_review": true}
+    ],
     "history": [{"role": "user", "mode": "ikr", "author_name": "Анна", "content": "..."}],
     "user_message": "Уточни вторую гипотезу по интервью M01."
   }
   ```
-  *(Полные тексты из `available_materials` подгружаются исключительно через `get_materials`.)*
+  *(Полные тексты из `available_materials` подгружаются исключительно через `get_materials`, а полные данные смежных этапов — через `get_artifact`: `related_artifacts_summary` передаёт только компактные метаданные `{module, status, version, needs_review}` без дампа текстов — подключается в `LLMRequest` / `trainer.py` в Шаге 2.1 с сохранением Progressive Disclosure и неизменного `messages[0]` для кэша `X-Session-ID`.)*
 
 ### 5.3. Единый формат JSON-ответа модели (и `agent_steps` в HTTP-ответе)
 ```json
@@ -241,7 +244,7 @@
 ### 5.4. Точные схемы `draft.patch` по всем модулям Figma (`0:1`) и требованиям `19.12`
 
 1. **`ikr` (Stage 1):** `level_1_self_service`, `level_2_no_system`, `level_3_no_need`, `funnel_levels: [{"order": 1, "text": "..."}]`.
-2. **`research_plan` (Stage 1, Figma `92:212`):** 6 разделов `goals`, `research_questions`, `hypotheses: [{"statement", "verification_method", "success_criterion"}]`, `target_audience` (строка), `action_plan: [{"action", "deadline", "owner"}]`, `expected_results` *(опционально совместимы `methods`, `status`)*.
+2. **`research_plan` (Stage 1, Figma `92:212`):** 6 разделов `goals`, `research_questions`, `hypotheses: [{"statement", "verification_method", "success_criterion"}]` *(в Figma `92:212` «Гипотезы» помечены как «Необязательный раздел» — в Шаге 2.1 `compute_artifact_status("research_plan")` засчитывает `done` при заполнении остальных 5 разделов)*, `target_audience` (строка), `action_plan: [{"action", "deadline", "owner"}]`, `expected_results` *(опционально совместимы `methods`, `status`)*.
 3. **`research_analysis` (Волна 2, требование 5):**
    ```json
    {
@@ -357,8 +360,8 @@
 | Период | Проверяемые режимы и сценарии | Критерий прохождения |
 |---|---|---|
 | **Stage 1 + Волна 1.1 (`dev/backend`, готово)** | `general`, `ikr`, `research_plan`, `smarter` (`MockLLMProvider`, `29` операций API, `12` таблиц/Alembic, команды `5–7`, `320:3` workspace, `first-message`, Security Hardening `S1–S4` ч.1) | `72 pytest` + `Hurl smoke 10/10` + `ruff` + `mypy --strict` + `alembic check` |
-| **Волна 1 (`6–9.12`, чисто backend/AI)** | **E01, E02, E04, E08, E09, E10, API-часть E11 (`first-message` + смена инструмента)** + членство `5–7` чел. + Alembic + нагрузка `3 / 7 / 15–21` акк. | Код/тесты (`129`) и **Доказательство №1** (`run_evals.py --provider gigachat`: **`GigaChat-2-Pro` `4/4 PASS`**, `repair_triggered=False` vs `GigaChat-3-Ultra` `3/4`) готовы на `dev/backend`; для финала `9.12` остаются VPS-приёмка `2` участников и нагрузка `3 / 7 / 15–21` (`evaluate_gate_912`) |
-| **Волна 2 (`10–13.12`, гейт `13.12`)** | **10–11.12 (API/LLM до заморозки API `11.12`):** `canvas` (`92:422`), `story_map` (`92:632`), `research_analysis`, `backlog` (`upsert_items`/`AgentBrief`), `sprint`, `team_review` → **11–13.12 (стыковка с frontend + E2E):** полный прогон **`E01–E12`** (`run_evals.py` + браузер) и **E12** (`5–7` чел. + 6 разделов `320:3`) | Сначала API/LLM-прогон по всем 10 режимам через `run_evals.py` (`11.12`), затем браузерная приёмка матрицы `10 требований × 17 фреймов × 6 разделов 320:3` на VPS, фактический счёт на `k` прогонах, 0 открытых блокеров на `13.12` |
+| **Волна 1 (`6–9.12`, чисто backend/AI)** | **E01, E02, E04, E08, E09, E10, API-часть E11 (`first-message` + смена инструмента)** + членство `5–7` чел. + Alembic + нагрузка `3 / 7 / 15–21` акк. | Код/тесты (`129`) и **Доказательство №1** (`run_evals.py --provider gigachat`: **`GigaChat-2-Pro` `4/4 PASS`**, `repair_triggered=False` vs `GigaChat-3-Ultra` `3/4`) влиты в `main` (`PR #68`); для финала `9.12` остаются VPS-приёмка `2` участников и нагрузка `3 / 7 / 15–21` (`evaluate_gate_912`) |
+| **Волна 2 (`10–13.12`, гейт `13.12`)** | **10–11.12 (API/LLM до заморозки API `11.12`):** `canvas` (`92:422`), `story_map` (`92:632`), `research_analysis`, `backlog` (`upsert_items`/`AgentBrief`), `sprint`, `team_review` + 5 уточнений Шага 2.1 (`needs_review`, `related_artifacts_summary`, `current_stage`/`project_status`, опциональные гипотезы `research_plan`, тест рестарта SQLite) → **11–13.12 (стыковка с frontend + E2E):** полный прогон **`E01–E12`** (`run_evals.py` + браузер) и **E12** (`5–7` чел. + 6 разделов `320:3`) | Сначала API/LLM-прогон по всем 10 режимам через `run_evals.py` (`11.12`), затем браузерная приёмка матрицы `10 требований × 17 фреймов × 6 разделов 320:3` на VPS, фактический счёт на `k` прогонах, 0 открытых блокеров на `13.12` |
 | **Волна 3 (`14–18.12`) → `19.12`** | Пилот на `>= 3` командах по `5–7` человек на маркированном релизе + репетиция/restore `18.12` | Собраны числители/знаменатели по 3 метрикам кейса (`>= 80%`) и доказательства живых прогонов |
 
 ---
