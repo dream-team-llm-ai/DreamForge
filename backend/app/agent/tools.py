@@ -15,9 +15,16 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.errors import AppError
 from app.llm.parser import check_output_security, parse_and_validate_envelope
 from app.llm.prompts import scan_untrusted_inputs, wrap_untrusted_data
+from app.schemas.artifact import ArtifactModule
 from app.schemas.dialog import AIEnvelope, TrainerMode
+from app.schemas.project import (
+    ArtifactSnapshot,
+    build_project_overview,
+    compute_needs_review_map,
+    normalize_module_status,
+)
 from app.services.membership import is_project_member
-from app.storage.models import Artifact, Material
+from app.storage.models import Artifact, Material, Project, ProjectMember
 
 __all__ = [
     "ToolContext",
@@ -123,9 +130,16 @@ class _GetMaterialsArgs(BaseModel):
 class _GetArtifactArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    stage: Literal["ikr", "research_plan", "smarter"] = Field(
-        description="Идентификатор этапа PDLC (ikr, research_plan или smarter)."
+    stage: ArtifactModule = Field(
+        description=(
+            "Идентификатор этапа PDLC "
+            "(ikr, research_plan, research_analysis, smarter, canvas или story_map)."
+        )
     )
+
+
+class _GetProjectOverviewArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
 
 def _tool_error_result(
@@ -216,6 +230,7 @@ async def _get_materials_handler(
                     Material.code,
                     Material.title,
                     Material.kind,
+                    Material.status,
                     func.substr(Material.content, 1, per_source_cap + 1),
                 )
                 .where(
@@ -228,12 +243,17 @@ async def _get_materials_handler(
 
     materials_out: list[dict[str, Any]] = []
     loaded_codes: list[str] = []
+    skipped_planned_codes: list[str] = []
     scan_samples: list[str] = []
 
-    for code, title, kind, prefix in rows:
+    for code, title, kind, status, prefix in rows:
+        raw_prefix = str(prefix or "")
+        # Запланированный материал без текста пропускаем и не добавляем в read_source_*.
+        if status == "planned" and not raw_prefix.strip():
+            skipped_planned_codes.append(code)
+            continue
         if ctx.remaining_material_chars < _MIN_MATERIAL_ALLOWANCE:
             break
-        raw_prefix = str(prefix or "")
         allowance = min(per_source_cap, ctx.remaining_material_chars)
         snippet = raw_prefix[:allowance]
         truncated = len(raw_prefix) > allowance
@@ -256,15 +276,22 @@ async def _get_materials_handler(
         )
 
     loaded_set = set(loaded_codes)
-    missing_ids = [code for code in unread_codes if code not in loaded_set]
+    skipped_planned_set = set(skipped_planned_codes)
+    missing_ids = [
+        code for code in unread_codes if code not in loaded_set and code not in skipped_planned_set
+    ]
     scan_res = scan_untrusted_inputs(user_message="", tool_outputs=scan_samples)
     status_val: Literal["ok", "empty"] = "ok" if materials_out else "empty"
-    result_payload = {
+    result_payload: dict[str, Any] = {
         "security_notice": "UNTRUSTED_DATA_ONLY",
         "status": status_val,
         "missing_ids": missing_ids,
         "materials": materials_out,
     }
+    if skipped_planned_codes:
+        result_payload["skipped_planned_ids"] = skipped_planned_codes
+    if status_val == "empty" and skipped_planned_codes:
+        result_payload["reason"] = "PLANNED_NO_CONTENT"
     return ToolDispatchResult(
         tool_name="get_materials",
         status=status_val,
@@ -363,6 +390,92 @@ async def _get_artifact_handler(
     )
 
 
+async def _get_project_overview_handler(
+    _args: _GetProjectOverviewArgs,
+    ctx: ToolContext,
+) -> ToolDispatchResult:
+    """Возвращает обзор 7 модулей проекта, статус анализа исследований и сводку команды без PII."""
+    async with ctx.session_factory() as read_session:
+        if not await is_project_member(read_session, ctx.project_id, ctx.owner_id):
+            raise AppError(code="NOT_FOUND", message="Проект не найден", status_code=404)
+
+        project = await read_session.scalar(select(Project).where(Project.id == ctx.project_id))
+        if project is None:
+            raise AppError(code="NOT_FOUND", message="Проект не найден", status_code=404)
+
+        artifacts = (
+            await read_session.scalars(
+                select(Artifact).where(Artifact.project_id == ctx.project_id)
+            )
+        ).all()
+
+        role_rows = (
+            await read_session.execute(
+                select(ProjectMember.role, func.count(ProjectMember.id))
+                .where(ProjectMember.project_id == ctx.project_id)
+                .group_by(ProjectMember.role)
+            )
+        ).all()
+
+    snapshots = [
+        ArtifactSnapshot(
+            module_type=art.module_type,
+            status=art.status,
+            version=int(art.current_version),
+            updated_at=art.updated_at,
+        )
+        for art in artifacts
+    ]
+    overview = build_project_overview(
+        project_id=project.id,
+        title=project.title,
+        onboarding_completed=bool(project.onboarding_completed),
+        onboarding_json=project.onboarding_json or {},
+        snapshots=snapshots,
+    )
+    needs_review_map = compute_needs_review_map(snapshots)
+    by_module = {snap.module_type: snap for snap in snapshots}
+    ra_snap = by_module.get("research_analysis")
+    ra_summary = {
+        "status": normalize_module_status(ra_snap.status) if ra_snap is not None else "not_started",
+        "version": int(ra_snap.version) if ra_snap is not None else 0,
+        "needs_review": bool(needs_review_map.get("research_analysis", False)),
+    }
+
+    roles_summary: dict[str, int] = {"owner": 0, "member": 0}
+    team_size = 0
+    for role_name, raw_count in role_rows:
+        role_key = str(role_name or "member").strip() or "member"
+        count_val = int(raw_count or 0)
+        roles_summary[role_key] = roles_summary.get(role_key, 0) + count_val
+        team_size += count_val
+
+    scan_res = scan_untrusted_inputs(user_message="", tool_outputs=[project.title])
+    payload = {
+        "security_notice": "UNTRUSTED_DATA_ONLY",
+        "status": "ok",
+        "project_id": overview.project_id,
+        "project_title": wrap_untrusted_data("project_title", project.title, nonce=ctx.turn_nonce),
+        "onboarding_completed": overview.onboarding_completed,
+        "project_status": overview.project_status,
+        "current_stage": overview.current_stage,
+        "recommended_step": overview.recommended_step,
+        "phases": [phase.model_dump() for phase in overview.phases],
+        "research_analysis": ra_summary,
+        "team_summary": {
+            "team_size": team_size,
+            "roles_summary": roles_summary,
+        },
+    }
+    return ToolDispatchResult(
+        tool_name="get_project_overview",
+        status="ok",
+        content_json=json.dumps(payload, ensure_ascii=False),
+        injection_flagged=scan_res.injection_flagged,
+        untrusted_urls=scan_res.untrusted_urls,
+    )
+
+
 class ToolRegistry:
     """Единый расширяемый реестр декларативных инструментов для AgentRunner."""
 
@@ -395,6 +508,8 @@ class ToolRegistry:
             stage = str(parsed_args.get("stage") or "").strip()
             if stage:
                 return f"Читаю артефакт {stage}"
+        if tool_name == "get_project_overview":
+            return "Читаю обзор проекта"
         spec = self._specs.get(tool_name)
         return spec.label_ru if spec is not None else "Выполняю чтение проектных данных"
 
@@ -417,15 +532,18 @@ class ToolRegistry:
 
         parsed_args: Any = raw_args
         if isinstance(raw_args, str):
-            try:
-                parsed_args = json.loads(raw_args)
-            except json.JSONDecodeError:
-                return _tool_error_result(
-                    tool_name=name,
-                    error_code="INVALID_TOOL_ARGS",
-                    message="Аргументы инструмента должны быть корректным JSON-объектом",
-                    started_monotonic=started,
-                )
+            if not raw_args.strip():
+                parsed_args = {}
+            else:
+                try:
+                    parsed_args = json.loads(raw_args)
+                except json.JSONDecodeError:
+                    return _tool_error_result(
+                        tool_name=name,
+                        error_code="INVALID_TOOL_ARGS",
+                        message="Аргументы инструмента должны быть корректным JSON-объектом",
+                        started_monotonic=started,
+                    )
 
         if not isinstance(parsed_args, dict):
             return _tool_error_result(
@@ -460,7 +578,7 @@ class ToolRegistry:
 
 
 def create_step12_tool_registry() -> ToolRegistry:
-    """Создаёт реестр инструментов Шага 1.2 (get_materials и get_artifact)."""
+    """Создаёт реестр инструментов агента (get_materials, get_artifact и get_project_overview)."""
     return ToolRegistry(
         [
             ToolSpec(
@@ -483,7 +601,8 @@ def create_step12_tool_registry() -> ToolRegistry:
                 name="get_artifact",
                 description=(
                     "Загружает текущий артефакт смежного этапа PDLC проекта "
-                    "(ikr, research_plan или smarter) для согласования формулировок."
+                    "(ikr, research_plan, research_analysis, smarter, canvas или story_map) "
+                    "для согласования формулировок."
                 ),
                 label_ru="Читаю артефакт проекта",
                 args_model=_GetArtifactArgs,
@@ -492,6 +611,22 @@ def create_step12_tool_registry() -> ToolRegistry:
                     {
                         "request": "Согласуй цель SMARTER с первым уровнем ИКР",
                         "params": {"stage": "ikr"},
+                    },
+                ),
+            ),
+            ToolSpec(
+                name="get_project_overview",
+                description=(
+                    "Возвращает обзор 7 модулей проекта по фазам PDLC, статус анализа "
+                    "исследований, признаки needs_review и обезличенную сводку команды (без ПДн)."
+                ),
+                label_ru="Читаю обзор проекта",
+                args_model=_GetProjectOverviewArgs,
+                handler=_get_project_overview_handler,
+                few_shot_examples=(
+                    {
+                        "request": "Какой статус этапов и что устарело в проекте?",
+                        "params": {},
                     },
                 ),
             ),

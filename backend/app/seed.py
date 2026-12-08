@@ -150,6 +150,9 @@ async def seed_demo_data(session_factory: async_sessionmaker[AsyncSession]) -> S
                         code=code,
                         title=DEMO_MATERIAL_TITLE,
                         kind="note",
+                        status="conducted",
+                        conducted_at=utc_now(),
+                        created_by=user.id,
                         content=DEMO_MATERIAL_CONTENT,
                     )
                     session.add(material)

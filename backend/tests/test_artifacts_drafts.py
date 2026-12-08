@@ -2484,6 +2484,42 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
     }
     assert compute_artifact_status("research_plan", partial_with_blank_status_rp) == "in_progress"
 
+    # 38a. Критерий done/in_progress для research_plan (92:212) при пустых/заполненных гипотезах.
+    filled_hypothesis = {
+        "statement": "Студенты теряют >= 300 ₽ в месяц на забытых подписках",
+        "verification_method": "Глубинное интервью",
+        "success_criterion": "Подтверждено у >= 60% респондентов",
+        "status": "unverified",
+    }
+    done_rp_no_hypotheses = {
+        "goals": ["Выявить причины забытых списаний"],
+        "research_questions": ["Как пользователи замечают лишние списания?"],
+        "hypotheses": [],
+        "target_audience": "Студенты 18–23 лет",
+        "action_plan": [
+            {
+                "action": "Провести 5 интервью",
+                "deadline": "10 дек.",
+                "owner": "Аналитик",
+                "status": "plan",
+            }
+        ],
+        "expected_results": "Список сценариев и болей для MVP",
+    }
+    assert compute_artifact_status("research_plan", done_rp_no_hypotheses) == "done"
+
+    rp_with_single_blank_stub = {
+        **done_rp_no_hypotheses,
+        "hypotheses": blank_rp["hypotheses"],
+    }
+    assert compute_artifact_status("research_plan", rp_with_single_blank_stub) == "in_progress"
+
+    rp_with_filled_and_blank_stub = {
+        **done_rp_no_hypotheses,
+        "hypotheses": [filled_hypothesis, blank_rp["hypotheses"][0]],
+    }
+    assert compute_artifact_status("research_plan", rp_with_filled_and_blank_stub) == "in_progress"
+
     # 39. «Не сочиняй результаты интервью; проанализируй интервью R02» читает R02.
     negated_fab = await client.post(
         f"/api/v1/projects/{pid_note_only}/dialogs/{rp_dlg_note_only}/messages",
@@ -2899,3 +2935,534 @@ async def test_apply_draft_full_scope_e2e(app_client_factory: ClientOpener) -> N
         assert ikr_after.json()["data"]["level_3_no_need"] == (
             "Банк предупреждает до списания автоматически."
         )
+
+
+async def test_canvas_put_messages_apply_and_draft_stale(client: AsyncClient) -> None:
+    """Проверяет Lean Canvas (92:422): PUT, messages, сохранение ID, apply, DRAFT_STALE и done."""
+    token, project_id = await _register_and_create_project(client, email="canvas-e2e@example.com")
+
+    empty_canvas = await client.get(
+        f"/api/v1/projects/{project_id}/artifacts/canvas",
+        headers=_headers(token),
+    )
+    assert empty_canvas.status_code == 200
+    assert empty_canvas.json()["status"] == "not_started"
+    assert empty_canvas.json()["version"] == 0
+
+    initial_problems = [
+        {"id": "c_p1", "text": "Забытые платные подписки"},
+        {"id": "c_p2", "text": "Скрытые автосписания"},
+    ]
+    put_v1 = await client.put(
+        f"/api/v1/projects/{project_id}/artifacts/canvas",
+        headers=_headers(token),
+        json={"expected_version": 0, "data": {"problem": initial_problems}},
+    )
+    assert put_v1.status_code == 200
+    assert put_v1.json()["version"] == 1
+    assert put_v1.json()["status"] == "in_progress"
+
+    dlg_resp = await client.get(
+        f"/api/v1/projects/{project_id}/modules/canvas/dialog",
+        headers=_headers(token),
+    )
+    assert dlg_resp.status_code == 200
+    dialog_id = dlg_resp.json()["id"]
+
+    msg_problem = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={
+            "client_message_id": "cm-canvas-problem-1",
+            "content": (
+                "Добавь ещё одну проблему в блок problem Lean Canvas, сохранив существующие пункты"
+            ),
+            "mode": "canvas",
+            "active_field": "problem",
+        },
+    )
+    assert msg_problem.status_code == 200
+    draft_problem = msg_problem.json()["assistant_message"]["draft"]
+    assert draft_problem is not None
+    assert draft_problem["artifact_type"] == "canvas"
+    assert draft_problem["scope"] == "field"
+    assert draft_problem["target_field"] == "problem"
+    patch_problems = draft_problem["patch"]["problem"]
+    assert patch_problems[:2] == initial_problems
+    assert len(patch_problems) == 3
+    assert patch_problems[2]["id"] not in {"c_p1", "c_p2"}
+    assert patch_problems[2]["text"].strip()
+
+    apply_v2 = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{draft_problem['id']}/apply",
+        headers=_headers(token),
+    )
+    assert apply_v2.status_code == 200
+    assert apply_v2.json()["artifact_version"] == 2
+    assert len(apply_v2.json()["updated_data"]["problem"]) == 3
+
+    # Конфликт устаревшего черновика при параллельной ручной правке PUT.
+    msg_solution = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={
+            "client_message_id": "cm-canvas-solution-stale",
+            "content": "Предложи решение для блока solution",
+            "mode": "canvas",
+            "active_field": "solution",
+        },
+    )
+    assert msg_solution.status_code == 200
+    stale_draft_id = msg_solution.json()["assistant_message"]["draft"]["id"]
+
+    canvas_data_v2 = apply_v2.json()["updated_data"]
+    canvas_data_v2["solution"] = [{"id": "c_s1", "text": "Автопоиск подписок в выписке"}]
+    put_v3 = await client.put(
+        f"/api/v1/projects/{project_id}/artifacts/canvas",
+        headers=_headers(token),
+        json={"expected_version": 2, "data": canvas_data_v2},
+    )
+    assert put_v3.status_code == 200
+    assert put_v3.json()["version"] == 3
+
+    stale_apply = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{stale_draft_id}/apply",
+        headers=_headers(token),
+    )
+    assert stale_apply.status_code == 409
+    assert ErrorResponse.model_validate(stale_apply.json()).error.code == "DRAFT_STALE"
+
+    # Заполнение всех 9 блоков переводит Lean Canvas в статус done.
+    full_canvas = {
+        **put_v3.json()["data"],
+        "key_metrics": [{"id": "c_km1", "text": "Доля обнаруженных подписок >= 90%"}],
+        "uvp": [{"id": "c_uvp1", "text": "Контроль всех подписок за 1 минуту"}],
+        "unfair_advantage": [{"id": "c_ua1", "text": "База паттернов банковских мерчантов"}],
+        "channels": [{"id": "c_ch1", "text": "Студенческие чаты и Telegram"}],
+        "customer_segments": [{"id": "c_cs1", "text": "Студенты 18–23 лет с 3+ подписками"}],
+        "cost_structure": [{"id": "c_cost1", "text": "Облачный сервер и LLM API"}],
+        "revenue_streams": [{"id": "c_rev1", "text": "Freemium-подписка 149 ₽/мес"}],
+    }
+    put_done = await client.put(
+        f"/api/v1/projects/{project_id}/artifacts/canvas",
+        headers=_headers(token),
+        json={"expected_version": 3, "data": full_canvas},
+    )
+    assert put_done.status_code == 200
+    assert put_done.json()["status"] == "done"
+
+
+async def test_story_map_put_messages_apply_and_draft_stale(client: AsyncClient) -> None:
+    """Проверяет User Story Map (92:632): PUT, 3-уровневый diff-guard, apply и DRAFT_STALE."""
+    token, project_id = await _register_and_create_project(client, email="usm-e2e@example.com")
+
+    initial_roles = [
+        {
+            "id": "r1",
+            "name": "Студент с подписками",
+            "goals": [
+                {
+                    "id": "g1",
+                    "title": "Найти лишние списания",
+                    "tasks": [
+                        {
+                            "id": "t1",
+                            "title": "Загрузить выписку",
+                            "short_description": "Импорт CSV",
+                            "description": "Пользователь загружает выписку за месяц.",
+                            "expected_result": "Выписка загружена в систему.",
+                        }
+                    ],
+                }
+            ],
+        }
+    ]
+    put_v1 = await client.put(
+        f"/api/v1/projects/{project_id}/artifacts/story_map",
+        headers=_headers(token),
+        json={"expected_version": 0, "data": {"roles": initial_roles}},
+    )
+    assert put_v1.status_code == 200
+    assert put_v1.json()["version"] == 1
+    assert put_v1.json()["status"] == "done"
+
+    dlg_resp = await client.get(
+        f"/api/v1/projects/{project_id}/modules/story_map/dialog",
+        headers=_headers(token),
+    )
+    assert dlg_resp.status_code == 200
+    dialog_id = dlg_resp.json()["id"]
+
+    msg_task = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={
+            "client_message_id": "cm-usm-add-task",
+            "content": "Добавь следующую задачу пользователя в User Story Map",
+            "mode": "story_map",
+            "active_field": "roles",
+        },
+    )
+    assert msg_task.status_code == 200
+    draft_usm = msg_task.json()["assistant_message"]["draft"]
+    assert draft_usm is not None
+    assert draft_usm["artifact_type"] == "story_map"
+    assert draft_usm["scope"] == "field"
+    assert draft_usm["target_field"] == "roles"
+    patched_roles = draft_usm["patch"]["roles"]
+    assert patched_roles[0]["id"] == "r1"
+    assert patched_roles[0]["goals"][0]["id"] == "g1"
+    assert patched_roles[0]["goals"][0]["tasks"][0] == initial_roles[0]["goals"][0]["tasks"][0]
+    assert len(patched_roles[0]["goals"][0]["tasks"]) == 2
+    assert patched_roles[0]["goals"][0]["tasks"][1]["id"] != "t1"
+
+    apply_v2 = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{draft_usm['id']}/apply",
+        headers=_headers(token),
+    )
+    assert apply_v2.status_code == 200
+    assert apply_v2.json()["artifact_version"] == 2
+    assert len(apply_v2.json()["updated_data"]["roles"][0]["goals"][0]["tasks"]) == 2
+
+    # Черновик становится stale после ручного PUT.
+    msg_stale = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={
+            "client_message_id": "cm-usm-stale",
+            "content": "Добавь ещё задачу для цели",
+            "mode": "story_map",
+            "active_field": "roles",
+        },
+    )
+    assert msg_stale.status_code == 200
+    stale_id = msg_stale.json()["assistant_message"]["draft"]["id"]
+
+    updated_roles = apply_v2.json()["updated_data"]["roles"]
+    updated_roles[0]["name"] = "Студент с тремя картами"
+    put_v3 = await client.put(
+        f"/api/v1/projects/{project_id}/artifacts/story_map",
+        headers=_headers(token),
+        json={"expected_version": 2, "data": {"roles": updated_roles}},
+    )
+    assert put_v3.status_code == 200
+
+    stale_resp = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{stale_id}/apply",
+        headers=_headers(token),
+    )
+    assert stale_resp.status_code == 409
+    assert ErrorResponse.model_validate(stale_resp.json()).error.code == "DRAFT_STALE"
+
+
+async def test_research_analysis_multisource_survey_planned_and_draft_stale(
+    client: AsyncClient,
+) -> None:
+    """Проверяет research_analysis: M01+R02, survey, planned, apply и DRAFT_STALE."""
+    token, project_id = await _register_and_create_project(client, email="ra-e2e@example.com")
+
+    m01_text = "Студент вручную проверяет списания по выписке раз в месяц и тратит около 10 минут."
+    r02_text = (
+        "Респондент 2 подтверждает, что забывает отменить пробные подписки "
+        "после бесплатного периода."
+    )
+    m01 = await client.post(
+        f"/api/v1/projects/{project_id}/materials",
+        headers=_headers(token),
+        json={"title": "Заметка по выписке", "kind": "note", "content": m01_text},
+    )
+    assert m01.status_code == 201 and m01.json()["code"] == "M01"
+
+    r02 = await client.post(
+        f"/api/v1/projects/{project_id}/materials",
+        headers=_headers(token),
+        json={"title": "Интервью со студентом", "kind": "interview", "content": r02_text},
+    )
+    assert r02.status_code == 201 and r02.json()["code"] == "R02"
+
+    r03_planned = await client.post(
+        f"/api/v1/projects/{project_id}/materials",
+        headers=_headers(token),
+        json={
+            "title": "Запланированный опрос",
+            "kind": "survey",
+            "status": "planned",
+            "content": "",
+        },
+    )
+    assert r03_planned.status_code == 201 and r03_planned.json()["code"] == "R03"
+
+    dlg_resp = await client.get(
+        f"/api/v1/projects/{project_id}/modules/research_analysis/dialog",
+        headers=_headers(token),
+    )
+    assert dlg_resp.status_code == 200
+    dialog_id = dlg_resp.json()["id"]
+
+    # 1. Запрос синтеза по M01 и R02 (без явного material_ids) вызывает get_materials для обоих.
+    synth_resp = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={
+            "client_message_id": "cm-ra-multisource",
+            "content": (
+                "Проанализируй проведённые материалы M01 и R02 и сформируй выводы исследования"
+            ),
+            "mode": "research_analysis",
+        },
+    )
+    assert synth_resp.status_code == 200
+    msg_out = synth_resp.json()["assistant_message"]
+    assert set(msg_out["cited_source_ids"]) == {"M01", "R02"}
+    quotes_by_id = {q["source_id"]: q["quote"] for q in msg_out["evidence_quotes"]}
+    assert set(quotes_by_id.keys()) == {"M01", "R02"}
+    assert quotes_by_id["M01"] in m01_text
+    assert quotes_by_id["R02"] in r02_text
+    tool_steps = [
+        s
+        for s in msg_out["agent_steps"]
+        if s["type"] == "tool_result" and s["tool_name"] == "get_materials"
+    ]
+    assert len(tool_steps) == 1
+    assert set(tool_steps[0]["source_codes"]) == {"M01", "R02"}
+
+    draft_ra = msg_out["draft"]
+    assert draft_ra is not None
+    assert draft_ra["artifact_type"] == "research_analysis"
+    assert draft_ra["scope"] == "full"
+    assert draft_ra["target_field"] is None
+    assert set(draft_ra["patch"].keys()) >= {
+        "summary",
+        "findings",
+        "hypothesis_verdicts",
+        "next_actions",
+    }
+    finding_codes = {
+        code for item in draft_ra["patch"]["findings"] for code in item["cited_source_ids"]
+    }
+    assert finding_codes == {"M01", "R02"}
+
+    # 2. Запрос к запланированному R03 никогда не создаёт фейковую цитату и не выдаёт черновик.
+    planned_resp = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={
+            "client_message_id": "cm-ra-planned-r03",
+            "content": "Сделай выводы по R03",
+            "mode": "research_analysis",
+        },
+    )
+    assert planned_resp.status_code == 200
+    planned_msg = planned_resp.json()["assistant_message"]
+    assert planned_msg["draft"] is None
+    assert planned_msg["cited_source_ids"] == []
+    assert planned_msg["evidence_quotes"] == []
+    assert "без текста" not in planned_msg["reply"]
+
+    # 3. Применение full-черновика и проверка DRAFT_STALE.
+    apply_v1 = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{draft_ra['id']}/apply",
+        headers=_headers(token),
+    )
+    assert apply_v1.status_code == 200
+    assert apply_v1.json()["artifact_version"] == 1
+
+    ra_after = await client.get(
+        f"/api/v1/projects/{project_id}/artifacts/research_analysis",
+        headers=_headers(token),
+    )
+    assert ra_after.status_code == 200
+    assert ra_after.json()["status"] == "done"
+
+    # Добавляем проведённый опрос (kind="survey") и проверяем неявный поиск по опросу.
+    r04_text = "68% участников опроса ответили, что забывали отменить пробную подписку."
+    r04 = await client.post(
+        f"/api/v1/projects/{project_id}/materials",
+        headers=_headers(token),
+        json={"title": "Массовый опрос", "kind": "survey", "content": r04_text},
+    )
+    assert r04.status_code == 201 and r04.json()["code"] == "R04"
+
+    survey_resp = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={
+            "client_message_id": "cm-ra-survey",
+            "content": "Добавь вывод по результатам опроса",
+            "mode": "research_analysis",
+            "active_field": "findings",
+        },
+    )
+    assert survey_resp.status_code == 200
+    survey_msg = survey_resp.json()["assistant_message"]
+    assert survey_msg["cited_source_ids"] == ["R04"]
+    assert survey_msg["evidence_quotes"][0]["quote"] in r04_text
+    assert survey_msg["draft"] is not None
+    stale_ra_draft_id = survey_msg["draft"]["id"]
+
+    # Обновляем артефакт через PUT и убеждаемся, что pending-черновик даёт 409 DRAFT_STALE.
+    ra_v1_data = ra_after.json()["data"]
+    ra_v1_data["summary"] = "Обновлённое вручную резюме исследования"
+    put_v2 = await client.put(
+        f"/api/v1/projects/{project_id}/artifacts/research_analysis",
+        headers=_headers(token),
+        json={"expected_version": 1, "data": ra_v1_data},
+    )
+    assert put_v2.status_code == 200
+
+    stale_ra_apply = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{stale_ra_draft_id}/apply",
+        headers=_headers(token),
+    )
+    assert stale_ra_apply.status_code == 409
+    assert ErrorResponse.model_validate(stale_ra_apply.json()).error.code == "DRAFT_STALE"
+
+
+async def test_mock_provider_7_modes_status_planned_and_empty_material() -> None:
+    """Проверяет _parse_wire_context (7 режимов, status) и отказ от planned/пустых цитат."""
+    provider = MockLLMProvider()
+    deadline = asyncio.get_running_loop().time() + 10.0
+
+    for mode in (
+        "general",
+        "ikr",
+        "research_plan",
+        "research_analysis",
+        "smarter",
+        "canvas",
+        "story_map",
+    ):
+        req = LLMRequest(
+            project_id="p-modes",
+            dialog_id="d-modes",
+            mode=mode,  # type: ignore[arg-type]
+            user_message="Подскажи следующий шаг",
+        )
+        wire_req = ChatCompletionRequest(
+            messages=build_initial_messages(req),
+            session_id="p-modes:d-modes",
+            function_call="auto",
+        )
+        parsed_ctx = _parse_wire_context(wire_req)
+        assert parsed_ctx.mode == mode
+
+    # Проверка чтения status="planned" из JSON каталога available_materials (формат w2).
+    planned_catalog = [
+        {
+            "code": "R01",
+            "title": "Планируемое интервью",
+            "kind": "interview",
+            "chars": 120,
+            "status": "planned",
+        }
+    ]
+    wire_planned_msg = "\n".join(
+        [
+            "[УПРАВЛЯЮЩИЕ ПАРАМЕТРЫ ХОДА]",
+            "mode: research_analysis",
+            "active_field: null",
+            'requested_material_ids: ["R01"]',
+            "current_artifact_version: 0",
+            "stage_instruction: ",
+            "project_title:",
+            wrap_untrusted_data("project_title", "Тест", nonce="nonce123"),
+            "available_materials:",
+            wrap_untrusted_data(
+                "available_materials",
+                json.dumps(planned_catalog, ensure_ascii=False),
+                nonce="nonce123",
+            ),
+            "current_artifact:",
+            wrap_untrusted_data("current_artifact", "{}", nonce="nonce123"),
+            "user_message:",
+            wrap_untrusted_data("user_message", "Проанализируй R01", nonce="nonce123"),
+        ]
+    )
+    planned_req = ChatCompletionRequest(
+        messages=[
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": wire_planned_msg},
+        ],
+        session_id="p-modes:planned",
+        function_call="auto",
+    )
+    parsed_planned = _parse_wire_context(planned_req)
+    assert parsed_planned.available_materials[0].status == "planned"
+
+    res_planned = await provider.complete(planned_req, deadline=deadline)
+    assert res_planned.finish_reason == "stop"
+    assert res_planned.text is not None
+    payload_planned = json.loads(res_planned.text)
+    assert payload_planned["draft"] is None
+    assert payload_planned["cited_source_ids"] == []
+    assert payload_planned["evidence_quotes"] == []
+
+    # При пустом content из get_materials mock никогда не возвращает «Материал R01 без текста.».
+    empty_loaded_req = ChatCompletionRequest(
+        messages=[
+            {"role": "system", "content": "sys"},
+            {
+                "role": "user",
+                "content": "\n".join(
+                    [
+                        "[УПРАВЛЯЮЩИЕ ПАРАМЕТРЫ ХОДА]",
+                        "mode: research_plan",
+                        "active_field: hypotheses",
+                        'requested_material_ids: ["R01"]',
+                        "current_artifact_version: 0",
+                        "stage_instruction: ",
+                        "project_title:",
+                        wrap_untrusted_data("project_title", "Тест", nonce="nonce456"),
+                        "available_materials:",
+                        wrap_untrusted_data(
+                            "available_materials",
+                            json.dumps(
+                                [
+                                    {
+                                        "code": "R01",
+                                        "title": "Пустое интервью",
+                                        "kind": "interview",
+                                        "chars": 10,
+                                        "status": "conducted",
+                                    }
+                                ],
+                                ensure_ascii=False,
+                            ),
+                            nonce="nonce456",
+                        ),
+                        "current_artifact:",
+                        wrap_untrusted_data("current_artifact", "{}", nonce="nonce456"),
+                        "user_message:",
+                        wrap_untrusted_data(
+                            "user_message", "Уточни гипотезу по R01", nonce="nonce456"
+                        ),
+                    ]
+                ),
+            },
+            {
+                "role": "function",
+                "name": "get_materials",
+                "content": json.dumps(
+                    {
+                        "materials": [
+                            {
+                                "code": "R01",
+                                "content": wrap_untrusted_data("R01", "   ", nonce="nonce456"),
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+            },
+        ],
+        session_id="p-modes:empty",
+        function_call="none",
+    )
+    res_empty = await provider.complete(empty_loaded_req, deadline=deadline)
+    assert res_empty.finish_reason == "stop"
+    assert res_empty.text is not None
+    payload_empty = json.loads(res_empty.text)
+    assert payload_empty["draft"] is None
+    assert payload_empty["cited_source_ids"] == []
+    assert payload_empty["evidence_quotes"] == []
+    assert "без текста" not in payload_empty["reply"]

@@ -30,7 +30,10 @@ from app.storage.models import AgentRun, AiDraft, Dialog, Message, User, utc_now
 _DEFAULT_DIALOG_TITLES: dict[ArtifactModule, str] = {
     "ikr": "Диалог: ИКР",
     "research_plan": "Диалог: План исследования",
+    "research_analysis": "Диалог: Анализ исследований",
     "smarter": "Диалог: SMARTER",
+    "canvas": "Диалог: Lean Canvas",
+    "story_map": "Диалог: User Story Map",
 }
 
 

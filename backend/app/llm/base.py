@@ -125,6 +125,7 @@ class MaterialCatalogItem:
     title: str
     kind: str
     chars: int
+    status: str = "conducted"
 
 
 @dataclass(slots=True)
@@ -143,6 +144,7 @@ class LLMRequest:
     load_materials: Callable[[list[str]], Awaitable[dict[str, str]]] | None = None
     current_artifact_data: dict[str, Any] = field(default_factory=dict)
     current_artifact_version: int = 0
+    related_artifacts_summary: list[dict[str, Any]] = field(default_factory=list)
     history: list[dict[str, str]] = field(default_factory=list)
     project_title: str = ""
     project_description: str = ""

@@ -36,6 +36,7 @@ from app.schemas.dialog import (
     TrainerMode,
     UserMessageOut,
 )
+from app.schemas.project import ArtifactSnapshot, build_related_artifacts_summary
 from app.services.dialog import (
     default_dialog_title,
     enforce_dialog_quota,
@@ -946,18 +947,28 @@ async def _execute_locked_turn(
                 )
                 session.add(run)
 
+                project_artifacts = (
+                    await session.scalars(select(Artifact).where(Artifact.project_id == project_id))
+                ).all()
+                snapshots: list[ArtifactSnapshot] = []
                 current_artifact_version = 0
-                if norm_mode != "general":
-                    artifact = await session.scalar(
-                        select(Artifact).where(
-                            Artifact.project_id == project_id,
-                            Artifact.module_type == norm_mode,
+                for art in project_artifacts:
+                    snapshots.append(
+                        ArtifactSnapshot(
+                            module_type=art.module_type,
+                            status=art.status,
+                            version=int(art.current_version),
+                            updated_at=art.updated_at,
                         )
                     )
-                    if artifact is not None:
-                        current_artifact_version = artifact.current_version
-                        current_artifact_data = copy.deepcopy(artifact.data_json)
+                    if norm_mode != "general" and art.module_type == norm_mode:
+                        current_artifact_version = art.current_version
+                        current_artifact_data = copy.deepcopy(art.data_json)
 
+                related_artifacts_summary = build_related_artifacts_summary(
+                    snapshots,
+                    exclude_mode=norm_mode,
+                )
                 base_revisions = {"artifact": current_artifact_version}
 
                 catalog_rows = (
@@ -966,6 +977,7 @@ async def _execute_locked_turn(
                             Material.code,
                             Material.title,
                             Material.kind,
+                            Material.status,
                             func.length(Material.content),
                         )
                         .where(Material.project_id == project_id)
@@ -978,8 +990,9 @@ async def _execute_locked_turn(
                         title=title,
                         kind=kind,
                         chars=int(chars or 0),
+                        status=status,
                     )
-                    for code, title, kind, chars in catalog_rows
+                    for code, title, kind, status, chars in catalog_rows
                 ]
 
                 user_msg_alias = aliased(Message)
@@ -1015,6 +1028,7 @@ async def _execute_locked_turn(
                     available_materials=catalog,
                     current_artifact_data=copy.deepcopy(current_artifact_data),
                     current_artifact_version=current_artifact_version,
+                    related_artifacts_summary=related_artifacts_summary,
                     history=history,
                     project_title=project.title,
                     project_description=project.description,

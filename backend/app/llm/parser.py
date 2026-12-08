@@ -6,26 +6,38 @@ import re
 import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from functools import lru_cache
 from typing import Any
 from urllib.parse import urlsplit
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from app.core.errors import AppError
 from app.schemas.artifact import (
+    ARTIFACT_SCHEMA_MAP,
     ARTIFACT_TOP_LEVEL_KEYS,
     ActionPlanItem,
     ArtifactModule,
+    CanvasData,
+    CanvasItem,
     HypothesisItem,
+    HypothesisVerdictItem,
     IkrData,
     IkrFunnelItem,
+    ResearchAnalysisData,
+    ResearchFindingItem,
     ResearchPlanData,
     SmarterData,
+    StoryMapData,
+    UsmGoal,
+    UsmRole,
+    UsmTask,
     validate_artifact_data,
 )
 from app.schemas.dialog import AIEnvelope, DraftPayload, EvidenceQuote, TrainerMode
 
 _VALID_SOURCE_CODE_RE = re.compile(r"^[A-Z][0-9]{2,4}$")
+_SOURCE_CODE_TOKEN_RE = re.compile(r"\b([MR][0-9]{2,4})\b", re.IGNORECASE)
 _WHITESPACE_RE = re.compile(r"\s+")
 _MIN_STATE_ID_LEAK_LEN = 6
 
@@ -42,7 +54,19 @@ _ALLOWED_ARTIFACT_LOC_KEYS: dict[ArtifactModule, frozenset[str]] = {
         | set(HypothesisItem.model_fields.keys())
         | set(ActionPlanItem.model_fields.keys())
     ),
+    "research_analysis": frozenset(
+        set(ResearchAnalysisData.model_fields.keys())
+        | set(ResearchFindingItem.model_fields.keys())
+        | set(HypothesisVerdictItem.model_fields.keys())
+    ),
     "smarter": frozenset(SmarterData.model_fields.keys()),
+    "canvas": frozenset(set(CanvasData.model_fields.keys()) | set(CanvasItem.model_fields.keys())),
+    "story_map": frozenset(
+        set(StoryMapData.model_fields.keys())
+        | set(UsmRole.model_fields.keys())
+        | set(UsmGoal.model_fields.keys())
+        | set(UsmTask.model_fields.keys())
+    ),
 }
 
 
@@ -206,19 +230,34 @@ def _canonical_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
+@lru_cache(maxsize=64)
+def _list_field_adapter(module: ArtifactModule, field_name: str) -> TypeAdapter[Any] | None:
+    """Кэширует TypeAdapter конкретного списочного поля схемы артефакта."""
+    schema_cls = ARTIFACT_SCHEMA_MAP.get(module)
+    if schema_cls is None or field_name not in schema_cls.model_fields:
+        return None
+    annotation = schema_cls.model_fields[field_name].annotation
+    if annotation is None:
+        return None
+    return TypeAdapter(annotation)
+
+
 def _normalize_list_field(
     module: ArtifactModule,
     field_name: str,
     raw_items: list[Any],
 ) -> list[Any]:
-    """Приводит элементы списка к каноническому виду через схему артефакта."""
-    try:
-        normalized = validate_artifact_data(module, {field_name: copy.deepcopy(raw_items)})
-        result = normalized.get(field_name)
-        if isinstance(result, list):
-            return result
-    except AppError:
-        pass
+    """Приводит элементы списка к каноническому виду через TypeAdapter без 64 КБ сериализации."""
+    adapter = _list_field_adapter(module, field_name)
+    if adapter is not None:
+        try:
+            validated = adapter.validate_python(copy.deepcopy(raw_items))
+            if isinstance(validated, list):
+                return [
+                    item.model_dump() if hasattr(item, "model_dump") else item for item in validated
+                ]
+        except ValidationError:
+            pass
     return raw_items
 
 
@@ -255,6 +294,181 @@ def _compute_suffix_positions(old_keys: list[str], new_keys: list[str]) -> list[
     return suff
 
 
+def _is_id_keyed_flat_list(module: ArtifactModule, target_field: str) -> bool:
+    """Возвращает True для плоских списков, элементы которых идентифицируются по id."""
+    return module == "canvas" or (module == "research_analysis" and target_field == "findings")
+
+
+def _validate_id_keyed_list_diff_guard(
+    normalized_old: list[Any],
+    normalized_new: list[Any],
+) -> None:
+    """Сохраняет существующие id в относительном порядке (включая len(old)==1) и <= 1 правку."""
+    old_by_id: dict[str, str] = {}
+    old_ids: list[str] = []
+    for item in normalized_old:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            return
+        item_id = item["id"].strip()
+        if not item_id or item_id in old_by_id:
+            return
+        old_ids.append(item_id)
+        old_by_id[item_id] = _canonical_json(item)
+
+    new_by_id: dict[str, str] = {}
+    new_ids: list[str] = []
+    for item in normalized_new:
+        if not isinstance(item, dict):
+            raise AppError(
+                code="LLM_INVALID_JSON",
+                message="Элементы списка с id должны быть объектами",
+                status_code=502,
+                details={"reason": "list_diff_guard", "violations": ["LIST_TYPE_ERROR"]},
+            )
+        raw_id = item.get("id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            raise AppError(
+                code="LLM_INVALID_JSON",
+                message="Элемент списка должен содержать непустой id",
+                status_code=502,
+                details={"reason": "list_diff_guard", "violations": ["LIST_ITEMS_DELETED"]},
+            )
+        item_id = raw_id.strip()
+        new_ids.append(item_id)
+        new_by_id[item_id] = _canonical_json(item)
+
+    pref = _compute_prefix_positions(old_ids, new_ids)
+    if pref[len(old_ids)] >= len(new_ids):
+        raise AppError(
+            code="LLM_INVALID_JSON",
+            message="Черновик удалил, подменил id или нарушил порядок существующих элементов",
+            status_code=502,
+            details={"reason": "list_diff_guard", "violations": ["LIST_REORDERED"]},
+        )
+
+    changed_existing = sum(1 for item_id in old_ids if new_by_id[item_id] != old_by_id[item_id])
+    if changed_existing > 1:
+        raise AppError(
+            code="LLM_INVALID_JSON",
+            message="Черновик изменил слишком много существующих элементов списка",
+            status_code=502,
+            details={"reason": "list_diff_guard", "violations": ["LIST_TOO_MANY_EDITS"]},
+        )
+
+
+def _check_story_map_level(
+    old_items: Any,
+    new_items: Any,
+    *,
+    scalar_keys: tuple[str, ...],
+    child_key: str | None,
+    next_scalar_keys: tuple[str, ...],
+    next_child_key: str | None,
+    leaf_scalar_keys: tuple[str, ...],
+    mutated_counter: list[int],
+) -> None:
+    """Рекурсивно защищает ID, порядок и соседние узлы на уровнях roles -> goals -> tasks."""
+    if not isinstance(old_items, list) or len(old_items) == 0:
+        return
+    if not isinstance(new_items, list):
+        raise AppError(
+            code="LLM_INVALID_JSON",
+            message="Уровень User Story Map в черновике должен быть массивом",
+            status_code=502,
+            details={"reason": "list_diff_guard", "violations": ["LIST_TYPE_ERROR"]},
+        )
+    if len(new_items) < len(old_items):
+        raise AppError(
+            code="LLM_INVALID_JSON",
+            message="Черновик User Story Map удалил существующие узлы",
+            status_code=502,
+            details={"reason": "list_diff_guard", "violations": ["LIST_ITEMS_DELETED"]},
+        )
+
+    old_nodes: dict[str, dict[str, Any]] = {}
+    old_ids: list[str] = []
+    for item in old_items:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            return
+        node_id = item["id"].strip()
+        if not node_id or node_id in old_nodes:
+            return
+        old_ids.append(node_id)
+        old_nodes[node_id] = item
+
+    new_nodes: dict[str, dict[str, Any]] = {}
+    new_ids: list[str] = []
+    for item in new_items:
+        if not isinstance(item, dict):
+            raise AppError(
+                code="LLM_INVALID_JSON",
+                message="Узел User Story Map должен быть объектом",
+                status_code=502,
+                details={"reason": "list_diff_guard", "violations": ["LIST_TYPE_ERROR"]},
+            )
+        raw_id = item.get("id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            raise AppError(
+                code="LLM_INVALID_JSON",
+                message="Узел User Story Map должен содержать непустой id",
+                status_code=502,
+                details={"reason": "list_diff_guard", "violations": ["LIST_ITEMS_DELETED"]},
+            )
+        node_id = raw_id.strip()
+        new_ids.append(node_id)
+        new_nodes[node_id] = item
+
+    pref = _compute_prefix_positions(old_ids, new_ids)
+    if pref[len(old_ids)] >= len(new_ids):
+        raise AppError(
+            code="LLM_INVALID_JSON",
+            message="Черновик User Story Map удалил, подменил id или переставил узлы",
+            status_code=502,
+            details={"reason": "list_diff_guard", "violations": ["LIST_REORDERED"]},
+        )
+
+    for node_id in old_ids:
+        old_node = old_nodes[node_id]
+        new_node = new_nodes[node_id]
+        old_scalars = {k: str(old_node.get(k) or "") for k in scalar_keys}
+        new_scalars = {k: str(new_node.get(k) or "") for k in scalar_keys}
+        if old_scalars != new_scalars:
+            mutated_counter[0] += 1
+        if child_key is not None:
+            _check_story_map_level(
+                old_node.get(child_key) or [],
+                new_node.get(child_key) or [],
+                scalar_keys=next_scalar_keys,
+                child_key=next_child_key,
+                next_scalar_keys=leaf_scalar_keys,
+                next_child_key=None,
+                leaf_scalar_keys=leaf_scalar_keys,
+                mutated_counter=mutated_counter,
+            )
+
+
+def _validate_story_map_diff_guard(old_roles: Any, new_roles: Any) -> None:
+    """Проверяет сохранность дерева User Story Map (roles -> goals -> tasks) без ложных мутаций."""
+    mutated_counter = [0]
+    _check_story_map_level(
+        old_roles,
+        new_roles,
+        scalar_keys=("name",),
+        child_key="goals",
+        next_scalar_keys=("title",),
+        next_child_key="tasks",
+        leaf_scalar_keys=("title", "short_description", "description", "expected_result"),
+        mutated_counter=mutated_counter,
+    )
+    if mutated_counter[0] > 1:
+        raise AppError(
+            code="LLM_INVALID_JSON",
+            message="Черновик User Story Map изменил слишком много существующих узлов",
+            status_code=502,
+            details={"reason": "list_diff_guard", "violations": ["LIST_TOO_MANY_EDITS"]},
+        )
+
+
 def _validate_list_diff_guard(
     module: ArtifactModule,
     target_field: str,
@@ -278,6 +492,11 @@ def _validate_list_diff_guard(
             status_code=502,
             details={"reason": "list_diff_guard", "violations": ["LIST_ITEMS_DELETED"]},
         )
+    if _is_id_keyed_flat_list(module, target_field):
+        normalized_old = _normalize_list_field(module, target_field, old_value)
+        normalized_new = _normalize_list_field(module, target_field, new_value)
+        _validate_id_keyed_list_diff_guard(normalized_old, normalized_new)
+        return
     if len(old_value) >= 2:
         normalized_old = _normalize_list_field(module, target_field, old_value)
         normalized_new = _normalize_list_field(module, target_field, new_value)
@@ -356,7 +575,10 @@ def _validate_draft(
             )
         old_value = current_artifact_data.get(target_field)
         new_value = draft.patch[target_field]
-        _validate_list_diff_guard(draft.artifact_type, target_field, old_value, new_value)
+        if draft.artifact_type == "story_map" and target_field == "roles":
+            _validate_story_map_diff_guard(old_value, new_value)
+        else:
+            _validate_list_diff_guard(draft.artifact_type, target_field, old_value, new_value)
         candidate_data[target_field] = copy.deepcopy(new_value)
     else:
         if draft.target_field is not None or draft.target_label is not None:
@@ -381,12 +603,15 @@ def _validate_draft(
             )
         for key, new_value in draft.patch.items():
             if key in allowed_keys:
-                _validate_list_diff_guard(
-                    draft.artifact_type,
-                    key,
-                    current_artifact_data.get(key),
-                    new_value,
-                )
+                if draft.artifact_type == "story_map" and key == "roles":
+                    _validate_story_map_diff_guard(current_artifact_data.get(key), new_value)
+                else:
+                    _validate_list_diff_guard(
+                        draft.artifact_type,
+                        key,
+                        current_artifact_data.get(key),
+                        new_value,
+                    )
         candidate_data.update(copy.deepcopy(draft.patch))
 
     try:
@@ -456,6 +681,98 @@ def _validate_evidence_quotes(
                     "violations": ["MISSING_EVIDENCE_QUOTE"],
                 },
             )
+
+
+def _validate_research_analysis_sources(
+    draft: DraftPayload,
+    envelope: AIEnvelope,
+    current_artifact_data: dict[str, Any],
+    read_source_codes: set[str],
+) -> None:
+    """Проверяет коды источников только в новых/изменённых элементах research_analysis."""
+    if draft.scope == "field" and draft.target_field in {"summary", "next_actions"}:
+        return
+
+    referenced_codes: set[str] = set()
+
+    new_findings = draft.patch.get("findings")
+    if isinstance(new_findings, list):
+        old_findings_raw = current_artifact_data.get("findings")
+        norm_old_findings = (
+            _normalize_list_field("research_analysis", "findings", old_findings_raw)
+            if isinstance(old_findings_raw, list)
+            else []
+        )
+        norm_new_findings = _normalize_list_field("research_analysis", "findings", new_findings)
+        old_findings_by_id: dict[str, str] = {}
+        for old_item in norm_old_findings:
+            if isinstance(old_item, dict) and isinstance(old_item.get("id"), str):
+                old_findings_by_id[old_item["id"].strip()] = _canonical_json(old_item)
+        for item in norm_new_findings:
+            if not isinstance(item, dict):
+                continue
+            raw_id = item.get("id")
+            item_id = raw_id.strip() if isinstance(raw_id, str) else ""
+            if (
+                item_id
+                and item_id in old_findings_by_id
+                and old_findings_by_id[item_id] == _canonical_json(item)
+            ):
+                continue
+            for raw_code in item.get("cited_source_ids") or ():
+                if not isinstance(raw_code, str):
+                    continue
+                norm = raw_code.strip().upper()
+                if norm:
+                    referenced_codes.add(norm)
+
+    new_verdicts = draft.patch.get("hypothesis_verdicts")
+    if isinstance(new_verdicts, list):
+        old_verdicts_raw = current_artifact_data.get("hypothesis_verdicts")
+        norm_old_verdicts = (
+            _normalize_list_field("research_analysis", "hypothesis_verdicts", old_verdicts_raw)
+            if isinstance(old_verdicts_raw, list)
+            else []
+        )
+        norm_new_verdicts = _normalize_list_field(
+            "research_analysis", "hypothesis_verdicts", new_verdicts
+        )
+        old_verdicts_set = {
+            _canonical_json(old_item)
+            for old_item in norm_old_verdicts
+            if isinstance(old_item, dict)
+        }
+        for item in norm_new_verdicts:
+            if not isinstance(item, dict):
+                continue
+            if _canonical_json(item) in old_verdicts_set:
+                continue
+            evidence = item.get("evidence")
+            if isinstance(evidence, str) and evidence:
+                for token in _SOURCE_CODE_TOKEN_RE.findall(evidence):
+                    referenced_codes.add(token.upper())
+
+    if not referenced_codes:
+        return
+
+    unread_or_foreign = sorted(referenced_codes - read_source_codes)
+    if unread_or_foreign:
+        safe_codes = [code for code in unread_or_foreign if _VALID_SOURCE_CODE_RE.match(code)]
+        raise AppError(
+            code="SOURCE_NOT_IN_PROJECT",
+            message="Черновик анализа сослался на непрочитанные или несуществующие материалы",
+            status_code=400,
+            details={"source_ids": safe_codes, "invalid_count": len(unread_or_foreign)},
+        )
+
+    missing_in_envelope = sorted(referenced_codes - set(envelope.cited_source_ids))
+    if missing_in_envelope:
+        raise AppError(
+            code="LLM_INVALID_JSON",
+            message="Источники из выводов анализа должны быть указаны в cited_source_ids с цитатой",
+            status_code=502,
+            details={"reason": "missing_evidence_quote", "violations": ["MISSING_EVIDENCE_QUOTE"]},
+        )
 
 
 def parse_and_validate_envelope(
@@ -554,5 +871,12 @@ def parse_and_validate_envelope(
 
     if envelope.draft is not None:
         _validate_draft(envelope.draft, requested_mode, current_artifact_data)
+        if requested_mode == "research_analysis":
+            _validate_research_analysis_sources(
+                envelope.draft,
+                envelope,
+                current_artifact_data,
+                read_source_codes,
+            )
 
     return envelope

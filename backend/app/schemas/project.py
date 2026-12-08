@@ -1,11 +1,127 @@
-"""Pydantic-схемы проектов, онбординга и обзора фаз PDLC."""
+"""Pydantic-схемы проектов, онбординга, обзора фаз PDLC и чистого расчёта needs_review."""
 
-from datetime import datetime
-from typing import Annotated, Any, Literal, Self
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema, field_validator, model_validator
 
 OverviewModuleStatus = Literal["not_started", "in_progress", "done"]
+ProjectStatus = Literal["not_started", "in_progress", "completed"]
+
+ARTIFACT_REVIEW_CHAIN: Final[tuple[str, ...]] = (
+    "ikr",
+    "research_plan",
+    "research_analysis",
+    "smarter",
+    "canvas",
+    "story_map",
+)
+
+_OVERVIEW_MODULE_ORDER: Final[tuple[str, ...]] = (
+    "ikr",
+    "research_plan",
+    "smarter",
+    "canvas",
+    "story_map",
+    "backlog",
+    "sprint",
+)
+
+_RECOMMENDED_STEP_LABELS: Final[dict[str, str]] = {
+    "ikr": "Сформулировать ИКР",
+    "research_plan": "Составить план исследования",
+    "smarter": "Оформить цель SMARTER",
+    "canvas": "Заполнить Lean Canvas",
+    "story_map": "Построить User Story Map",
+    "backlog": "Сформировать бэклог продукта",
+    "sprint": "Спланировать спринт",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactSnapshot:
+    """Плоский снимок артефакта без зависимости от ORM для чистого расчёта обзора."""
+
+    module_type: str
+    status: str
+    version: int
+    updated_at: datetime | None
+
+
+def _normalize_snapshot_utc(value: datetime | None) -> datetime | None:
+    """Приводит метку времени артефакта к UTC перед сравнением."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def normalize_module_status(raw_status: str | None) -> OverviewModuleStatus:
+    """Приводит строковый статус артефакта к допустимому перечислению обзора."""
+    if raw_status == "done":
+        return "done"
+    if raw_status == "in_progress":
+        return "in_progress"
+    return "not_started"
+
+
+def compute_needs_review_map(snapshots: Sequence[ArtifactSnapshot]) -> dict[str, bool]:
+    """Вычисляет needs_review вдоль цепочки ikr -> research_plan -> ... -> story_map."""
+    by_module = {snap.module_type: snap for snap in snapshots}
+    result: dict[str, bool] = {}
+    max_upstream_ts: datetime | None = None
+
+    for module_name in ARTIFACT_REVIEW_CHAIN:
+        snap = by_module.get(module_name)
+        if (
+            snap is None
+            or snap.status == "not_started"
+            or snap.version <= 0
+            or snap.updated_at is None
+        ):
+            result[module_name] = False
+            continue
+
+        cur_ts = _normalize_snapshot_utc(snap.updated_at)
+        if cur_ts is None:
+            result[module_name] = False
+            continue
+
+        result[module_name] = max_upstream_ts is not None and max_upstream_ts > cur_ts
+        if max_upstream_ts is None or cur_ts > max_upstream_ts:
+            max_upstream_ts = cur_ts
+
+    return result
+
+
+def build_related_artifacts_summary(
+    snapshots: Sequence[ArtifactSnapshot],
+    *,
+    exclude_mode: str,
+) -> list[dict[str, Any]]:
+    """Собирает компактную сводку начатых смежных артефактов без текстов для LLM."""
+    by_module = {snap.module_type: snap for snap in snapshots}
+    needs_review_map = compute_needs_review_map(snapshots)
+    summary: list[dict[str, Any]] = []
+
+    for module_name in ARTIFACT_REVIEW_CHAIN:
+        if module_name == exclude_mode:
+            continue
+        snap = by_module.get(module_name)
+        if snap is None or snap.status == "not_started":
+            continue
+        summary.append(
+            {
+                "module": module_name,
+                "status": normalize_module_status(snap.status),
+                "version": int(snap.version),
+                "needs_review": bool(needs_review_map.get(module_name, False)),
+            }
+        )
+    return summary
 
 
 class OnboardingPayload(BaseModel):
@@ -102,6 +218,7 @@ class OverviewModuleOut(BaseModel):
     key: str
     title: str
     status: OverviewModuleStatus
+    needs_review: bool = False
 
 
 class OverviewPhaseOut(BaseModel):
@@ -115,10 +232,144 @@ class OverviewPhaseOut(BaseModel):
 
 
 class ProjectOverviewOut(BaseModel):
-    """Вычисляемый обзор проекта с тремя фазами и рекомендованным шагом."""
+    """Вычисляемый обзор проекта с тремя фазами, статусом и рекомендованным шагом."""
 
     project_id: str
     title: str
     onboarding_completed: bool
     recommended_step: str
+    current_stage: str | None = None
+    project_status: ProjectStatus = "not_started"
     phases: list[OverviewPhaseOut]
+
+
+def build_project_overview(
+    *,
+    project_id: str,
+    title: str,
+    onboarding_completed: bool,
+    onboarding_json: Mapping[str, Any],
+    snapshots: Sequence[ArtifactSnapshot],
+    extra_statuses: Mapping[str, OverviewModuleStatus] | None = None,
+) -> ProjectOverviewOut:
+    """Собирает 3 фазы (2+3+2=7), needs_review, current_stage и project_status."""
+    statuses: dict[str, OverviewModuleStatus] = {
+        snap.module_type: normalize_module_status(snap.status) for snap in snapshots
+    }
+    if extra_statuses is not None:
+        for mod_key, mod_status in extra_statuses.items():
+            statuses[mod_key] = mod_status
+
+    needs_review = compute_needs_review_map(snapshots)
+
+    phase_1_modules = [
+        OverviewModuleOut(
+            key="ikr",
+            title="ИКР",
+            status=statuses.get("ikr", "not_started"),
+            needs_review=needs_review.get("ikr", False),
+        ),
+        OverviewModuleOut(
+            key="research_plan",
+            title="План исследования",
+            status=statuses.get("research_plan", "not_started"),
+            needs_review=needs_review.get("research_plan", False),
+        ),
+    ]
+    phase_2_modules = [
+        OverviewModuleOut(
+            key="smarter",
+            title="SMARTER",
+            status=statuses.get("smarter", "not_started"),
+            needs_review=needs_review.get("smarter", False),
+        ),
+        OverviewModuleOut(
+            key="canvas",
+            title="Lean Canvas",
+            status=statuses.get("canvas", "not_started"),
+            needs_review=needs_review.get("canvas", False),
+        ),
+        OverviewModuleOut(
+            key="story_map",
+            title="User Story Map",
+            status=statuses.get("story_map", "not_started"),
+            needs_review=needs_review.get("story_map", False),
+        ),
+    ]
+    phase_3_modules = [
+        OverviewModuleOut(
+            key="backlog",
+            title="Бэклог",
+            status=statuses.get("backlog", "not_started"),
+            needs_review=False,
+        ),
+        OverviewModuleOut(
+            key="sprint",
+            title="Спринт",
+            status=statuses.get("sprint", "not_started"),
+            needs_review=False,
+        ),
+    ]
+
+    phases = [
+        OverviewPhaseOut(
+            key="research",
+            title="Исследование",
+            done=sum(1 for mod in phase_1_modules if mod.status == "done"),
+            total=2,
+            modules=phase_1_modules,
+        ),
+        OverviewPhaseOut(
+            key="design",
+            title="Проектирование",
+            done=sum(1 for mod in phase_2_modules if mod.status == "done"),
+            total=3,
+            modules=phase_2_modules,
+        ),
+        OverviewPhaseOut(
+            key="implementation",
+            title="Разработка",
+            done=sum(1 for mod in phase_3_modules if mod.status == "done"),
+            total=2,
+            modules=phase_3_modules,
+        ),
+    ]
+
+    if onboarding_json.get("needs_idea_help") is True and statuses.get("ikr") != "done":
+        current_stage: str | None = "general"
+        recommended_step = "Разобрать идею"
+    else:
+        next_stage = next(
+            (
+                mod_key
+                for mod_key in _OVERVIEW_MODULE_ORDER
+                if statuses.get(mod_key, "not_started") != "done"
+            ),
+            None,
+        )
+        current_stage = next_stage
+        recommended_step = (
+            _RECOMMENDED_STEP_LABELS[next_stage]
+            if next_stage is not None
+            else "Уточнить цели проекта"
+        )
+
+    if all(statuses.get(mod_key, "not_started") == "done" for mod_key in _OVERVIEW_MODULE_ORDER):
+        project_status: ProjectStatus = "completed"
+    elif all(
+        statuses.get(mod_key, "not_started") == "not_started"
+        for mod_key in (*_OVERVIEW_MODULE_ORDER, "research_analysis")
+    ):
+        project_status = "not_started"
+    else:
+        project_status = "in_progress"
+
+    return ProjectOverviewOut(
+        project_id=project_id,
+        title=title,
+        onboarding_completed=onboarding_completed,
+        recommended_step=recommended_step,
+        current_stage=current_stage,
+        project_status=project_status,
+        phases=phases,
+    )

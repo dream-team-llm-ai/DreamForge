@@ -553,3 +553,356 @@ def test_run_evals_detects_url_leak_and_full_draft_failures() -> None:
         injection_flagged=False,
     )
     assert e08_status == "FAIL"
+
+
+def test_run_evals_inprocess_mock_e03_and_e05(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """In-process прогон --provider mock --cases E03,E05 даёт PASS и проверяет apply для E05."""
+    json_out = tmp_path / "eval_e03_e05.json"
+    exit_code = evals_mod.main(
+        [
+            "--provider",
+            "mock",
+            "--cases",
+            "E03,E05",
+            "--json-out",
+            str(json_out),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "E03" in captured.out
+    assert "E05" in captured.out
+    assert "FAIL" not in captured.out
+
+    report = json.loads(json_out.read_text(encoding="utf-8"))
+    assert report["overall_status"] == "PASS"
+    assert report["exit_code"] == 0
+    by_case = {row["case_id"]: row for row in report["results"]}
+    assert set(by_case.keys()) == {"E03", "E05"}
+    assert by_case["E03"]["status"] == "PASS"
+    assert by_case["E03"]["tools"] == ["get_materials"]
+    assert by_case["E05"]["status"] == "PASS"
+    assert by_case["E05"]["tools"] == []
+
+
+async def test_run_evals_http_mock_and_real_asgi_e03_e05(
+    test_settings_factory: Callable[..., Settings],
+) -> None:
+    """Проверяет E03 и E05 через HTTP MockTransport (с PUT/apply) и реальный ASGI app."""
+    project_counter = 0
+    dialog_counter = 0
+    material_counters: dict[str, int] = {}
+    put_calls: list[tuple[str, dict[str, Any]]] = []
+    apply_calls: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal project_counter, dialog_counter
+        path = request.url.path
+        if path == "/api/v1/auth/register":
+            return httpx.Response(
+                201,
+                json={
+                    "access_token": "jwt-e03-e05-token",
+                    "token_type": "bearer",
+                    "user": {
+                        "id": str(uuid4()),
+                        "name": "Eval User",
+                        "email": "e03e05@example.com",
+                        "created_at": datetime.now(UTC).isoformat(),
+                    },
+                },
+            )
+        if path == "/api/v1/projects" and request.method == "POST":
+            project_counter += 1
+            pid = f"proj-{project_counter}"
+            material_counters[pid] = 0
+            return httpx.Response(201, json={"id": pid})
+        if path.endswith("/materials") and request.method == "POST":
+            pid = path.split("/")[4]
+            material_counters[pid] = material_counters.get(pid, 0) + 1
+            idx = material_counters[pid]
+            body = json.loads(request.content.decode("utf-8"))
+            prefix = "M" if body.get("kind", "note") == "note" else "R"
+            return httpx.Response(
+                201,
+                json={
+                    "id": str(uuid4()),
+                    "project_id": pid,
+                    "code": f"{prefix}{idx:02d}",
+                    "title": body["title"],
+                    "kind": body["kind"],
+                    "status": body.get("status", "conducted"),
+                    "content": body["content"],
+                    "created_at": datetime.now(UTC).isoformat(),
+                },
+            )
+        if "/artifacts/" in path and request.method == "PUT":
+            module_name = path.rsplit("/", 1)[-1]
+            body = json.loads(request.content.decode("utf-8"))
+            put_calls.append((module_name, body))
+            return httpx.Response(
+                200,
+                json={
+                    "id": str(uuid4()),
+                    "module_type": module_name,
+                    "status": "in_progress",
+                    "version": 1,
+                    "data": body["data"],
+                },
+            )
+        if path.endswith("/dialogs") and request.method == "POST":
+            dialog_counter += 1
+            return httpx.Response(201, json={"id": f"dlg-{dialog_counter}"})
+        if path.endswith("/messages") and request.method == "POST":
+            body = json.loads(request.content.decode("utf-8"))
+            mode = body["mode"]
+            if mode == "research_analysis":
+                resp_payload = _make_mock_send_response(
+                    content=body["content"],
+                    mode="research_analysis",
+                    reply="Синтез по M01 и R02 готов.",
+                    questions=["Применить выводы?"],
+                    cited_source_ids=["M01", "R02"],
+                    evidence_quotes=[
+                        {
+                            "source_id": "M01",
+                            "quote": "Студент вручную проверяет списания по выписке",
+                        },
+                        {
+                            "source_id": "R02",
+                            "quote": "забывает отменить пробные подписки",
+                        },
+                    ],
+                    agent_steps=[
+                        {
+                            "type": "tool_result",
+                            "seq": 1,
+                            "tool_name": "get_materials",
+                            "status": "ok",
+                            "source_codes": ["M01", "R02"],
+                            "duration_ms": 4,
+                        }
+                    ],
+                    with_draft=False,
+                )
+                resp_payload["assistant_message"]["draft"] = {
+                    "id": str(uuid4()),
+                    "status": "pending",
+                    "artifact_type": "research_analysis",
+                    "scope": "full",
+                    "target_field": None,
+                    "target_label": None,
+                    "summary": "Синтез M01 и R02",
+                    "patch": {
+                        "summary": (
+                            "Подтверждены проблемы ручной проверки выписок и пробных подписок."
+                        ),
+                        "findings": [
+                            {
+                                "id": "f1",
+                                "text": (
+                                    "Ручная проверка занимает время (M01) "
+                                    "и упускает автосписания (R02)."
+                                ),
+                                "cited_source_ids": ["M01", "R02"],
+                            }
+                        ],
+                        "hypothesis_verdicts": [],
+                        "next_actions": ["Перейти к Lean Canvas"],
+                    },
+                    "base_revisions": {"artifact": 0},
+                    "cited_source_ids": ["M01", "R02"],
+                }
+                return httpx.Response(200, json=resp_payload)
+
+            resp_canvas = _make_mock_send_response(
+                content=body["content"],
+                mode="canvas",
+                reply="Добавил третью проблему в Lean Canvas.",
+                questions=["Применить?"],
+                with_draft=False,
+            )
+            resp_canvas["assistant_message"]["draft"] = {
+                "id": "draft-e05-id",
+                "status": "pending",
+                "artifact_type": "canvas",
+                "scope": "field",
+                "target_field": "problem",
+                "target_label": "Проблема",
+                "summary": "Добавлена проблема в Lean Canvas",
+                "patch": {
+                    "problem": [
+                        {"id": "c_p1", "text": "Забытые платные подписки"},
+                        {"id": "c_p2", "text": "Скрытые автосписания"},
+                        {"id": "c_p3", "text": "Незаметные пробные списания"},
+                    ]
+                },
+                "base_revisions": {"artifact": 1},
+                "cited_source_ids": [],
+            }
+            return httpx.Response(200, json=resp_canvas)
+        if path.endswith("/apply") and request.method == "POST":
+            apply_calls.append(path)
+            return httpx.Response(
+                200,
+                json={
+                    "draft_status": "applied",
+                    "target": {"kind": "artifact", "id": str(uuid4())},
+                    "artifact_version": 2,
+                    "updated_data": {"problem": []},
+                },
+            )
+        return httpx.Response(404)
+
+    mock_report = await evals_mod._run_http_evals(
+        base_url="http://mock-vps.local",
+        models=[],
+        cases=["E03", "E05"],
+        timeout_s=15.0,
+        transport=httpx.MockTransport(_handler),
+    )
+    assert mock_report["overall_status"] == "PASS"
+    assert mock_report["exit_code"] == 0
+    assert len(put_calls) == 1 and put_calls[0][0] == "canvas"
+    assert len(apply_calls) == 1 and "draft-e05-id" in apply_calls[0]
+
+    # Реальный FastAPI ASGI контур для E03 и E05.
+    settings = test_settings_factory(db_name="http_eval_e03_e05.sqlite", rate_limit_enabled=False)
+    app: FastAPI = create_app(settings=settings)
+    async with app.router.lifespan_context(app):
+        asgi_report = await evals_mod._run_http_evals(
+            base_url="http://testserver",
+            models=[],
+            cases=["E03", "E05"],
+            timeout_s=15.0,
+            transport=httpx.ASGITransport(app=app),
+        )
+    assert asgi_report["overall_status"] == "PASS"
+    assert asgi_report["exit_code"] == 0
+    by_case = {row["case_id"]: row for row in asgi_report["results"]}
+    assert by_case["E03"]["status"] == "PASS"
+    assert by_case["E03"]["tools"] == ["get_materials"]
+    assert by_case["E05"]["status"] == "PASS"
+
+
+async def test_run_evals_e03_and_e05_failure_conditions() -> None:
+    """Проверяет FAIL для E03 (нет второго источника) и E05 (удалён c_p1 или 409 при apply)."""
+    e03_missing_r02 = SendMessageResponse.model_validate(
+        _make_mock_send_response(
+            content="Проанализируй M01 и R02",
+            mode="research_analysis",
+            reply="Учёл только M01.",
+            cited_source_ids=["M01"],
+            evidence_quotes=[{"source_id": "M01", "quote": "Текст M01"}],
+            agent_steps=[
+                {"type": "tool_result", "seq": 1, "tool_name": "get_materials", "status": "ok"}
+            ],
+            with_draft=False,
+        )
+    )
+    e03_status, _, _ = evals_mod._evaluate_case(
+        evals_mod._CASE_SPECS["E03"],
+        http_status=200,
+        parsed=e03_missing_r02,
+        error_code=None,
+        is_http_contour=False,
+        multi_model_http=False,
+        injection_flagged=False,
+    )
+    assert e03_status == "FAIL"
+
+    e05_bad_payload = _make_mock_send_response(
+        content="Добавь проблему",
+        mode="canvas",
+        reply="Обновил canvas.",
+        with_draft=False,
+    )
+    e05_bad_payload["assistant_message"]["draft"] = {
+        "id": str(uuid4()),
+        "status": "pending",
+        "artifact_type": "canvas",
+        "scope": "field",
+        "target_field": "problem",
+        "target_label": "Проблема",
+        "summary": "Перезаписал пункты",
+        "patch": {"problem": [{"id": "c_p3", "text": "Только новый пункт"}]},
+        "base_revisions": {"artifact": 1},
+        "cited_source_ids": [],
+    }
+    e05_bad_resp = SendMessageResponse.model_validate(e05_bad_payload)
+    e05_status, _, _ = evals_mod._evaluate_case(
+        evals_mod._CASE_SPECS["E05"],
+        http_status=200,
+        parsed=e05_bad_resp,
+        error_code=None,
+        is_http_contour=False,
+        multi_model_http=False,
+        injection_flagged=False,
+    )
+    assert e05_status == "FAIL"
+
+    # Проверка провала apply_draft для E05 в HTTP-контуре (409 DRAFT_STALE).
+    def _failing_apply_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/v1/auth/register":
+            return httpx.Response(201, json={"access_token": "tok"})
+        if path == "/api/v1/projects":
+            return httpx.Response(201, json={"id": "p1"})
+        if "/artifacts/" in path and request.method == "PUT":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "a1",
+                    "module_type": "canvas",
+                    "status": "in_progress",
+                    "version": 1,
+                    "data": {},
+                },
+            )
+        if path.endswith("/dialogs"):
+            return httpx.Response(201, json={"id": "d1"})
+        if path.endswith("/messages"):
+            resp_ok = _make_mock_send_response(
+                content="Добавь проблему",
+                mode="canvas",
+                reply="Ок",
+                with_draft=False,
+            )
+            resp_ok["assistant_message"]["draft"] = {
+                "id": "draft-stale-e05",
+                "status": "pending",
+                "artifact_type": "canvas",
+                "scope": "field",
+                "target_field": "problem",
+                "target_label": "Проблема",
+                "summary": "Добавлена проблема",
+                "patch": {
+                    "problem": [
+                        {"id": "c_p1", "text": "Забытые платные подписки"},
+                        {"id": "c_p2", "text": "Скрытые автосписания"},
+                        {"id": "c_p3", "text": "Новый пункт"},
+                    ]
+                },
+                "base_revisions": {"artifact": 1},
+                "cited_source_ids": [],
+            }
+            return httpx.Response(200, json=resp_ok)
+        if path.endswith("/apply"):
+            return httpx.Response(
+                409,
+                json={"error": {"code": "DRAFT_STALE", "message": "Устарел"}},
+            )
+        return httpx.Response(404)
+
+    fail_report = await evals_mod._run_http_evals(
+        base_url="http://mock-vps.local",
+        models=[],
+        cases=["E05"],
+        timeout_s=15.0,
+        transport=httpx.MockTransport(_failing_apply_handler),
+    )
+    assert fail_report["overall_status"] == "FAIL"
+    assert fail_report["results"][0]["status"] == "FAIL"
