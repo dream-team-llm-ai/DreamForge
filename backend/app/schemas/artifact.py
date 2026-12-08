@@ -1,7 +1,8 @@
 """Pydantic-схемы и валидация проектных артефактов (ИКР, План исследования, SMARTER)."""
 
+import json
 import math
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -9,14 +10,21 @@ from app.core.errors import AppError
 
 ArtifactModule = Literal["ikr", "research_plan", "smarter"]
 
+_MAX_ARTIFACT_JSON_BYTES = 65_536
+_MAX_TARGET_AUDIENCE_DEPTH = 16
+_MAX_TARGET_AUDIENCE_NODES = 500
+_MAX_TARGET_AUDIENCE_STR_LEN = 4000
+_MAX_TARGET_AUDIENCE_KEY_LEN = 100
+_MAX_TARGET_AUDIENCE_LIST_LEN = 100
+
 
 class IkrFunnelItem(BaseModel):
     """Элемент воронки ИКР."""
 
     model_config = ConfigDict(extra="forbid")
 
-    order: int = Field(ge=1)
-    text: str = ""
+    order: int = Field(ge=1, le=100)
+    text: str = Field(default="", max_length=2000)
 
 
 class IkrData(BaseModel):
@@ -24,10 +32,10 @@ class IkrData(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    level_1_self_service: str = ""
-    level_2_no_system: str = ""
-    level_3_no_need: str = ""
-    funnel_levels: list[IkrFunnelItem] = Field(default_factory=list)
+    level_1_self_service: str = Field(default="", max_length=4000)
+    level_2_no_system: str = Field(default="", max_length=4000)
+    level_3_no_need: str = Field(default="", max_length=4000)
+    funnel_levels: list[IkrFunnelItem] = Field(default_factory=list, max_length=20)
 
 
 class HypothesisItem(BaseModel):
@@ -35,9 +43,9 @@ class HypothesisItem(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    statement: str
-    verification_method: str
-    success_criterion: str
+    statement: str = Field(max_length=1000)
+    verification_method: str = Field(max_length=1000)
+    success_criterion: str = Field(max_length=1000)
     status: Literal["unverified", "confirmed", "refuted"] | None = None
 
 
@@ -46,10 +54,10 @@ class ActionPlanItem(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    action: str
-    deadline: str
-    owner: str
-    method: str | None = None
+    action: str = Field(max_length=1000)
+    deadline: str = Field(max_length=200)
+    owner: str = Field(max_length=200)
+    method: str | None = Field(default=None, max_length=200)
     status: Literal["plan", "in_progress", "done"] | None = None
 
 
@@ -58,19 +66,28 @@ class ResearchPlanData(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    goals: list[str] = Field(default_factory=list)
-    research_questions: list[str] = Field(default_factory=list)
-    hypotheses: list[HypothesisItem] = Field(default_factory=list)
-    target_audience: str | dict[str, Any] = ""
-    action_plan: list[ActionPlanItem] = Field(default_factory=list)
-    expected_results: str = ""
-    methods: list[str] | None = None
+    goals: list[Annotated[str, Field(max_length=500)]] = Field(default_factory=list, max_length=50)
+    research_questions: list[Annotated[str, Field(max_length=500)]] = Field(
+        default_factory=list, max_length=50
+    )
+    hypotheses: list[HypothesisItem] = Field(default_factory=list, max_length=50)
+    target_audience: Annotated[str, Field(max_length=4000)] | dict[str, Any] = ""
+    action_plan: list[ActionPlanItem] = Field(default_factory=list, max_length=50)
+    expected_results: str = Field(default="", max_length=4000)
+    methods: list[Annotated[str, Field(max_length=500)]] | None = Field(default=None, max_length=50)
 
     @field_validator("target_audience")
     @classmethod
     def ensure_finite_target_audience(cls, value: str | dict[str, Any]) -> str | dict[str, Any]:
-        """Отклоняет NaN/Inf и чрезмерную вложенность в словаре target_audience до записи."""
-        _ensure_finite_json_numbers(value)
+        """Отклоняет NaN/Inf, глубокую вложенность и раздутые структуры в target_audience."""
+        _walk_json_structure(
+            value,
+            max_depth=_MAX_TARGET_AUDIENCE_DEPTH,
+            max_nodes=_MAX_TARGET_AUDIENCE_NODES,
+            max_str_len=_MAX_TARGET_AUDIENCE_STR_LEN,
+            max_key_len=_MAX_TARGET_AUDIENCE_KEY_LEN,
+            max_list_len=_MAX_TARGET_AUDIENCE_LIST_LEN,
+        )
         return value
 
 
@@ -79,14 +96,14 @@ class SmarterData(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    specific: str = ""
-    measurable: str = ""
-    achievable: str = ""
-    relevant: str = ""
-    time_bound: str = ""
-    evaluate: str = ""
-    reevaluate: str = ""
-    final_statement: str | None = None
+    specific: str = Field(default="", max_length=4000)
+    measurable: str = Field(default="", max_length=4000)
+    achievable: str = Field(default="", max_length=4000)
+    relevant: str = Field(default="", max_length=4000)
+    time_bound: str = Field(default="", max_length=4000)
+    evaluate: str = Field(default="", max_length=4000)
+    reevaluate: str = Field(default="", max_length=4000)
+    final_statement: str | None = Field(default=None, max_length=4000)
 
 
 class ArtifactPutRequest(BaseModel):
@@ -117,27 +134,71 @@ ARTIFACT_TOP_LEVEL_KEYS: dict[ArtifactModule, frozenset[str]] = {
 }
 
 
-def _ensure_finite_json_numbers(value: Any, *, depth: int = 0) -> None:
-    """Отклоняет неконечные float (NaN/Inf), которые падают при последующей JSON-сериализации."""
-    if depth > 32:
+def _walk_json_structure(
+    value: Any,
+    *,
+    max_depth: int,
+    max_nodes: int | None = None,
+    max_str_len: int | None = None,
+    max_key_len: int | None = None,
+    max_list_len: int | None = None,
+    depth: int = 0,
+    node_budget: list[int] | None = None,
+) -> None:
+    """Рекурсивно проверяет JSON на NaN/Inf, строковые ключи и опциональные DoS-лимиты."""
+    if max_nodes is not None:
+        if node_budget is None:
+            node_budget = [0]
+        node_budget[0] += 1
+        if node_budget[0] > max_nodes:
+            raise ValueError("Превышено допустимое число узлов в данных артефакта")
+    if depth > max_depth:
         raise ValueError("Превышена допустимая глубина вложенности данных артефакта")
+    if isinstance(value, str):
+        if max_str_len is not None and len(value) > max_str_len:
+            raise ValueError("Превышена допустимая длина текстового поля артефакта")
+        return
     if isinstance(value, float):
         if not math.isfinite(value):
             raise ValueError("Недопустимое неконечное числовое значение (NaN/Inf)")
         return
     if isinstance(value, dict):
+        if max_list_len is not None and len(value) > max_list_len:
+            raise ValueError("Превышено допустимое количество ключей в объекте артефакта")
         for key, item in value.items():
             if not isinstance(key, str):
                 raise ValueError("Ключи вложенных объектов артефакта должны быть строками")
-            _ensure_finite_json_numbers(item, depth=depth + 1)
+            if max_key_len is not None and len(key) > max_key_len:
+                raise ValueError("Превышена допустимая длина ключа объекта артефакта")
+            _walk_json_structure(
+                item,
+                max_depth=max_depth,
+                max_nodes=max_nodes,
+                max_str_len=max_str_len,
+                max_key_len=max_key_len,
+                max_list_len=max_list_len,
+                depth=depth + 1,
+                node_budget=node_budget,
+            )
         return
     if isinstance(value, list | tuple):
+        if max_list_len is not None and len(value) > max_list_len:
+            raise ValueError("Превышена допустимая длина списка в артефакте")
         for item in value:
-            _ensure_finite_json_numbers(item, depth=depth + 1)
+            _walk_json_structure(
+                item,
+                max_depth=max_depth,
+                max_nodes=max_nodes,
+                max_str_len=max_str_len,
+                max_key_len=max_key_len,
+                max_list_len=max_list_len,
+                depth=depth + 1,
+                node_budget=node_budget,
+            )
 
 
 def validate_artifact_data(module: ArtifactModule, data: dict[str, Any]) -> dict[str, Any]:
-    """Валидирует данные артефакта по схеме модуля и возвращает нормализованный словарь."""
+    """Валидирует данные артефакта по схеме модуля и ограничивает итоговый JSON-размер."""
     schema_cls = ARTIFACT_SCHEMA_MAP.get(module)
     if schema_cls is None:
         raise AppError(
@@ -147,7 +208,7 @@ def validate_artifact_data(module: ArtifactModule, data: dict[str, Any]) -> dict
         )
 
     try:
-        _ensure_finite_json_numbers(data)
+        _walk_json_structure(data, max_depth=32)
     except ValueError as exc:
         raise AppError(
             code="VALIDATION_ERROR",
@@ -169,7 +230,15 @@ def validate_artifact_data(module: ArtifactModule, data: dict[str, Any]) -> dict
             details={"errors": sanitized_errors},
         ) from exc
 
-    return validated.model_dump()
+    dumped = validated.model_dump()
+    encoded_size = len(json.dumps(dumped, ensure_ascii=False).encode("utf-8"))
+    if encoded_size > _MAX_ARTIFACT_JSON_BYTES:
+        raise AppError(
+            code="VALIDATION_ERROR",
+            message="Размер данных артефакта превышает допустимый лимит 64 КБ",
+            status_code=422,
+        )
+    return dumped
 
 
 def _has_text(value: Any) -> bool:

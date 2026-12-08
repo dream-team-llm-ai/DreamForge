@@ -7,11 +7,13 @@ from uuid import uuid4
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     DateTime,
     Dialect,
     ForeignKey,
     Index,
     Integer,
+    MetaData,
     String,
     Text,
     TypeDecorator,
@@ -60,8 +62,19 @@ class UTCDateTime(TypeDecorator[datetime]):
         return value
 
 
+_NAMING_CONVENTION: dict[str, str] = {
+    "ix": "ix_%(column_0_label)s",
+    "uq": "uq_%(table_name)s_%(column_0_name)s",
+    "ck": "ck_%(table_name)s_%(constraint_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+    "pk": "pk_%(table_name)s",
+}
+
+
 class Base(DeclarativeBase):
     """Базовый декларативный класс всех ORM-моделей."""
+
+    metadata = MetaData(naming_convention=_NAMING_CONVENTION)
 
 
 class User(Base):
@@ -93,6 +106,62 @@ class Project(Base):
     backlog_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     next_material_no: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class ProjectMember(Base):
+    """Участник проекта (команда 5–7 человек: owner или member)."""
+
+    __tablename__ = "project_members"
+    __table_args__ = (
+        UniqueConstraint("project_id", "user_id", name="uq_project_members_project_user"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    role: Mapped[str] = mapped_column(String(32), default="member", nullable=False)
+    joined_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+
+
+class ProjectWorkspace(Base):
+    """Персональное состояние рабочего пространства 320:3 для пары (проект, пользователь)."""
+
+    __tablename__ = "project_workspace"
+    __table_args__ = (
+        UniqueConstraint("project_id", "user_id", name="uq_project_workspace_project_user"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    schema_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    state_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class UserPreference(Base):
+    """Глобальные пользовательские настройки (автопоказ теории 1 раз на аккаунт)."""
+
+    __tablename__ = "user_preferences"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    theory_seen_tools_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
     )
@@ -164,6 +233,9 @@ class Dialog(Base):
     """Диалог с ИИ-тренером (свободный или привязанный к модулю проекта)."""
 
     __tablename__ = "dialogs"
+    __table_args__ = (
+        Index("ix_dialogs_project_activity_id", "project_id", "last_activity_at", "id"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
     project_id: Mapped[str] = mapped_column(
@@ -172,6 +244,9 @@ class Dialog(Base):
     # Без уникального ограничения по (project_id, module_type) — допускается несколько диалогов.
     module_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
+    last_activity_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
@@ -183,8 +258,17 @@ class Message(Base):
 
     __tablename__ = "messages"
     __table_args__ = (
-        UniqueConstraint("dialog_id", "client_message_id", name="uq_messages_dialog_client_msg"),
+        UniqueConstraint(
+            "dialog_id",
+            "author_user_id",
+            "client_message_id",
+            name="uq_messages_dialog_author_client_msg",
+        ),
         UniqueConstraint("reply_to_id", name="uq_messages_reply_to"),
+        CheckConstraint(
+            "role != 'user' OR author_user_id IS NOT NULL",
+            name="user_author_not_null",
+        ),
         Index(
             "ix_messages_dialog_role_created_id",
             "dialog_id",
@@ -197,6 +281,9 @@ class Message(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
     dialog_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("dialogs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    author_user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
     )
     role: Mapped[str] = mapped_column(String(32), nullable=False)
     mode: Mapped[str] = mapped_column(String(50), nullable=False)
@@ -244,21 +331,29 @@ class AgentRun(Base):
     __tablename__ = "agent_runs"
     __table_args__ = (
         UniqueConstraint(
-            "dialog_id", "client_message_id", "attempt_no", name="uq_agent_runs_attempt"
+            "dialog_id", "owner_id", "client_message_id", "attempt_no", name="uq_agent_runs_attempt"
         ),
         Index(
             "uq_agent_runs_running",
             "dialog_id",
-            "client_message_id",
             unique=True,
             sqlite_where=text("status = 'running'"),
         ),
         Index(
             "uq_agent_runs_succeeded",
             "dialog_id",
+            "owner_id",
             "client_message_id",
             unique=True,
             sqlite_where=text("status = 'succeeded'"),
+        ),
+        Index("ix_agent_runs_budget_global", "created_at", "status", "model_requests_cnt"),
+        Index(
+            "ix_agent_runs_budget_user",
+            "owner_id",
+            "created_at",
+            "status",
+            "model_requests_cnt",
         ),
     )
 

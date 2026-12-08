@@ -14,6 +14,9 @@ COPY backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY --chown=1000:1000 backend/app ./app
+COPY --chown=1000:1000 backend/alembic ./alembic
+COPY --chown=1000:1000 backend/alembic.ini ./alembic.ini
+COPY --chown=1000:1000 backend/data ./data
 COPY --chown=1000:1000 backend/pyproject.toml ./pyproject.toml
 
 RUN chown -R 1000:1000 /app /data

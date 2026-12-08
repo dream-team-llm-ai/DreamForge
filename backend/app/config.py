@@ -1,5 +1,6 @@
 """Конфигурация приложения через переменные окружения."""
 
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, Self
@@ -9,6 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 _FORBIDDEN_SECRET_PREFIXES = ("change-me", "replace-me", "placeholder", "changeme")
+_GIGACHAT_MODEL_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 
 
 class Settings(BaseSettings):
@@ -24,6 +26,26 @@ class Settings(BaseSettings):
     llm_env: Literal["dev", "prod"] = "dev"
     llm_provider: Literal["mock", "gigachat"] = "mock"
     llm_turn_deadline_s: int = Field(default=60, ge=5, le=300)
+    llm_queue_wait_cap_s: float = Field(default=10.0, gt=0.0, le=60.0)
+    llm_max_tokens: int = Field(default=1500, ge=128, le=8192)
+
+    gigachat_auth_key: str | None = Field(default=None, max_length=2048)
+    gigachat_scope: str = Field(default="GIGACHAT_API_PERS", min_length=1, max_length=128)
+    gigachat_model: str = Field(default="GigaChat-2-Pro", min_length=1, max_length=64)
+    gigachat_oauth_url: str = Field(
+        default="https://ngw.devices.sberbank.ru:9443/api/v2/oauth",
+        min_length=1,
+        max_length=512,
+    )
+    gigachat_base_url: str = Field(
+        default="https://api.giga.chat/v1",
+        min_length=1,
+        max_length=512,
+    )
+    gigachat_ca_bundle: str | None = Field(default=None, max_length=1024)
+    gigachat_verify_ssl: bool = True
+    gigachat_cancel_cooldown_sec: float = Field(default=2.0, ge=0.0, le=30.0)
+    gigachat_use_json_schema: bool = False
 
     database_url: str = "sqlite+aiosqlite:///./dreamforge.sqlite"
     jwt_secret: str
@@ -35,17 +57,89 @@ class Settings(BaseSettings):
 
     auth_argon2_max_concurrency: int = Field(default=1, ge=1, le=16)
     auth_argon2_wait_timeout_s: float = Field(default=2.0, gt=0.0, le=30.0)
+    registration_invite_code: str | None = Field(default=None, max_length=128)
+    registration_allowed_email_domains: str = ""
+    rate_limit_enabled: bool = True
+    auth_register_rate_limit_per_min: int = Field(default=30, ge=1, le=10000)
+    auth_login_rate_limit_per_min: int = Field(default=60, ge=1, le=10000)
+    trainer_message_rate_limit_per_min: int = Field(default=60, ge=1, le=10000)
+    auth_login_backoff_threshold: int = Field(default=5, ge=1, le=100)
+
     daily_turn_limit_per_user: int | None = Field(default=100, ge=1, le=100000)
     daily_turn_limit_global: int | None = Field(default=500, ge=1, le=1000000)
+    llm_max_material_chars_per_source: int = Field(default=8000, ge=500, le=100000)
+    llm_max_total_material_chars: int = Field(default=32000, ge=1000, le=200000)
+    max_projects_per_user: int = Field(default=20, ge=1, le=1000)
+    max_materials_per_project: int = Field(default=100, ge=1, le=10000)
+    max_dialogs_per_project: int = Field(default=100, ge=1, le=10000)
     log_format: Literal["text", "json"] = "text"
 
-    @field_validator("daily_turn_limit_per_user", "daily_turn_limit_global", mode="before")
+    @field_validator(
+        "daily_turn_limit_per_user",
+        "daily_turn_limit_global",
+        "registration_invite_code",
+        "gigachat_auth_key",
+        "gigachat_ca_bundle",
+        mode="before",
+    )
     @classmethod
     def empty_str_to_none(cls, value: Any) -> Any:
-        """Преобразует пустую или пробельную строку из env в None для отключения лимита."""
-        if isinstance(value, str) and not value.strip():
-            return None
+        """Преобразует пустую или пробельную строку из env в None для отключения настройки."""
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped if stripped else None
         return value
+
+    @field_validator("gigachat_auth_key", mode="before")
+    @classmethod
+    def normalize_gigachat_auth_key(cls, value: Any) -> Any:
+        """Счищает опциональный префикс 'Basic ' у ключа авторизации GigaChat."""
+        if not isinstance(value, str):
+            return value
+        stripped = value.strip()
+        if not stripped:
+            return None
+        lowered = stripped.lower()
+        if lowered == "basic":
+            return None
+        if lowered.startswith(("basic ", "basic\t")):
+            cleaned = stripped[5:].strip()
+            return cleaned if cleaned else None
+        return stripped
+
+    @field_validator("gigachat_ca_bundle")
+    @classmethod
+    def validate_gigachat_ca_bundle(cls, value: str | None) -> str | None:
+        """Проверяет существование и доступность файла корневого сертификата GigaChat."""
+        if value is None:
+            return None
+        path = Path(value)
+        if not path.is_file():
+            raise ValueError("GIGACHAT_CA_BUNDLE должен указывать на существующий файл")
+        try:
+            with path.open("rb"):
+                pass
+        except OSError as exc:
+            raise ValueError("GIGACHAT_CA_BUNDLE недоступен для чтения") from exc
+        return value
+
+    @field_validator("gigachat_oauth_url", "gigachat_base_url")
+    @classmethod
+    def validate_gigachat_urls(cls, value: str) -> str:
+        """Нормализует URL GigaChat и проверяет допустимую схему http/https."""
+        cleaned = value.strip().rstrip("/")
+        if not cleaned.startswith(("https://", "http://")):
+            raise ValueError("URL GigaChat должен начинаться с http:// или https://")
+        return cleaned
+
+    @field_validator("gigachat_model")
+    @classmethod
+    def validate_gigachat_model(cls, value: str) -> str:
+        """Проверяет формат идентификатора модели GigaChat."""
+        cleaned = value.strip()
+        if not _GIGACHAT_MODEL_RE.fullmatch(cleaned):
+            raise ValueError("GIGACHAT_MODEL содержит недопустимые символы")
+        return cleaned
 
     @field_validator("cors_origins")
     @classmethod
@@ -61,6 +155,19 @@ class Settings(BaseSettings):
         """Гарантирует, что reaper не затронет активную генерацию в пределах дедлайна."""
         if self.stale_run_seconds <= self.llm_turn_deadline_s:
             raise ValueError("STALE_RUN_SECONDS должен быть строго больше LLM_TURN_DEADLINE_S")
+        return self
+
+    @model_validator(mode="after")
+    def validate_gigachat_prod_security(self) -> Self:
+        """Запрещает отключение TLS и не-https URL GigaChat в production."""
+        if self.llm_env == "prod":
+            if not self.gigachat_verify_ssl:
+                raise ValueError("GIGACHAT_VERIFY_SSL=false запрещён при LLM_ENV=prod")
+            if not (
+                self.gigachat_oauth_url.startswith("https://")
+                and self.gigachat_base_url.startswith("https://")
+            ):
+                raise ValueError("URL GigaChat обязаны использовать https:// при LLM_ENV=prod")
         return self
 
     @field_validator("jwt_secret")
@@ -79,6 +186,16 @@ class Settings(BaseSettings):
     def cors_origin_list(self) -> list[str]:
         """Возвращает очищенный список разрешённых origin для CORS."""
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def allowed_email_domain_set(self) -> frozenset[str]:
+        """Возвращает множество разрешённых доменов email для регистрации (в нижнем регистре)."""
+        domains: set[str] = set()
+        for raw_domain in self.registration_allowed_email_domains.split(","):
+            cleaned = raw_domain.strip().lower().lstrip("@")
+            if cleaned:
+                domains.add(cleaned)
+        return frozenset(domains)
 
 
 @lru_cache(maxsize=1)

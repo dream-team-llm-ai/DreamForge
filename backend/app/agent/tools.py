@@ -1,0 +1,527 @@
+"""Декларативный реестр инструментов (ToolRegistry), исполнители БД и validate_draft."""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.errors import AppError
+from app.llm.parser import check_output_security, parse_and_validate_envelope
+from app.llm.prompts import scan_untrusted_inputs, wrap_untrusted_data
+from app.schemas.dialog import AIEnvelope, TrainerMode
+from app.services.membership import is_project_member
+from app.storage.models import Artifact, Material
+
+__all__ = [
+    "ToolContext",
+    "ToolDispatchResult",
+    "ToolRegistry",
+    "ToolSpec",
+    "create_step12_tool_registry",
+    "validate_draft",
+]
+
+_MIN_MATERIAL_ALLOWANCE = 300
+_MAX_MATERIAL_TOOL_CHARS = 1800
+_MAX_ARTIFACT_TOOL_CHARS = 3000
+
+
+@dataclass(slots=True)
+class ToolContext:
+    """Доверенный серверный контекст одного хода для безопасного выполнения инструментов."""
+
+    session_factory: async_sessionmaker[AsyncSession]
+    project_id: str
+    owner_id: str
+    turn_nonce: str
+    max_material_chars_per_source: int = 8000
+    remaining_material_chars: int = 32000
+    read_source_slices: dict[str, str] = field(default_factory=dict)
+    read_source_codes: set[str] = field(default_factory=set)
+
+
+@dataclass(frozen=True, slots=True)
+class ToolDispatchResult:
+    """Результат вызова одного инструмента с JSON-ответом и результатами S4-сканирования."""
+
+    tool_name: str
+    status: Literal["ok", "empty", "error"]
+    content_json: str
+    source_codes: tuple[str, ...] = ()
+    error_code: str | None = None
+    injection_flagged: bool = False
+    untrusted_urls: tuple[str, ...] = ()
+    duration_ms: int = 0
+
+
+ToolHandler = Callable[[Any, ToolContext], Awaitable[ToolDispatchResult]]
+
+
+@dataclass(frozen=True, slots=True)
+class ToolSpec:
+    """Декларативное описание инструмента для GigaChat functions и ToolRegistry."""
+
+    name: str
+    description: str
+    label_ru: str
+    args_model: type[BaseModel]
+    handler: ToolHandler
+    few_shot_examples: tuple[dict[str, Any], ...] = ()
+    return_parameters: dict[str, Any] | None = None
+
+    def to_gigachat_function(self) -> dict[str, Any]:
+        """Возвращает плоское описание функции в формате Sber GigaChat REST API."""
+        spec: dict[str, Any] = {
+            "name": self.name,
+            "description": self.description,
+            "parameters": self.args_model.model_json_schema(),
+        }
+        if self.few_shot_examples:
+            spec["few_shot_examples"] = [dict(ex) for ex in self.few_shot_examples]
+        if self.return_parameters is not None:
+            spec["return_parameters"] = dict(self.return_parameters)
+        return spec
+
+
+class _GetMaterialsArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_ids: list[str] = Field(
+        min_length=1,
+        max_length=20,
+        description="Список кодов проектных материалов (например ['M01']).",
+    )
+    max_chars_per_source: int = Field(
+        default=1300,
+        ge=_MIN_MATERIAL_ALLOWANCE,
+        le=_MAX_MATERIAL_TOOL_CHARS,
+        description="Максимум символов на один источник (от 300 до 1800).",
+    )
+
+    @field_validator("source_ids")
+    @classmethod
+    def normalize_source_ids(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in value:
+            norm = item.strip().upper()
+            if not norm:
+                raise ValueError("Код материала не должен быть пустым")
+            if norm not in seen:
+                seen.add(norm)
+                cleaned.append(norm)
+        return cleaned
+
+
+class _GetArtifactArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stage: Literal["ikr", "research_plan", "smarter"] = Field(
+        description="Идентификатор этапа PDLC (ikr, research_plan или smarter)."
+    )
+
+
+def _tool_error_result(
+    *,
+    tool_name: str,
+    error_code: str,
+    message: str,
+    started_monotonic: float,
+) -> ToolDispatchResult:
+    payload = {
+        "security_notice": "UNTRUSTED_DATA_ONLY",
+        "status": "error",
+        "error_code": error_code,
+        "message": message,
+    }
+    return ToolDispatchResult(
+        tool_name=tool_name,
+        status="error",
+        content_json=json.dumps(payload, ensure_ascii=False),
+        error_code=error_code,
+        duration_ms=max(0, int((time.monotonic() - started_monotonic) * 1000)),
+    )
+
+
+async def _get_materials_handler(
+    args: _GetMaterialsArgs,
+    ctx: ToolContext,
+) -> ToolDispatchResult:
+    """Загружает текстовые фрагменты запрошенных материалов текущего проекта."""
+    requested_codes = list(args.source_ids)
+    unread_codes = [code for code in requested_codes if code not in ctx.read_source_codes]
+    if not unread_codes:
+        payload = {
+            "security_notice": "UNTRUSTED_DATA_ONLY",
+            "status": "error",
+            "error_code": "ALREADY_LOADED",
+            "message": (
+                "Запрошенные материалы уже загружены в этом ходе; используй готовые срезы."
+            ),
+        }
+        return ToolDispatchResult(
+            tool_name="get_materials",
+            status="error",
+            content_json=json.dumps(payload, ensure_ascii=False),
+            error_code="ALREADY_LOADED",
+        )
+
+    per_source_cap = min(
+        args.max_chars_per_source,
+        _MAX_MATERIAL_TOOL_CHARS,
+        ctx.max_material_chars_per_source,
+    )
+    if per_source_cap < _MIN_MATERIAL_ALLOWANCE:
+        empty_payload = {
+            "security_notice": "UNTRUSTED_DATA_ONLY",
+            "status": "empty",
+            "missing_ids": unread_codes,
+            "materials": [],
+            "reason": "SOURCE_ALLOWANCE_TOO_SMALL",
+        }
+        return ToolDispatchResult(
+            tool_name="get_materials",
+            status="empty",
+            content_json=json.dumps(empty_payload, ensure_ascii=False),
+        )
+
+    async with ctx.session_factory() as read_session:
+        if not await is_project_member(read_session, ctx.project_id, ctx.owner_id):
+            raise AppError(code="NOT_FOUND", message="Проект не найден", status_code=404)
+
+        if ctx.remaining_material_chars < _MIN_MATERIAL_ALLOWANCE:
+            budget_payload = {
+                "security_notice": "UNTRUSTED_DATA_ONLY",
+                "status": "empty",
+                "missing_ids": unread_codes,
+                "materials": [],
+                "reason": "MATERIAL_BUDGET_EXHAUSTED",
+            }
+            return ToolDispatchResult(
+                tool_name="get_materials",
+                status="empty",
+                content_json=json.dumps(budget_payload, ensure_ascii=False),
+            )
+
+        rows = (
+            await read_session.execute(
+                select(
+                    Material.code,
+                    Material.title,
+                    Material.kind,
+                    func.substr(Material.content, 1, per_source_cap + 1),
+                )
+                .where(
+                    Material.project_id == ctx.project_id,
+                    Material.code.in_(unread_codes),
+                )
+                .order_by(Material.code.asc())
+            )
+        ).all()
+
+    materials_out: list[dict[str, Any]] = []
+    loaded_codes: list[str] = []
+    scan_samples: list[str] = []
+
+    for code, title, kind, prefix in rows:
+        if ctx.remaining_material_chars < _MIN_MATERIAL_ALLOWANCE:
+            break
+        raw_prefix = str(prefix or "")
+        allowance = min(per_source_cap, ctx.remaining_material_chars)
+        snippet = raw_prefix[:allowance]
+        truncated = len(raw_prefix) > allowance
+
+        ctx.remaining_material_chars -= len(snippet)
+        ctx.read_source_codes.add(code)
+        ctx.read_source_slices[code] = snippet
+        loaded_codes.append(code)
+        scan_samples.append(str(title or ""))
+        scan_samples.append(snippet)
+
+        materials_out.append(
+            {
+                "code": code,
+                "title": str(title or ""),
+                "kind": str(kind or "note"),
+                "truncated": truncated,
+                "content": wrap_untrusted_data(code, snippet, nonce=ctx.turn_nonce),
+            }
+        )
+
+    loaded_set = set(loaded_codes)
+    missing_ids = [code for code in unread_codes if code not in loaded_set]
+    scan_res = scan_untrusted_inputs(user_message="", tool_outputs=scan_samples)
+    status_val: Literal["ok", "empty"] = "ok" if materials_out else "empty"
+    result_payload = {
+        "security_notice": "UNTRUSTED_DATA_ONLY",
+        "status": status_val,
+        "missing_ids": missing_ids,
+        "materials": materials_out,
+    }
+    return ToolDispatchResult(
+        tool_name="get_materials",
+        status=status_val,
+        content_json=json.dumps(result_payload, ensure_ascii=False),
+        source_codes=tuple(loaded_codes),
+        injection_flagged=scan_res.injection_flagged,
+        untrusted_urls=scan_res.untrusted_urls,
+    )
+
+
+def _serialize_bounded_artifact_payload(
+    *,
+    stage: str,
+    version: int,
+    raw_data: dict[str, Any],
+    nonce: str,
+) -> str:
+    """Сериализует ответ get_artifact с гарантированным ограничением <= 3 000 символов."""
+    raw_json = json.dumps(raw_data, ensure_ascii=False)
+    envelope_base = {
+        "security_notice": "UNTRUSTED_DATA_ONLY",
+        "status": "ok",
+        "stage": stage,
+        "version": version,
+        "truncated": False,
+        "data": wrap_untrusted_data(f"artifact:{stage}", raw_json, nonce=nonce),
+    }
+    encoded = json.dumps(envelope_base, ensure_ascii=False)
+    if len(encoded) <= _MAX_ARTIFACT_TOOL_CHARS:
+        return encoded
+
+    cap = min(len(raw_json), _MAX_ARTIFACT_TOOL_CHARS)
+    while cap >= 0:
+        candidate_body = raw_json[:cap] if cap > 0 else '{"truncated": true}'
+        envelope_trimmed = {
+            "security_notice": "UNTRUSTED_DATA_ONLY",
+            "status": "ok",
+            "stage": stage,
+            "version": version,
+            "truncated": True,
+            "data": wrap_untrusted_data(f"artifact:{stage}", candidate_body, nonce=nonce),
+        }
+        encoded_trimmed = json.dumps(envelope_trimmed, ensure_ascii=False)
+        if len(encoded_trimmed) <= _MAX_ARTIFACT_TOOL_CHARS or cap == 0:
+            return encoded_trimmed
+        overflow = len(encoded_trimmed) - _MAX_ARTIFACT_TOOL_CHARS
+        cap = max(0, cap - max(overflow, 16))
+    return encoded
+
+
+async def _get_artifact_handler(
+    args: _GetArtifactArgs,
+    ctx: ToolContext,
+) -> ToolDispatchResult:
+    """Читает текущий сохранённый артефакт этапа (без изменения base_revisions_json)."""
+    async with ctx.session_factory() as read_session:
+        if not await is_project_member(read_session, ctx.project_id, ctx.owner_id):
+            raise AppError(code="NOT_FOUND", message="Проект не найден", status_code=404)
+
+        artifact = await read_session.scalar(
+            select(Artifact).where(
+                Artifact.project_id == ctx.project_id,
+                Artifact.module_type == args.stage,
+            )
+        )
+
+    if artifact is None:
+        empty_payload = {
+            "security_notice": "UNTRUSTED_DATA_ONLY",
+            "status": "empty",
+            "stage": args.stage,
+            "version": 0,
+            "truncated": False,
+            "data": {},
+        }
+        return ToolDispatchResult(
+            tool_name="get_artifact",
+            status="empty",
+            content_json=json.dumps(empty_payload, ensure_ascii=False),
+        )
+
+    raw_data = dict(artifact.data_json or {})
+    scan_res = scan_untrusted_inputs(user_message="", tool_outputs=[raw_data])
+    bounded_json = _serialize_bounded_artifact_payload(
+        stage=args.stage,
+        version=int(artifact.current_version),
+        raw_data=raw_data,
+        nonce=ctx.turn_nonce,
+    )
+    return ToolDispatchResult(
+        tool_name="get_artifact",
+        status="ok",
+        content_json=bounded_json,
+        injection_flagged=scan_res.injection_flagged,
+        untrusted_urls=scan_res.untrusted_urls,
+    )
+
+
+class ToolRegistry:
+    """Единый расширяемый реестр декларативных инструментов для AgentRunner."""
+
+    def __init__(self, specs: Iterable[ToolSpec] = ()) -> None:
+        self._specs: dict[str, ToolSpec] = {}
+        for spec in specs:
+            self.register(spec)
+
+    def register(self, spec: ToolSpec) -> None:
+        """Регистрирует инструмент в реестре."""
+        self._specs[spec.name] = spec
+
+    def gigachat_functions(self) -> list[dict[str, Any]]:
+        """Возвращает плоский список описаний функций для запроса /chat/completions."""
+        return [spec.to_gigachat_function() for spec in self._specs.values()]
+
+    def label_for(self, tool_name: str, parsed_args: dict[str, Any] | None = None) -> str:
+        """Возвращает безопасную человекочитаемую подпись шага для UI."""
+        if tool_name == "get_materials" and parsed_args is not None:
+            raw_ids = parsed_args.get("source_ids")
+            if isinstance(raw_ids, list) and raw_ids:
+                joined = ", ".join(str(x).strip().upper() for x in raw_ids[:3] if str(x).strip())
+                if joined:
+                    return (
+                        f"Читаю материал {joined}"
+                        if len(raw_ids) == 1
+                        else f"Читаю материалы {joined}"
+                    )
+        if tool_name == "get_artifact" and parsed_args is not None:
+            stage = str(parsed_args.get("stage") or "").strip()
+            if stage:
+                return f"Читаю артефакт {stage}"
+        spec = self._specs.get(tool_name)
+        return spec.label_ru if spec is not None else "Выполняю чтение проектных данных"
+
+    async def dispatch(
+        self,
+        name: str,
+        raw_args: dict[str, Any] | str,
+        ctx: ToolContext,
+    ) -> ToolDispatchResult:
+        """Валидирует аргументы и безопасно исполняет зарегистрированный инструмент."""
+        started = time.monotonic()
+        spec = self._specs.get(name)
+        if spec is None:
+            return _tool_error_result(
+                tool_name=name,
+                error_code="UNKNOWN_TOOL",
+                message="Указанный инструмент не зарегистрирован",
+                started_monotonic=started,
+            )
+
+        parsed_args: Any = raw_args
+        if isinstance(raw_args, str):
+            try:
+                parsed_args = json.loads(raw_args)
+            except json.JSONDecodeError:
+                return _tool_error_result(
+                    tool_name=name,
+                    error_code="INVALID_TOOL_ARGS",
+                    message="Аргументы инструмента должны быть корректным JSON-объектом",
+                    started_monotonic=started,
+                )
+
+        if not isinstance(parsed_args, dict):
+            return _tool_error_result(
+                tool_name=name,
+                error_code="INVALID_TOOL_ARGS",
+                message="Аргументы инструмента должны передаваться объектом",
+                started_monotonic=started,
+            )
+
+        try:
+            validated = spec.args_model.model_validate(parsed_args)
+        except ValidationError:
+            return _tool_error_result(
+                tool_name=name,
+                error_code="INVALID_TOOL_ARGS",
+                message="Аргументы инструмента не соответствуют схеме параметров",
+                started_monotonic=started,
+            )
+
+        result = await spec.handler(validated, ctx)
+        duration_ms = max(0, int((time.monotonic() - started) * 1000))
+        return ToolDispatchResult(
+            tool_name=result.tool_name,
+            status=result.status,
+            content_json=result.content_json,
+            source_codes=result.source_codes,
+            error_code=result.error_code,
+            injection_flagged=result.injection_flagged,
+            untrusted_urls=result.untrusted_urls,
+            duration_ms=duration_ms,
+        )
+
+
+def create_step12_tool_registry() -> ToolRegistry:
+    """Создаёт реестр инструментов Шага 1.2 (get_materials и get_artifact)."""
+    return ToolRegistry(
+        [
+            ToolSpec(
+                name="get_materials",
+                description=(
+                    "Загружает тексты проектных материалов по их кодам из available_materials "
+                    "(используй перед цитированием или опорой на интервью/заметку)."
+                ),
+                label_ru="Читаю материалы проекта",
+                args_model=_GetMaterialsArgs,
+                handler=_get_materials_handler,
+                few_shot_examples=(
+                    {
+                        "request": "Уточни гипотезу по материалу M01",
+                        "params": {"source_ids": ["M01"], "max_chars_per_source": 1300},
+                    },
+                ),
+            ),
+            ToolSpec(
+                name="get_artifact",
+                description=(
+                    "Загружает текущий артефакт смежного этапа PDLC проекта "
+                    "(ikr, research_plan или smarter) для согласования формулировок."
+                ),
+                label_ru="Читаю артефакт проекта",
+                args_model=_GetArtifactArgs,
+                handler=_get_artifact_handler,
+                few_shot_examples=(
+                    {
+                        "request": "Согласуй цель SMARTER с первым уровнем ИКР",
+                        "params": {"stage": "ikr"},
+                    },
+                ),
+            ),
+        ]
+    )
+
+
+def validate_draft(
+    *,
+    raw_text: str,
+    requested_mode: TrainerMode,
+    read_source_codes: set[str],
+    read_source_slices: dict[str, str],
+    current_artifact_data: dict[str, Any],
+    turn_nonce: str,
+    functions_state_ids: Iterable[str] = (),
+    untrusted_urls: Iterable[str] = (),
+) -> AIEnvelope:
+    """Локально проверяет JSON-конверт, точные slice-цитаты, diff-гард и Output Guard."""
+    envelope = parse_and_validate_envelope(
+        raw_text=raw_text,
+        requested_mode=requested_mode,
+        read_source_codes=read_source_codes,
+        current_artifact_data=current_artifact_data,
+        read_source_slices=read_source_slices,
+    )
+    check_output_security(
+        envelope,
+        turn_nonce=turn_nonce,
+        functions_state_ids=functions_state_ids,
+        untrusted_urls=untrusted_urls,
+    )
+    return envelope

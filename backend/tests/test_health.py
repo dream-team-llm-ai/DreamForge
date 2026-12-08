@@ -1,5 +1,6 @@
 """Тесты Wave 0: health, SQLite WAL, единые ошибки, лимит тела запроса и CORS при 500."""
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 
@@ -22,13 +23,13 @@ from app.core.security import (
     verify_password,
 )
 from app.main import create_app
+from app.services.membership import get_accessible_project
 from app.storage.database import (
     begin_immediate,
     begin_read_snapshot,
-    get_owned_project,
     reap_stale_runs,
 )
-from app.storage.models import AgentRun, Project, User, utc_now
+from app.storage.models import AgentRun, Dialog, Project, ProjectMember, User, utc_now
 from tests.conftest import ClientOpener
 
 
@@ -219,10 +220,10 @@ async def test_security_reaper_and_owned_project(app: FastAPI) -> None:
         session.add(project)
         await session.flush()
 
-        from app.storage.models import Dialog
-
-        dialog = Dialog(id="d1", project_id="p1", module_type=None, title="Общий чат")
-        session.add(dialog)
+        session.add(ProjectMember(project_id="p1", user_id="u1", role="owner"))
+        d1 = Dialog(id="d1", project_id="p1", module_type=None, title="Общий чат")
+        d2 = Dialog(id="d2", project_id="p1", module_type="ikr", title="ИКР чат")
+        session.add_all([d1, d2])
         await session.flush()
 
         stale_run = AgentRun(
@@ -240,7 +241,7 @@ async def test_security_reaper_and_owned_project(app: FastAPI) -> None:
         fresh_run = AgentRun(
             turn_id="t-fresh",
             project_id="p1",
-            dialog_id="d1",
+            dialog_id="d2",
             owner_id="u1",
             client_message_id="cm-2",
             provider="mock",
@@ -262,11 +263,11 @@ async def test_security_reaper_and_owned_project(app: FastAPI) -> None:
         assert stale_after.error_code == "LLM_TIMEOUT"
         assert fresh_after is not None and fresh_after.status == "running"
 
-        owned = await get_owned_project(session, "p1", "u1")
+        owned, _member = await get_accessible_project(session, "p1", "u1")
         assert owned.title == "Сканер подписок"
 
         with pytest.raises(AppError) as foreign_exc:
-            await get_owned_project(session, "p1", "u2")
+            await get_accessible_project(session, "p1", "u2")
         assert foreign_exc.value.status_code == 404
         assert foreign_exc.value.code == "NOT_FOUND"
 
@@ -329,21 +330,30 @@ def test_settings_reject_placeholder_jwt_and_fail_fast_non_mock(
 ) -> None:
     """Отклоняет заглушки JWT_SECRET (без утечки значения), CORS/лимиты и gigachat на Stage 1."""
     with pytest.raises(ValidationError) as stub_exc:
-        Settings(jwt_secret="change-me-at-least-32-bytes-secret-key")
+        Settings(_env_file=None, jwt_secret="change-me-at-least-32-bytes-secret-key")  # type: ignore[call-arg]
     assert "change-me-at-least-32-bytes-secret-key" not in str(stub_exc.value)
     with pytest.raises(ValidationError) as short_exc:
-        Settings(jwt_secret="short-secret")
+        Settings(_env_file=None, jwt_secret="short-secret")  # type: ignore[call-arg]
     assert "short-secret" not in str(short_exc.value)
 
     base = test_settings_factory()
     with pytest.raises(ValidationError):
-        Settings(jwt_secret=base.jwt_secret, cors_origins="*,http://localhost:5173")
+        Settings(  # type: ignore[call-arg]
+            _env_file=None,
+            jwt_secret=base.jwt_secret,
+            cors_origins="*,http://localhost:5173",
+        )
     with pytest.raises(ValidationError):
-        Settings(jwt_secret=base.jwt_secret, jwt_expire_hours=0)
+        Settings(_env_file=None, jwt_secret=base.jwt_secret, jwt_expire_hours=0)  # type: ignore[call-arg]
     with pytest.raises(ValidationError):
-        Settings(jwt_secret=base.jwt_secret, llm_turn_deadline_s=1)
+        Settings(_env_file=None, jwt_secret=base.jwt_secret, llm_turn_deadline_s=1)  # type: ignore[call-arg]
     with pytest.raises(ValidationError):
-        Settings(jwt_secret=base.jwt_secret, llm_turn_deadline_s=60, stale_run_seconds=60)
+        Settings(  # type: ignore[call-arg]
+            _env_file=None,
+            jwt_secret=base.jwt_secret,
+            llm_turn_deadline_s=60,
+            stale_run_seconds=60,
+        )
 
     import logging
     import time
@@ -367,14 +377,34 @@ def test_settings_reject_placeholder_jwt_and_fail_fast_non_mock(
         assert "secret-jwt-token" not in formatted
         assert "leakpass" not in formatted
 
-    non_mock = Settings(
+    non_mock = Settings(  # type: ignore[call-arg]
+        _env_file=None,
         llm_env=base.llm_env,
         llm_provider="gigachat",
         database_url=base.database_url,
         jwt_secret=base.jwt_secret,
     )
-    with pytest.raises(RuntimeError, match="Sprint 1"):
+    with pytest.raises(RuntimeError, match="GIGACHAT_AUTH_KEY"):
         create_app(settings=non_mock)
+
+    with_key = Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        llm_env=base.llm_env,
+        llm_provider="gigachat",
+        gigachat_auth_key="test-auth-key",
+        database_url=base.database_url,
+        jwt_secret=base.jwt_secret,
+    )
+    gigachat_app = create_app(settings=with_key)
+    assert gigachat_app.state.llm_provider.provider_name == "gigachat"
+
+    async def _close_gigachat_app() -> None:
+        try:
+            await gigachat_app.state.llm_provider.aclose()
+        finally:
+            await gigachat_app.state.engine.dispose()
+
+    asyncio.run(_close_gigachat_app())
 
 
 async def test_messages_history_query_uses_composite_index(app: FastAPI) -> None:

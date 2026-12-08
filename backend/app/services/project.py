@@ -1,8 +1,10 @@
 """Сервисный слой управления проектами, онбордингом и вычисляемым обзором фаз."""
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.config import Settings
+from app.core.errors import AppError
 from app.schemas.project import (
     OnboardingOut,
     OnboardingPayload,
@@ -14,8 +16,9 @@ from app.schemas.project import (
     ProjectOverviewOut,
     ProjectUpdate,
 )
-from app.storage.database import begin_immediate, get_owned_project
-from app.storage.models import Artifact, Dialog, Project, utc_now
+from app.services.membership import get_accessible_project
+from app.storage.database import begin_immediate
+from app.storage.models import Artifact, Dialog, Project, ProjectMember, utc_now
 
 _STAGE_1_RECOMMENDED_LABELS: tuple[tuple[str, str], ...] = (
     ("ikr", "Сформулировать ИКР"),
@@ -48,9 +51,12 @@ def to_project_out(project: Project) -> ProjectOut:
 
 
 async def list_projects(session: AsyncSession, owner_id: str) -> list[ProjectOut]:
-    """Возвращает проекты владельца, отсортированные по дате создания и ID."""
+    """Возвращает доступные пользователю проекты, отсортированные по дате создания и ID."""
     stmt = (
-        select(Project).where(Project.owner_id == owner_id).order_by(Project.created_at, Project.id)
+        select(Project)
+        .join(ProjectMember, ProjectMember.project_id == Project.id)
+        .where(ProjectMember.user_id == owner_id)
+        .order_by(Project.created_at, Project.id)
     )
     rows = (await session.scalars(stmt)).all()
     return [to_project_out(project) for project in rows]
@@ -60,9 +66,28 @@ async def create_project(
     session_factory: async_sessionmaker[AsyncSession],
     owner_id: str,
     payload: ProjectCreate,
+    settings: Settings | None = None,
 ) -> ProjectOut:
-    """Создаёт проект и дефолтный общий диалог в одной транзакции BEGIN IMMEDIATE."""
+    """Создаёт проект, запись owner в project_members и дефолтный общий чат."""
     async with begin_immediate(session_factory) as session:
+        if settings is not None:
+            current_projects = int(
+                (
+                    await session.scalar(
+                        select(func.count(Project.id)).where(Project.owner_id == owner_id)
+                    )
+                )
+                or 0
+            )
+            if current_projects >= settings.max_projects_per_user:
+                raise AppError(
+                    code="QUOTA_EXCEEDED",
+                    message="Превышен лимит количества проектов для одного аккаунта",
+                    status_code=409,
+                    details={"resource": "projects", "limit": settings.max_projects_per_user},
+                )
+
+        now = utc_now()
         project = Project(
             owner_id=owner_id,
             title=payload.title,
@@ -71,10 +96,19 @@ async def create_project(
         session.add(project)
         await session.flush()
 
+        session.add(
+            ProjectMember(
+                project_id=project.id,
+                user_id=owner_id,
+                role="owner",
+                joined_at=now,
+            )
+        )
         default_dialog = Dialog(
             project_id=project.id,
             module_type=None,
             title="Общий чат",
+            last_activity_at=now,
         )
         session.add(default_dialog)
         await session.flush()
@@ -83,8 +117,8 @@ async def create_project(
 
 
 async def get_project(session: AsyncSession, project_id: str, owner_id: str) -> ProjectOut:
-    """Возвращает проект владельца или 404 NOT_FOUND."""
-    project = await get_owned_project(session, project_id, owner_id)
+    """Возвращает проект участника или 404 NOT_FOUND."""
+    project, _member = await get_accessible_project(session, project_id, owner_id)
     return to_project_out(project)
 
 
@@ -96,7 +130,7 @@ async def update_project(
 ) -> ProjectOut:
     """Обновляет только явно переданные в PATCH поля проекта."""
     async with begin_immediate(session_factory) as session:
-        project = await get_owned_project(session, project_id, owner_id)
+        project, _member = await get_accessible_project(session, project_id, owner_id)
         if "title" in payload.model_fields_set and payload.title is not None:
             project.title = payload.title
         if "description" in payload.model_fields_set and payload.description is not None:
@@ -115,7 +149,7 @@ async def update_onboarding(
 ) -> ProjectOut:
     """Сохраняет ответы анкеты онбординга в новый dict и отмечает шаг завершённым."""
     async with begin_immediate(session_factory) as session:
-        project = await get_owned_project(session, project_id, owner_id)
+        project, _member = await get_accessible_project(session, project_id, owner_id)
         # Присваиваем новый dict, чтобы SQLAlchemy гарантированно зафиксировал изменение JSON.
         project.onboarding_json = payload.model_dump()
         project.onboarding_completed = True
@@ -146,7 +180,7 @@ async def get_project_overview(
     owner_id: str,
 ) -> ProjectOverviewOut:
     """Вычисляет прогресс 3 фаз PDLC и рекомендованный шаг без обращения к отложенным таблицам."""
-    project = await get_owned_project(session, project_id, owner_id)
+    project, _member = await get_accessible_project(session, project_id, owner_id)
     artifacts = (
         await session.scalars(select(Artifact).where(Artifact.project_id == project.id))
     ).all()

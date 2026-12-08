@@ -11,7 +11,7 @@ from fastapi import APIRouter, FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from app.config import Settings
-from app.llm.base import LLMProvider
+from app.llm.base import ChatTransport
 from app.main import create_app
 
 
@@ -37,21 +37,37 @@ def test_settings_factory(tmp_path: Path) -> Callable[..., Settings]:
     def _make_settings(
         *,
         db_name: str = "test.sqlite",
+        llm_env: Literal["dev", "prod"] = "dev",
         max_body_size_bytes: int = 1_048_576,
         cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173",
         llm_turn_deadline_s: int = 60,
+        llm_queue_wait_cap_s: float = 10.0,
         stale_run_seconds: int = 75,
         auth_argon2_max_concurrency: int = 1,
         auth_argon2_wait_timeout_s: float = 2.0,
+        registration_invite_code: str | None = None,
+        registration_allowed_email_domains: str = "",
+        rate_limit_enabled: bool = True,
+        auth_register_rate_limit_per_min: int = 30,
+        auth_login_rate_limit_per_min: int = 60,
+        trainer_message_rate_limit_per_min: int = 60,
+        auth_login_backoff_threshold: int = 5,
         daily_turn_limit_per_user: int | None = 100,
         daily_turn_limit_global: int | None = 500,
+        llm_max_material_chars_per_source: int = 8000,
+        llm_max_total_material_chars: int = 32000,
+        max_projects_per_user: int = 20,
+        max_materials_per_project: int = 100,
+        max_dialogs_per_project: int = 100,
         log_format: Literal["text", "json"] = "text",
     ) -> Settings:
         db_path = tmp_path / db_name
-        return Settings(
-            llm_env="dev",
+        return Settings(  # type: ignore[call-arg]
+            _env_file=None,
+            llm_env=llm_env,
             llm_provider="mock",
             llm_turn_deadline_s=llm_turn_deadline_s,
+            llm_queue_wait_cap_s=llm_queue_wait_cap_s,
             database_url=f"sqlite+aiosqlite:///{db_path.as_posix()}",
             jwt_secret="test-secret-key-at-least-32-bytes-long",
             jwt_expire_hours=24,
@@ -60,8 +76,20 @@ def test_settings_factory(tmp_path: Path) -> Callable[..., Settings]:
             max_body_size_bytes=max_body_size_bytes,
             auth_argon2_max_concurrency=auth_argon2_max_concurrency,
             auth_argon2_wait_timeout_s=auth_argon2_wait_timeout_s,
+            registration_invite_code=registration_invite_code,
+            registration_allowed_email_domains=registration_allowed_email_domains,
+            rate_limit_enabled=rate_limit_enabled,
+            auth_register_rate_limit_per_min=auth_register_rate_limit_per_min,
+            auth_login_rate_limit_per_min=auth_login_rate_limit_per_min,
+            trainer_message_rate_limit_per_min=trainer_message_rate_limit_per_min,
+            auth_login_backoff_threshold=auth_login_backoff_threshold,
             daily_turn_limit_per_user=daily_turn_limit_per_user,
             daily_turn_limit_global=daily_turn_limit_global,
+            llm_max_material_chars_per_source=llm_max_material_chars_per_source,
+            llm_max_total_material_chars=llm_max_total_material_chars,
+            max_projects_per_user=max_projects_per_user,
+            max_materials_per_project=max_materials_per_project,
+            max_dialogs_per_project=max_dialogs_per_project,
             log_format=log_format,
         )
 
@@ -79,7 +107,7 @@ def app_client_factory(
         *,
         settings: Settings | None = None,
         extra_routers: Sequence[APIRouter] = (),
-        llm_provider: LLMProvider | None = None,
+        llm_provider: ChatTransport | None = None,
         raise_app_exceptions: bool = True,
         db_name: str = "test.sqlite",
         max_body_size_bytes: int = 1_048_576,

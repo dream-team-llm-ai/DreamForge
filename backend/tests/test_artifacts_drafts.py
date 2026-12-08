@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -11,10 +12,20 @@ from fastapi import FastAPI
 from httpx import AsyncClient
 from sqlalchemy import select, update
 
+from app.agent.runner import AgentRunner
 from app.config import Settings
 from app.core.errors import ErrorResponse
-from app.llm.base import LLMRequest, LLMResult
-from app.llm.mock import MockLLMProvider
+from app.llm.base import (
+    BeforePhysicalSendHook,
+    ChatCompletionRequest,
+    ChatCompletionResponse,
+    LLMRequest,
+    MaterialCatalogItem,
+    OnCompletionsHttpHook,
+)
+from app.llm.gateway import LLMGateway
+from app.llm.mock import MockLLMProvider, _parse_wire_context
+from app.llm.prompts import build_initial_messages, wrap_untrusted_data
 from app.seed import DEMO_EMAIL, run_seed, seed_demo_data
 from app.storage.database import begin_immediate
 from app.storage.models import (
@@ -55,6 +66,70 @@ async def _register_and_create_project(
 
 def _headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+_HISTORY_BLOCK_RE = re.compile(
+    r"<<<UNTRUSTED_DATA_([A-Za-z0-9_-]{6,})\s+source_id=history_\d+_(?:user|assistant)>>>\n(.*?)\n<<<END_UNTRUSTED_DATA_\1>>>",
+    flags=re.DOTALL,
+)
+
+
+def _extract_wire_history(request: ChatCompletionRequest) -> list[dict[str, str]]:
+    """Извлекает историю диалога из wire-сообщений ChatCompletionRequest."""
+    extracted: list[dict[str, str]] = []
+    for msg in request.messages:
+        content = msg.get("content")
+        if not isinstance(content, str):
+            continue
+        match = _HISTORY_BLOCK_RE.fullmatch(content)
+        if match is not None:
+            extracted.append({"role": str(msg.get("role", "user")), "content": match.group(2)})
+    return extracted
+
+
+async def _complete_without_marker(
+    provider: MockLLMProvider,
+    request: ChatCompletionRequest,
+    marker: str,
+    *,
+    deadline: float,
+    before_physical_send: BeforePhysicalSendHook | None,
+    on_completions_http: OnCompletionsHttpHook | None,
+) -> ChatCompletionResponse:
+    """Выполняет MockLLMProvider.complete(), очищая маркер из текста сообщения пользователя."""
+    cleaned_messages = [
+        {
+            **msg,
+            "content": msg["content"].replace(marker, "")
+            if isinstance(msg.get("content"), str)
+            else msg.get("content"),
+        }
+        for msg in request.messages
+    ]
+    cleaned_req = ChatCompletionRequest(
+        messages=cleaned_messages,
+        session_id=request.session_id,
+        function_call=request.function_call,
+        functions=request.functions,
+        max_tokens=request.max_tokens,
+        response_format=request.response_format,
+        model=request.model,
+        temperature=request.temperature,
+    )
+
+    def _forwarded_hook(req: ChatCompletionRequest, is_auth_retry: bool) -> None:
+        if before_physical_send is not None:
+            before_physical_send(request, is_auth_retry)
+            req.function_call = request.function_call
+            req.response_format = request.response_format
+
+    return await MockLLMProvider.complete(
+        provider,
+        cleaned_req,
+        deadline=deadline,
+        before_physical_send=_forwarded_hook if before_physical_send is not None else None,
+        on_completions_http=on_completions_http,
+    )
 
 
 async def test_artifacts_put_conflict_and_parallel_module_dialog(client: AsyncClient) -> None:
@@ -150,6 +225,7 @@ async def test_trainer_full_cycle_general_m01_and_t05(client: AsyncClient) -> No
     )
     assert gen_resp.status_code == 200
     assert gen_resp.json()["assistant_message"]["draft"] is None
+    assert gen_resp.json()["assistant_message"]["agent_steps"] == []
 
     # 2. Диалог research_plan: при отсутствии M01 в проекте запрос M01 даёт draft=null и вопрос.
     rp_dialog = await client.get(
@@ -213,7 +289,11 @@ async def test_trainer_full_cycle_general_m01_and_t05(client: AsyncClient) -> No
     assistant = turn_body["assistant_message"]
     assert assistant["reply_to_id"] == turn_body["user_message"]["id"]
     assert assistant["cited_source_ids"] == ["M01"]
-    assert len(assistant["agent_steps"]) == 3
+    assert [step["type"] for step in assistant["agent_steps"]] == [
+        "step_started",
+        "tool_result",
+        "draft_ready",
+    ]
     for step in assistant["agent_steps"]:
         assert "nonce" not in step
         assert "prompt" not in step
@@ -254,7 +334,11 @@ async def test_trainer_full_cycle_general_m01_and_t05(client: AsyncClient) -> No
     last_turn = turns[-1]
     assert last_turn["assistant_message"]["reply_to_id"] == last_turn["user_message"]["id"]
     assert last_turn["assistant_message"]["draft"]["status"] == "applied"
-    assert len(last_turn["assistant_message"]["agent_steps"]) == 3
+    assert [step["type"] for step in last_turn["assistant_message"]["agent_steps"]] == [
+        "step_started",
+        "tool_result",
+        "draft_ready",
+    ]
 
 
 async def test_failures_retries_and_source_validation(
@@ -311,25 +395,22 @@ async def test_failures_retries_and_source_validation(
     # Повтор с тем же payload (симуляция исправленного провайдера без #timeout через mock swap)
     # или тест retry с тем же payload через кастомный провайдер на второй попытке:
     class _RetryOnceProvider(MockLLMProvider):
-        async def generate(self, request: LLMRequest) -> LLMResult:
-            cleaned = LLMRequest(
-                project_id=request.project_id,
-                dialog_id=request.dialog_id,
-                mode=request.mode,
-                user_message=request.user_message.replace("#timeout", "").strip(),
-                active_field=request.active_field,
-                requested_material_ids=request.requested_material_ids,
-                available_materials=request.available_materials,
-                materials_by_code=request.materials_by_code,
-                load_materials=request.load_materials,
-                current_artifact_data=request.current_artifact_data,
-                current_artifact_version=request.current_artifact_version,
-                history=request.history,
-                project_title=request.project_title,
-                project_description=request.project_description,
-                onboarding=request.onboarding,
+        async def complete(
+            self,
+            request: ChatCompletionRequest,
+            *,
+            deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None = None,
+            on_completions_http: OnCompletionsHttpHook | None = None,
+        ) -> ChatCompletionResponse:
+            return await _complete_without_marker(
+                self,
+                request,
+                "#timeout",
+                deadline=deadline,
+                before_physical_send=before_physical_send,
+                on_completions_http=on_completions_http,
             )
-            return await super().generate(cleaned)
 
     app.state.llm_provider = _RetryOnceProvider()
     retry_ok = await client.post(
@@ -428,10 +509,22 @@ async def test_concurrency_reaper_and_finalizer_guard(app: FastAPI, client: Asyn
     release_evt = asyncio.Event()
 
     class _SlowProvider(MockLLMProvider):
-        async def generate(self, request: LLMRequest) -> LLMResult:
+        async def complete(
+            self,
+            request: ChatCompletionRequest,
+            *,
+            deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None = None,
+            on_completions_http: OnCompletionsHttpHook | None = None,
+        ) -> ChatCompletionResponse:
             started_evt.set()
             await release_evt.wait()
-            return await super().generate(request)
+            return await super().complete(
+                request,
+                deadline=deadline,
+                before_physical_send=before_physical_send,
+                on_completions_http=on_completions_http,
+            )
 
     app.state.llm_provider = _SlowProvider()
     first_task = asyncio.create_task(
@@ -474,6 +567,7 @@ async def test_concurrency_reaper_and_finalizer_guard(app: FastAPI, client: Asyn
     async with begin_immediate(app.state.session_factory) as session:
         stale_msg = Message(
             dialog_id=dialog_id,
+            author_user_id=owner_id,
             role="user",
             mode="ikr",
             content="Зависший запрос",
@@ -523,7 +617,14 @@ async def test_concurrency_reaper_and_finalizer_guard(app: FastAPI, client: Asyn
     # 3. Защита Finalizer (rowcount == 1): если AgentRun уже переведён в failed(LLM_TIMEOUT)
     # до коммита Фазы 2, возвращается 504 LLM_TIMEOUT и не создаётся осиротевший assistant_message.
     class _ConcurrentReapProvider(MockLLMProvider):
-        async def generate(self, request: LLMRequest) -> LLMResult:
+        async def complete(
+            self,
+            request: ChatCompletionRequest,
+            *,
+            deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None = None,
+            on_completions_http: OnCompletionsHttpHook | None = None,
+        ) -> ChatCompletionResponse:
             async with begin_immediate(app.state.session_factory) as session:
                 await session.execute(
                     update(AgentRun)
@@ -534,7 +635,12 @@ async def test_concurrency_reaper_and_finalizer_guard(app: FastAPI, client: Asyn
                     )
                     .values(status="failed", error_code="LLM_TIMEOUT", finished_at=utc_now())
                 )
-            return await super().generate(request)
+            return await super().complete(
+                request,
+                deadline=deadline,
+                before_physical_send=before_physical_send,
+                on_completions_http=on_completions_http,
+            )
 
     app.state.llm_provider = _ConcurrentReapProvider()
     race_resp = await client.post(
@@ -867,9 +973,21 @@ async def test_review_regressions_versions_concurrent_apply_history_and_custom_m
     captured_histories: list[list[dict[str, str]]] = []
 
     class _SpyHistoryProvider(MockLLMProvider):
-        async def generate(self, request: LLMRequest) -> LLMResult:
-            captured_histories.append(list(request.history))
-            return await super().generate(request)
+        async def complete(
+            self,
+            request: ChatCompletionRequest,
+            *,
+            deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None = None,
+            on_completions_http: OnCompletionsHttpHook | None = None,
+        ) -> ChatCompletionResponse:
+            captured_histories.append(_extract_wire_history(request))
+            return await super().complete(
+                request,
+                deadline=deadline,
+                before_physical_send=before_physical_send,
+                on_completions_http=on_completions_http,
+            )
 
     app.state.llm_provider = _SpyHistoryProvider()
     ok_after_fail = await client.post(
@@ -884,7 +1002,14 @@ async def test_review_regressions_versions_concurrent_apply_history_and_custom_m
 
     # 5. Finalizer 409 GENERATION_IN_PROGRESS при не-таймаутной отмене run до Фазы 2.
     class _CancelRaceProvider(MockLLMProvider):
-        async def generate(self, request: LLMRequest) -> LLMResult:
+        async def complete(
+            self,
+            request: ChatCompletionRequest,
+            *,
+            deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None = None,
+            on_completions_http: OnCompletionsHttpHook | None = None,
+        ) -> ChatCompletionResponse:
             async with begin_immediate(app.state.session_factory) as session:
                 await session.execute(
                     update(AgentRun)
@@ -895,7 +1020,12 @@ async def test_review_regressions_versions_concurrent_apply_history_and_custom_m
                     )
                     .values(status="failed", error_code="LLM_CANCELLED", finished_at=utc_now())
                 )
-            return await super().generate(request)
+            return await super().complete(
+                request,
+                deadline=deadline,
+                before_physical_send=before_physical_send,
+                on_completions_http=on_completions_http,
+            )
 
     app.state.llm_provider = _CancelRaceProvider()
     cancel_race = await client.post(
@@ -929,7 +1059,8 @@ async def test_review_regressions_versions_concurrent_apply_history_and_custom_m
     import pytest
 
     base_settings: Settings = app.state.settings
-    prod_settings = Settings(
+    prod_settings = Settings(  # type: ignore[call-arg]
+        _env_file=None,
         llm_env="prod",
         llm_provider="mock",
         database_url=base_settings.database_url,
@@ -938,17 +1069,28 @@ async def test_review_regressions_versions_concurrent_apply_history_and_custom_m
     with pytest.raises(RuntimeError, match="LLM_ENV=prod"):
         await run_seed(prod_settings)
 
-    # 8. Ошибка финализации (битый seq в agent_steps И исключение внутри Фазы 2) переводит run
+    # 8. Ошибка финализации (битый JSON ответа И исключение внутри Фазы 2) переводит run
     # в failed и не блокирует повтор с тем же client_message_id.
     class _BrokenStepsProvider(MockLLMProvider):
-        async def generate(self, request: LLMRequest) -> LLMResult:
-            res = await super().generate(request)
-            return LLMResult(
-                raw_text=res.raw_text,
+        async def complete(
+            self,
+            request: ChatCompletionRequest,
+            *,
+            deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None = None,
+            on_completions_http: OnCompletionsHttpHook | None = None,
+        ) -> ChatCompletionResponse:
+            res = await super().complete(
+                request,
+                deadline=deadline,
+                before_physical_send=before_physical_send,
+                on_completions_http=on_completions_http,
+            )
+            return ChatCompletionResponse(
+                finish_reason="stop",
                 model_id=res.model_id,
-                prompt_version=res.prompt_version,
-                read_source_codes=res.read_source_codes,
-                agent_steps=[{"type": "draft_ready", "seq": "bad-int"}],
+                text="{broken-json",
+                usage=res.usage,
             )
 
     app.state.llm_provider = _BrokenStepsProvider()
@@ -1031,25 +1173,22 @@ async def test_review_regressions_versions_concurrent_apply_history_and_custom_m
     assert ok_b.status_code == 200
 
     class _CleanRetryProvider(MockLLMProvider):
-        async def generate(self, request: LLMRequest) -> LLMResult:
-            cleaned = LLMRequest(
-                project_id=request.project_id,
-                dialog_id=request.dialog_id,
-                mode=request.mode,
-                user_message=request.user_message.replace("#timeout", "").strip(),
-                active_field=request.active_field,
-                requested_material_ids=request.requested_material_ids,
-                available_materials=request.available_materials,
-                materials_by_code=request.materials_by_code,
-                load_materials=request.load_materials,
-                current_artifact_data=request.current_artifact_data,
-                current_artifact_version=request.current_artifact_version,
-                history=request.history,
-                project_title=request.project_title,
-                project_description=request.project_description,
-                onboarding=request.onboarding,
+        async def complete(
+            self,
+            request: ChatCompletionRequest,
+            *,
+            deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None = None,
+            on_completions_http: OnCompletionsHttpHook | None = None,
+        ) -> ChatCompletionResponse:
+            return await _complete_without_marker(
+                self,
+                request,
+                "#timeout",
+                deadline=deadline,
+                before_physical_send=before_physical_send,
+                on_completions_http=on_completions_http,
             )
-            return await super().generate(cleaned)
 
     app.state.llm_provider = _CleanRetryProvider()
     retry_a = await client.post(
@@ -1062,9 +1201,21 @@ async def test_review_regressions_versions_concurrent_apply_history_and_custom_m
     captured_order: list[list[dict[str, str]]] = []
 
     class _SpyOrderProvider(MockLLMProvider):
-        async def generate(self, request: LLMRequest) -> LLMResult:
-            captured_order.append(list(request.history))
-            return await super().generate(request)
+        async def complete(
+            self,
+            request: ChatCompletionRequest,
+            *,
+            deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None = None,
+            on_completions_http: OnCompletionsHttpHook | None = None,
+        ) -> ChatCompletionResponse:
+            captured_order.append(_extract_wire_history(request))
+            return await super().complete(
+                request,
+                deadline=deadline,
+                before_physical_send=before_physical_send,
+                on_completions_http=on_completions_http,
+            )
 
     app.state.llm_provider = _SpyOrderProvider()
     probe_c = await client.post(
@@ -1518,19 +1669,39 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
 
     lazy_calls: list[list[str]] = []
     upfront_dicts: list[dict[str, str]] = []
+    first_call_fc_modes: list[str] = []
+    second_call_fc_modes: list[str] = []
+    second_call_loaded_codes: list[list[str]] = []
 
     class _LazySpyProvider(MockLLMProvider):
-        async def generate(self, request: LLMRequest) -> LLMResult:
-            upfront_dicts.append(dict(request.materials_by_code))
-            orig_loader = request.load_materials
-
-            async def _wrapped_loader(codes: list[str]) -> dict[str, str]:
-                lazy_calls.append(list(codes))
-                assert orig_loader is not None
-                return await orig_loader(codes)
-
-            request.load_materials = _wrapped_loader
-            return await super().generate(request)
+        async def complete(
+            self,
+            request: ChatCompletionRequest,
+            *,
+            deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None = None,
+            on_completions_http: OnCompletionsHttpHook | None = None,
+        ) -> ChatCompletionResponse:
+            fn_msgs = [msg for msg in request.messages if msg.get("role") == "function"]
+            wire_ctx = _parse_wire_context(request)
+            if not fn_msgs:
+                first_call_fc_modes.append(request.function_call)
+                upfront_dicts.append(dict(wire_ctx.loaded_texts))
+            else:
+                second_call_fc_modes.append(request.function_call)
+                second_call_loaded_codes.append(sorted(wire_ctx.loaded_texts.keys()))
+            res = await super().complete(
+                request,
+                deadline=deadline,
+                before_physical_send=before_physical_send,
+                on_completions_http=on_completions_http,
+            )
+            if res.finish_reason == "function_call" and res.tool_call is not None:
+                assert res.tool_call.name == "get_materials"
+                args = res.tool_call.arguments
+                if isinstance(args, dict):
+                    lazy_calls.append(list(args.get("source_ids", [])))
+            return res
 
     app.state.llm_provider = _LazySpyProvider()
     try:
@@ -1560,8 +1731,11 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
     finally:
         app.state.llm_provider = MockLLMProvider()
 
+    assert first_call_fc_modes == ["auto", "auto"]
     assert upfront_dicts == [{}, {}]
     assert lazy_calls == [["R02"]]
+    assert second_call_fc_modes == ["none"]
+    assert second_call_loaded_codes == [["R02"]]
 
     # 19. Неявная ссылка «по результатам интервью» при наличии M01(note)+R02(interview)
     # выбирает именно R02; при двух интервью (R02 и R03) просит уточнить код без черновика;
@@ -1668,9 +1842,21 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
     seen_hist: list[list[dict[str, str]]] = []
 
     class _HistoryCapSpyProvider(MockLLMProvider):
-        async def generate(self, request: LLMRequest) -> LLMResult:
-            seen_hist.append(list(request.history))
-            return await super().generate(request)
+        async def complete(
+            self,
+            request: ChatCompletionRequest,
+            *,
+            deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None = None,
+            on_completions_http: OnCompletionsHttpHook | None = None,
+        ) -> ChatCompletionResponse:
+            seen_hist.append(_extract_wire_history(request))
+            return await super().complete(
+                request,
+                deadline=deadline,
+                before_physical_send=before_physical_send,
+                on_completions_http=on_completions_http,
+            )
 
     app.state.llm_provider = _HistoryCapSpyProvider()
     try:
@@ -1864,34 +2050,41 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
     assert busy_short.headers.get("retry-after") == "5"
     assert ErrorResponse.model_validate(busy_short.json()).error.code == "LLM_BUSY"
 
-    # 29. Если load_materials вернул не все запрошенные коды, mock не цитирует незагруженное.
-    import json
+    # 29. Если get_materials вернул не все запрошенные коды, mock не цитирует незагруженное.
+    async with app.state.session_factory() as owner_session:
+        note_only_owner_id = await owner_session.scalar(
+            select(Project.owner_id).where(Project.id == pid_note_only)
+        )
+        assert note_only_owner_id is not None
 
-    from app.llm.base import MaterialCatalogItem
-
-    async def _empty_loader(_codes: list[str]) -> dict[str, str]:
-        return {}
-
-    partial_res = await MockLLMProvider().generate(
+    partial_runner = AgentRunner(
+        gateway=LLMGateway(
+            transport=MockLLMProvider(),
+            locks=app.state.locks,
+            settings=app.state.settings,
+        ),
+        settings=app.state.settings,
+    )
+    partial_turn = await partial_runner.run_turn(
         LLMRequest(
             project_id=pid_note_only,
             dialog_id=ikr_dlg,
             mode="research_plan",
-            user_message="Уточни гипотезу 1 по R02",
+            user_message="Уточни гипотезу 1 по R98",
             active_field="hypotheses",
-            requested_material_ids=["R02"],
+            requested_material_ids=["R98"],
             available_materials=[
-                MaterialCatalogItem(code="R02", title="Интервью", kind="interview", chars=64)
+                MaterialCatalogItem(code="R98", title="Интервью", kind="interview", chars=64)
             ],
-            materials_by_code={},
-            load_materials=_empty_loader,
-        )
+        ),
+        session_factory=app.state.session_factory,
+        owner_id=note_only_owner_id,
+        deadline=asyncio.get_running_loop().time() + 30.0,
     )
-    partial_env = json.loads(partial_res.raw_text)
-    assert partial_res.read_source_codes == set()
-    assert partial_env["cited_source_ids"] == []
-    assert partial_env["evidence_quotes"] == []
-    assert partial_env["draft"] is None
+    assert partial_turn.read_source_codes == set()
+    assert partial_turn.envelope.cited_source_ids == []
+    assert partial_turn.envelope.evidence_quotes == []
+    assert partial_turn.envelope.draft is None
 
     # 30. Превышение дедлайна на предварительных чтениях БД -> 504 LLM_TIMEOUT.
     import contextlib
@@ -2004,7 +2197,8 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
     assert gen_fake_results.json()["assistant_message"]["draft"] is None
 
     # 33. В режиме general при 2 выбранных материалах каждая цитата в reply подписана своим кодом.
-    multi_res = await MockLLMProvider().generate(
+    multi_nonce = "testmulti123456"
+    multi_messages = build_initial_messages(
         LLMRequest(
             project_id=pid_note_only,
             dialog_id=ikr_dlg,
@@ -2015,10 +2209,54 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
                 MaterialCatalogItem(code="M01", title="Заметка", kind="note", chars=5),
                 MaterialCatalogItem(code="R02", title="Интервью", kind="interview", chars=4),
             ],
-            materials_by_code={"M01": "Alpha", "R02": "Beta"},
-        )
+        ),
+        nonce=multi_nonce,
     )
-    multi_env = json.loads(multi_res.raw_text)
+    multi_messages.extend(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "function_call": {
+                    "name": "get_materials",
+                    "arguments": {"source_ids": ["M01", "R02"]},
+                },
+                "functions_state_id": "mock-state-1",
+            },
+            {
+                "role": "function",
+                "name": "get_materials",
+                "content": json.dumps(
+                    {
+                        "security_notice": "UNTRUSTED_DATA_ONLY",
+                        "status": "ok",
+                        "missing_ids": [],
+                        "materials": [
+                            {
+                                "code": "M01",
+                                "content": wrap_untrusted_data("M01", "Alpha", nonce=multi_nonce),
+                            },
+                            {
+                                "code": "R02",
+                                "content": wrap_untrusted_data("R02", "Beta", nonce=multi_nonce),
+                            },
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+            },
+        ]
+    )
+    multi_res = await MockLLMProvider().complete(
+        ChatCompletionRequest(
+            messages=multi_messages,
+            session_id=f"{pid_note_only}:{ikr_dlg}",
+            function_call="none",
+        ),
+        deadline=asyncio.get_running_loop().time() + 10.0,
+    )
+    assert multi_res.text is not None
+    multi_env = json.loads(multi_res.text)
     assert "M01 («Alpha»)" in multi_env["reply"]
     assert "R02 («Beta»)" in multi_env["reply"]
     assert multi_env["reply"].index("M01 («Alpha»)") < multi_env["reply"].index("R02 («Beta»)")
@@ -2091,9 +2329,18 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
         race_uid = await race_s.scalar(select(User.id).where(User.email == "race_409@example.com"))
         assert race_uid is not None
 
+    other_race_dlg = (
+        await client.post(
+            f"/api/v1/projects/{race_pid}/dialogs",
+            headers=_headers(race_token),
+            json={"module_type": "ikr", "title": "Второй диалог для блокировки хода"},
+        )
+    ).json()["id"]
+
     async with begin_immediate(app.state.session_factory) as race_w:
         race_msg = Message(
             dialog_id=race_dlg,
+            author_user_id=race_uid,
             role="user",
             mode="ikr",
             content="Гонка F5",
@@ -2117,30 +2364,42 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
             )
         )
 
-    orig_recheck = trainer_mod_race._check_existing_or_running_turn
+    orig_recheck = trainer_mod_race._inspect_client_turn
     recheck_calls = 0
 
     async def _miss_first_see_second(*args: _Any, **kwargs: _Any) -> _Any:
         nonlocal recheck_calls
         recheck_calls += 1
         if recheck_calls == 1:
-            return None
+            return trainer_mod_race._TurnLookupResult(status="absent")
         return await orig_recheck(*args, **kwargs)
 
-    trainer_mod_race._check_existing_or_running_turn = _miss_first_see_second
+    trainer_mod_race._inspect_client_turn = _miss_first_see_second  # type: ignore[assignment]
     race_started = asyncio.Event()
     race_release = asyncio.Event()
 
     class _RaceSlow(MockLLMProvider):
-        async def generate(self, request: LLMRequest) -> LLMResult:
+        async def complete(
+            self,
+            request: ChatCompletionRequest,
+            *,
+            deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None = None,
+            on_completions_http: OnCompletionsHttpHook | None = None,
+        ) -> ChatCompletionResponse:
             race_started.set()
             await race_release.wait()
-            return await super().generate(request)
+            return await super().complete(
+                request,
+                deadline=deadline,
+                before_physical_send=before_physical_send,
+                on_completions_http=on_completions_http,
+            )
 
     app.state.llm_provider = _RaceSlow()
     holder_task = asyncio.create_task(
         client.post(
-            f"/api/v1/projects/{race_pid}/dialogs/{race_dlg}/messages",
+            f"/api/v1/projects/{race_pid}/dialogs/{other_race_dlg}/messages",
             headers=_headers(race_token),
             json={"client_message_id": "cm-holder", "content": "ИКР 1", "mode": "ikr"},
         )
@@ -2158,7 +2417,7 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
         )
         assert recheck_calls >= 2
     finally:
-        trainer_mod_race._check_existing_or_running_turn = orig_recheck
+        trainer_mod_race._inspect_client_turn = orig_recheck
         race_release.set()
         with _cl.suppress(Exception):
             await holder_task
@@ -2352,6 +2611,7 @@ async def test_mark_run_failed_respects_timeout_under_real_sqlite_lock(
 async def test_mock_provider_uses_custom_project_title() -> None:
     """Проверяет подстановку названия текущего проекта в ответах MockLLMProvider."""
     provider = MockLLMProvider()
+    deadline = asyncio.get_running_loop().time() + 10.0
     req_general = LLMRequest(
         project_id="p-custom",
         dialog_id="d-custom",
@@ -2359,8 +2619,16 @@ async def test_mock_provider_uses_custom_project_title() -> None:
         user_message="С чего начать?",
         project_title="Учебный трекер",
     )
-    res_general = await provider.generate(req_general)
-    data_general = json.loads(res_general.raw_text)
+    res_general = await provider.complete(
+        ChatCompletionRequest(
+            messages=build_initial_messages(req_general),
+            session_id="p-custom:d-custom",
+            function_call="auto",
+        ),
+        deadline=deadline,
+    )
+    assert res_general.text is not None
+    data_general = json.loads(res_general.text)
     assert "Учебный трекер" in data_general["reply"]
     assert "Сканер подписок" not in data_general["reply"]
 
@@ -2372,8 +2640,16 @@ async def test_mock_provider_uses_custom_project_title() -> None:
         active_field="measurable",
         project_title="Учебный трекер",
     )
-    res_smarter = await provider.generate(req_smarter)
-    data_smarter = json.loads(res_smarter.raw_text)
+    res_smarter = await provider.complete(
+        ChatCompletionRequest(
+            messages=build_initial_messages(req_smarter),
+            session_id="p-custom:d-custom",
+            function_call="auto",
+        ),
+        deadline=deadline,
+    )
+    assert res_smarter.text is not None
+    data_smarter = json.loads(res_smarter.text)
     assert "Учебный трекер" in data_smarter["reply"]
 
 
@@ -2382,13 +2658,20 @@ async def test_send_message_task_cancellation_marks_run_cancelled(
 ) -> None:
     """При внешней отмене задачи хода в LLM run переводится в failed (LLM_CANCELLED)."""
 
-    class _CancelAwaitProvider:
-        provider_name = "mock"
-
+    class _CancelAwaitProvider(MockLLMProvider):
         def __init__(self) -> None:
             self.entered = asyncio.Event()
 
-        async def generate(self, request: LLMRequest) -> LLMResult:
+        async def complete(
+            self,
+            request: ChatCompletionRequest,
+            *,
+            deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None = None,
+            on_completions_http: OnCompletionsHttpHook | None = None,
+        ) -> ChatCompletionResponse:
+            if before_physical_send is not None:
+                before_physical_send(request, False)
             self.entered.set()
             await asyncio.sleep(5)
             raise AssertionError("Не должно достигаться")
@@ -2446,14 +2729,18 @@ async def test_mark_run_failed_db_error_does_not_mask_timeout(
     """Сбой БД при cleanup не должен затирать исходный 504 LLM_TIMEOUT кодом 500."""
     import app.services.trainer as trainer_mod
 
-    async def _timeout_generate(request: LLMRequest) -> LLMResult:
-        raise TimeoutError("simulated timeout")
-
-    class _TimeoutProvider:
-        provider_name = "mock"
-
-        async def generate(self, request: LLMRequest) -> LLMResult:
-            return await _timeout_generate(request)
+    class _TimeoutProvider(MockLLMProvider):
+        async def complete(
+            self,
+            request: ChatCompletionRequest,
+            *,
+            deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None = None,
+            on_completions_http: OnCompletionsHttpHook | None = None,
+        ) -> ChatCompletionResponse:
+            if before_physical_send is not None:
+                before_physical_send(request, False)
+            raise TimeoutError("simulated timeout")
 
     async with app_client_factory(db_name="cleanup-err.sqlite") as (test_app, test_client):
         test_app.state.llm_provider = _TimeoutProvider()
@@ -2532,10 +2819,17 @@ async def test_dismiss_after_apply_returns_draft_stale(client: AsyncClient) -> N
 async def test_apply_draft_full_scope_e2e(app_client_factory: ClientOpener) -> None:
     """Проверяет сквозной цикл черновика scope=full с target_field=None и apply_draft."""
 
-    class _FullDraftProvider:
-        provider_name = "mock"
-
-        async def generate(self, request: LLMRequest) -> LLMResult:
+    class _FullDraftProvider(MockLLMProvider):
+        async def complete(
+            self,
+            request: ChatCompletionRequest,
+            *,
+            deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None = None,
+            on_completions_http: OnCompletionsHttpHook | None = None,
+        ) -> ChatCompletionResponse:
+            if before_physical_send is not None:
+                before_physical_send(request, False)
             payload = {
                 "mode": "ikr",
                 "reply": "Сформировал полный черновик трёх уровней ИКР.",
@@ -2557,10 +2851,10 @@ async def test_apply_draft_full_scope_e2e(app_client_factory: ClientOpener) -> N
                     },
                 },
             }
-            return LLMResult(
-                raw_text=json.dumps(payload, ensure_ascii=False),
+            return ChatCompletionResponse(
+                finish_reason="stop",
                 model_id="mock-full",
-                prompt_version="v2",
+                text=json.dumps(payload, ensure_ascii=False),
             )
 
     async with app_client_factory(db_name="full-scope.sqlite") as (test_app, test_client):
