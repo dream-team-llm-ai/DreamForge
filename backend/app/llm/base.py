@@ -1,10 +1,120 @@
-"""Базовые типы, DTO и протокол провайдера ИИ-тренера."""
+"""Базовые типы, DTO и протокол транспорта ИИ-тренера."""
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
-from app.schemas.dialog import TrainerMode
+from app.schemas.dialog import AIEnvelope, TrainerMode
+
+FunctionCallMode = Literal["auto", "none"]
+FinishReason = Literal["stop", "function_call", "length", "blacklist", "error"]
+
+
+class InsufficientRemainingTimeError(Exception):
+    """Остаток общего дедлайна меньше минимального порога для следующего вызова модели."""
+
+
+@dataclass(slots=True)
+class ChatCompletionRequest:
+    """Низкоуровневый wire-запрос к транспорту модели."""
+
+    messages: list[dict[str, Any]]
+    session_id: str
+    function_call: FunctionCallMode = "auto"
+    functions: list[dict[str, Any]] = field(default_factory=list)
+    max_tokens: int = 1500
+    response_format: dict[str, Any] | None = None
+    model: str | None = None
+    temperature: float | None = None
+
+
+BeforePhysicalSendHook = Callable[[ChatCompletionRequest, bool], None]
+OnCompletionsHttpHook = Callable[[bool], None]
+
+
+@dataclass(frozen=True, slots=True)
+class ChatToolCall:
+    """Вызов инструмента, запрошенный моделью."""
+
+    name: str
+    arguments: dict[str, Any] | str
+    state_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TokenUsage:
+    """Счётчики токенов ответа модели (для логов и eval-отчёта, не для UI)."""
+
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    precached_prompt_tokens: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class ChatCompletionResponse:
+    """Сырой структурированный ответ транспорта модели."""
+
+    finish_reason: FinishReason
+    model_id: str
+    text: str | None = None
+    tool_call: ChatToolCall | None = None
+    usage: TokenUsage = field(default_factory=TokenUsage)
+    functions_state_id: str | None = None
+
+
+class ChatTransport(Protocol):
+    """Протокол транспорта LLM (GigaChat PERS, mock) для шлюза и AgentRunner."""
+
+    provider_name: str
+    cancel_cooldown_s: float
+
+    async def prepare_auth(self, *, deadline: float) -> None:
+        """Выполняет проактивную подготовку авторизации до входа в семафор."""
+        ...
+
+    async def complete(
+        self,
+        request: ChatCompletionRequest,
+        *,
+        deadline: float,
+        before_physical_send: BeforePhysicalSendHook | None = None,
+        on_completions_http: OnCompletionsHttpHook | None = None,
+    ) -> ChatCompletionResponse:
+        """Отправляет один логический запрос /chat/completions в рамках дедлайна."""
+        ...
+
+    async def aclose(self) -> None:
+        """Освобождает сетевые ресурсы транспорта при завершении приложения."""
+        ...
+
+
+@dataclass(slots=True)
+class TurnTelemetry:
+    """Серверная телеметрия выполнения хода для AgentRun и структурированных логов."""
+
+    model_requests_cnt: int = 0
+    auth_refresh_cnt: int = 0
+    repair_triggered: bool = False
+    injection_flagged: bool = False
+    queue_wait_ms: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    precached_prompt_tokens: int = 0
+    model_id: str = ""
+    tools_called: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class AgentTurnResult:
+    """Валидированный результат работы AgentRunner за один ход пользователя."""
+
+    envelope: AIEnvelope
+    model_id: str
+    prompt_version: str
+    read_source_codes: set[str] = field(default_factory=set)
+    agent_steps: list[dict[str, Any]] = field(default_factory=list)
+    telemetry: TurnTelemetry = field(default_factory=TurnTelemetry)
 
 
 @dataclass(slots=True)
@@ -37,24 +147,3 @@ class LLMRequest:
     project_title: str = ""
     project_description: str = ""
     onboarding: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass(slots=True)
-class LLMResult:
-    """Сырой результат выполнения хода провайдером LLM."""
-
-    raw_text: str
-    model_id: str
-    prompt_version: str
-    read_source_codes: set[str] = field(default_factory=set)
-    agent_steps: list[dict[str, Any]] = field(default_factory=list)
-
-
-class LLMProvider(Protocol):
-    """Единый интерфейс адаптеров LLM-провайдеров (mock, gigachat, openai_compat)."""
-
-    provider_name: str
-
-    async def generate(self, request: LLMRequest) -> LLMResult:
-        """Генерирует сырой JSON-ответ модели и безопасную трассу шагов."""
-        ...

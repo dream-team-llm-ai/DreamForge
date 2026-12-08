@@ -7,7 +7,7 @@ from fastapi import Depends, Request
 from app.config import Settings
 from app.core.concurrency import RuntimeLocks
 from app.core.rate_limit import RateLimiter
-from app.llm.base import LLMProvider
+from app.llm.base import ChatTransport
 from app.storage.database import DbSessionDep, SessionFactoryDep
 
 
@@ -21,9 +21,9 @@ def _get_locks(request: Request) -> RuntimeLocks:
     return cast(RuntimeLocks, request.app.state.locks)
 
 
-def _get_llm_provider(request: Request) -> LLMProvider:
-    """Извлекает провайдера LLM из app.state."""
-    return cast(LLMProvider, request.app.state.llm_provider)
+def _get_llm_provider(request: Request) -> ChatTransport:
+    """Извлекает транспорт LLM из app.state."""
+    return cast(ChatTransport, request.app.state.llm_provider)
 
 
 def _get_rate_limiter(request: Request) -> RateLimiter:
@@ -33,7 +33,7 @@ def _get_rate_limiter(request: Request) -> RateLimiter:
 
 SettingsDep = Annotated[Settings, Depends(_get_settings)]
 LocksDep = Annotated[RuntimeLocks, Depends(_get_locks)]
-LLMProviderDep = Annotated[LLMProvider, Depends(_get_llm_provider)]
+LLMProviderDep = Annotated[ChatTransport, Depends(_get_llm_provider)]
 RateLimiterDep = Annotated[RateLimiter, Depends(_get_rate_limiter)]
 
 __all__ = [

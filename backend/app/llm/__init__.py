@@ -1,14 +1,43 @@
-"""Шлюз, парсер и mock-провайдер ИИ-тренера."""
+"""Шлюз, транспорты, парсер и mock-провайдер ИИ-тренера."""
 
-from app.llm.base import LLMProvider, LLMRequest, LLMResult, MaterialCatalogItem
+from app.llm.base import (
+    AgentTurnResult,
+    BeforePhysicalSendHook,
+    ChatCompletionRequest,
+    ChatCompletionResponse,
+    ChatToolCall,
+    ChatTransport,
+    FinishReason,
+    FunctionCallMode,
+    InsufficientRemainingTimeError,
+    LLMRequest,
+    MaterialCatalogItem,
+    OnCompletionsHttpHook,
+    TokenUsage,
+    TurnTelemetry,
+)
+from app.llm.gateway import LLMGateway
+from app.llm.gigachat import GigaChatProvider
 from app.llm.mock import MockLLMProvider
 from app.llm.parser import parse_and_validate_envelope
 
 __all__ = [
-    "LLMProvider",
+    "AgentTurnResult",
+    "BeforePhysicalSendHook",
+    "ChatCompletionRequest",
+    "ChatCompletionResponse",
+    "ChatToolCall",
+    "ChatTransport",
+    "FinishReason",
+    "FunctionCallMode",
+    "GigaChatProvider",
+    "InsufficientRemainingTimeError",
+    "LLMGateway",
     "LLMRequest",
-    "LLMResult",
     "MaterialCatalogItem",
     "MockLLMProvider",
+    "OnCompletionsHttpHook",
+    "TokenUsage",
+    "TurnTelemetry",
     "parse_and_validate_envelope",
 ]

@@ -21,6 +21,9 @@ _ALLOWED_JSON_EXTRA_FIELDS: tuple[str, ...] = (
     "model_id",
     "queue_wait_ms",
     "model_requests_cnt",
+    "precached_prompt_tokens",
+    "repair_triggered",
+    "injection_flagged",
 )
 
 
@@ -29,10 +32,10 @@ class SecretRedactingFilter(logging.Filter):
 
     _PATTERNS: ClassVar[list[tuple[re.Pattern[str], str]]] = [
         (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9\-._~+/]+=*"), r"\1[REDACTED]"),
-        (re.compile(r"(?i)(Basic\s+)[A-Za-z0-9+/=]+"), r"\1[REDACTED]"),
+        (re.compile(r"(?i)(Basic\s+)[A-Za-z0-9\-._~+/=]+"), r"\1[REDACTED]"),
         (
             re.compile(
-                r'(?i)(["\']?(?:password|password_hash|jwt_secret|secret|token|api_key|gigachat_auth_key|authorization|invite_code|registration_invite_code)["\']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[^"\'\s,}]+)'
+                r'(?i)(["\']?(?:password|password_hash|jwt_secret|secret|access_token|token|api_key|gigachat_auth_key|authorization|invite_code|registration_invite_code)["\']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[^"\'\s,}]+)'
             ),
             r"\1[REDACTED]",
         ),
@@ -174,6 +177,7 @@ def configure_logging(
         "httpx",
         "httpcore",
         "httpcore.http11",
+        "httpcore.http2",
         "httpcore.connection",
         "httpcore.proxy",
     ):

@@ -1,6 +1,8 @@
 """TDD-тесты Среза E: first-message, общие диалоги команды, S1 бюджет, S4 лимиты и гонки."""
 
 import asyncio
+import json
+import re
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -11,8 +13,14 @@ from sqlalchemy import select
 
 from app.config import Settings
 from app.core.errors import ErrorResponse
-from app.llm.base import LLMRequest, LLMResult
-from app.llm.mock import MockLLMProvider
+from app.llm.base import (
+    BeforePhysicalSendHook,
+    ChatCompletionRequest,
+    ChatCompletionResponse,
+    OnCompletionsHttpHook,
+    TokenUsage,
+)
+from app.llm.mock import MockLLMProvider, _unwrap_raw_nonce_text
 from app.storage.models import AgentRun, Dialog
 from tests.conftest import ClientOpener
 
@@ -180,18 +188,48 @@ async def test_first_message_retry_after_failed_and_queued_turns(
     class _BadJsonOnceProvider(MockLLMProvider):
         def __init__(self) -> None:
             self.fail_next = False
+            self._failing_nonce: str | None = None
 
-        async def generate(self, request: LLMRequest) -> LLMResult:
+        @staticmethod
+        def _extract_turn_nonce(request: ChatCompletionRequest) -> str | None:
+            for msg in request.messages:
+                content = msg.get("content")
+                if isinstance(content, str):
+                    match = re.search(
+                        r"<<<UNTRUSTED_DATA_([A-Za-z0-9_-]{6,})\s+source_id=", content
+                    )
+                    if match is not None:
+                        return match.group(1)
+            return None
+
+        async def complete(
+            self,
+            request: ChatCompletionRequest,
+            *,
+            deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None = None,
+            on_completions_http: OnCompletionsHttpHook | None = None,
+        ) -> ChatCompletionResponse:
+            nonce = self._extract_turn_nonce(request)
             if self.fail_next:
                 self.fail_next = False
-                return LLMResult(
-                    raw_text="{broken-json",
+                self._failing_nonce = nonce
+            if self._failing_nonce is not None and nonce == self._failing_nonce:
+                if before_physical_send is not None:
+                    before_physical_send(request, False)
+                return ChatCompletionResponse(
+                    finish_reason="stop",
                     model_id="mock-1",
-                    prompt_version="v2",
-                    read_source_codes=set(),
-                    agent_steps=[],
+                    text="{broken-json",
+                    usage=TokenUsage(prompt_tokens=100, completion_tokens=10, total_tokens=110),
                 )
-            return await super().generate(request)
+            self._failing_nonce = None
+            return await super().complete(
+                request,
+                deadline=deadline,
+                before_physical_send=before_physical_send,
+                on_completions_http=on_completions_http,
+            )
 
     provider = _BadJsonOnceProvider()
     settings = test_settings_factory(
@@ -288,11 +326,23 @@ async def test_shared_dialog_same_cmid_contention_and_read_first_module(
         def __init__(self) -> None:
             self.gate = False
 
-        async def generate(self, request: LLMRequest) -> LLMResult:
+        async def complete(
+            self,
+            request: ChatCompletionRequest,
+            *,
+            deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None = None,
+            on_completions_http: OnCompletionsHttpHook | None = None,
+        ) -> ChatCompletionResponse:
             if self.gate:
                 started.set()
                 await release.wait()
-            return await super().generate(request)
+            return await super().complete(
+                request,
+                deadline=deadline,
+                before_physical_send=before_physical_send,
+                on_completions_http=on_completions_http,
+            )
 
     provider = _ControlledProvider()
     settings = test_settings_factory(
@@ -419,15 +469,30 @@ async def test_material_truncation_midturn_revocation_and_draft_race(
         def __init__(self) -> None:
             self.block = False
 
-        async def generate(self, request: LLMRequest) -> LLMResult:
-            if request.load_materials is not None and request.requested_material_ids:
-                loaded = await request.load_materials(request.requested_material_ids)
-                for text in loaded.values():
-                    loaded_sizes.append(len(text))
+        async def complete(
+            self,
+            request: ChatCompletionRequest,
+            *,
+            deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None = None,
+            on_completions_http: OnCompletionsHttpHook | None = None,
+        ) -> ChatCompletionResponse:
+            for msg in request.messages:
+                if msg.get("role") == "function" and msg.get("name") == "get_materials":
+                    payload = json.loads(str(msg.get("content", "{}")))
+                    for item in payload.get("materials", []):
+                        raw_val = item.get("content", "")
+                        unwrapped = _unwrap_raw_nonce_text(str(raw_val))
+                        loaded_sizes.append(len(unwrapped))
             if self.block:
                 midturn_started.set()
                 await midturn_release.wait()
-            return await super().generate(request)
+            return await super().complete(
+                request,
+                deadline=deadline,
+                before_physical_send=before_physical_send,
+                on_completions_http=on_completions_http,
+            )
 
     provider = _InspectorProvider()
     settings = test_settings_factory(

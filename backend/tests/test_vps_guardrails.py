@@ -17,7 +17,12 @@ from app.config import Settings
 from app.core import security
 from app.core.errors import ErrorResponse
 from app.core.logging import _MANAGED_HANDLERS, configure_logging
-from app.llm.base import LLMRequest, LLMResult
+from app.llm.base import (
+    BeforePhysicalSendHook,
+    ChatCompletionRequest,
+    ChatCompletionResponse,
+    OnCompletionsHttpHook,
+)
 from app.llm.mock import MockLLMProvider
 from app.storage.database import begin_immediate
 from app.storage.models import AgentRun, Message, generate_uuid, utc_now
@@ -350,7 +355,11 @@ async def test_daily_budget_counts_failed_runs_with_model_requests(
         async with test_app.state.session_factory() as session:
             runs = (await session.scalars(select(AgentRun))).all()
             assert len(runs) == 2
-            assert all(run.status == "failed" and run.model_requests_cnt == 1 for run in runs)
+            by_cmid = {run.client_message_id: run for run in runs}
+            assert by_cmid["cm-timeout"].status == "failed"
+            assert by_cmid["cm-timeout"].model_requests_cnt == 1
+            assert by_cmid["cm-badjson"].status == "failed"
+            assert by_cmid["cm-badjson"].model_requests_cnt == 3
 
         # Лимит 2 уже исчерпан двумя failed-обращениями к модели -> 429 LLM_BUDGET_EXCEEDED.
         blocked_resp = await client.post(
@@ -618,9 +627,21 @@ class _SlowMockProvider(MockLLMProvider):
     def __init__(self, delay_s: float) -> None:
         self._delay_s = delay_s
 
-    async def generate(self, request: LLMRequest) -> LLMResult:
+    async def complete(
+        self,
+        request: ChatCompletionRequest,
+        *,
+        deadline: float,
+        before_physical_send: BeforePhysicalSendHook | None = None,
+        on_completions_http: OnCompletionsHttpHook | None = None,
+    ) -> ChatCompletionResponse:
         await asyncio.sleep(self._delay_s)
-        return await super().generate(request)
+        return await super().complete(
+            request,
+            deadline=deadline,
+            before_physical_send=before_physical_send,
+            on_completions_http=on_completions_http,
+        )
 
 
 async def test_three_accounts_concurrent_slow_provider_llm_busy_clean_db(
@@ -714,6 +735,9 @@ _ALLOWED_JSON_LOG_KEYS = frozenset(
         "model_id",
         "queue_wait_ms",
         "model_requests_cnt",
+        "precached_prompt_tokens",
+        "repair_triggered",
+        "injection_flagged",
         "exception",
     }
 )
