@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, status
 
+from app.api.deps import DbSessionDep, SessionFactoryDep, SettingsDep
 from app.core.errors import COMMON_ERROR_RESPONSES
 from app.core.security import CurrentUserDep
 from app.schemas.project import (
@@ -19,7 +20,6 @@ from app.services.project import (
     update_onboarding,
     update_project,
 )
-from app.storage.database import DbSessionDep, SessionFactoryDep
 
 router = APIRouter(prefix="/api/v1/projects", tags=["projects"], responses=COMMON_ERROR_RESPONSES)
 
@@ -38,12 +38,14 @@ async def post_project(
     payload: ProjectCreate,
     current_user: CurrentUserDep,
     session_factory: SessionFactoryDep,
+    settings: SettingsDep,
 ) -> ProjectOut:
     """Создаёт проект и общий чат по умолчанию."""
     return await create_project(
         session_factory=session_factory,
         owner_id=current_user.id,
         payload=payload,
+        settings=settings,
     )
 
 

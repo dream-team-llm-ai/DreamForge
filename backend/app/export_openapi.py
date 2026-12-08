@@ -16,7 +16,8 @@ def default_openapi_path() -> Path:
 
 def build_openapi_schema() -> dict[str, Any]:
     """Строит детерминированную OpenAPI-схему приложения без обращения к БД."""
-    settings = Settings(
+    settings = Settings(  # type: ignore[call-arg]
+        _env_file=None,
         llm_env="dev",
         llm_provider="mock",
         database_url="sqlite+aiosqlite:///./_openapi_export_unused.sqlite",

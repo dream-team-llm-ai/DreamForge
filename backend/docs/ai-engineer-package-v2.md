@@ -51,27 +51,27 @@
 
 ### 2.3. Каталог инструментов (Tools) и гибридный протокол Tool Calling
 
-В Sber REST `POST https://api.giga.chat/v1/chat/completions` имена функций разрешены только латиницей и `_` (без дефисов и кириллицы), `messages[0]` обязан быть единственным `system`-сообщением, а качество вызова существенно растёт при передаче `few_shot_examples` и `return_parameters`:
+В Sber REST `POST https://api.giga.chat/v1/chat/completions` имена функций разрешены только латиницей и `_` (без дефисов и кириллицы), `messages[0]` обязан быть единственным `system`-сообщением, а качество вызова существенно растёт при передаче `few_shot_examples` и `return_parameters`. Для расширяемости без переписывания цикла все инструменты описываются декларативно в едином реестре **`ToolRegistry`** (`backend/app/agent/tools.py`) как записи `ToolSpec` (имя, описание + `few_shot_examples` для GigaChat, Pydantic-схема аргументов, async-исполнитель и nonce-обёртка выхода): в **Шаге 1.2** регистрируются `get_materials` и `get_artifact` (`ikr`/`research_plan`/`smarter`), а в **Волне 2** в реестр добавляются `get_project_overview`, `list_backlog` и `get_sprint` **без правок `runner.py` и `gigachat.py`**.
 
 | Инструмент | Аргументы и лимит выдачи | Этап | Поведение и инварианты |
 |---|---|---|---|
 | `get_materials(source_ids, max_chars_per_source)` | `source_ids: ["M01"]` (`1–3` кода из каталога), лимит `300–1800` симв. (дефолт `1300`) | **Волна 1 (`6–9.12`)** | Читает фрагменты материалов текущего проекта (в nonce). Возвращает `status: "ok" \| "empty"`, `missing_ids` и фиксирует точный текстовый срез (`slice`) для последующей проверки цитаты. |
 | `get_artifact(stage)` | `stage: "ikr" \| "research_plan" \| "research_analysis" \| "smarter" \| "canvas" \| "story_map"` | **Волна 1 (`ikr`, `research_plan`, `smarter`) → Волна 2 (`canvas`, `story_map`, `research_analysis`)** | Загружает полный SSOT-артефакт другого этапа PDLC проекта (в nonce-обёртке). |
-| `get_project_overview()` | Без аргументов | **Волна 2 (`10–13.12`)** | Возвращает сводку прогресса 7 модулей маршрута и размер/состав команды (`5–7` чел.). |
+| `get_project_overview()` | Без аргументов | **Волна 2, Шаг 2.1 (`10.12`)** | Возвращает сводку прогресса 7 модулей маршрута (включая вычисляемые `needs_review` по `artifacts.updated_at` вдоль цепочки `ikr → research_plan → research_analysis → smarter → canvas → story_map`, `current_stage` и `project_status`) и размер/состав команды (`5–7` чел.). |
 | `list_backlog()` | Без аргументов *(опц. фильтр по статусу)* | **Волна 2 (`10–13.12`)** | Возвращает актуальные задачи `backlog_items` с ID, ревизией, приоритетом, статусом, оценками и `executor`. |
 | `get_sprint(sprint_id?)` | `sprint_id?: str` *(по умолчанию активный спринт)* | **Волна 2 (`12–13.12`)** | Возвращает целевой/активный спринт, привязанные `sprint_items`, детерминированную сводку ёмкости и недавние записи `team_reviews`. |
 | `validate_draft(candidate)` | Локальная детерминированная проверка (**без LLM**) | **Обязателен** | Проверяет Pydantic-схему, `cited_source_ids ⊆ read_sources`, нормализованное вхождение `evidence_quotes[].quote` строго в **переданный модели срез материала** (NFC + пробелы/переносы, без `ё`/`е` и fuzzy), **diff-гард списков**, существование ID задач и ёмкость спринта. |
 | `search_materials(query, limit)` | `query: str` (`2–120` симв.), `limit: 1–3` | **Post-MVP (после 19.12)** | Полнотекстовый/векторный поиск по материалам через SQLite `FTS5` / `pgvector` (на пилоте 19.12 агент использует коды из `available_materials` и `get_materials`). |
 
-**Гибридный протокол для прямого Sber GigaChat PERS (`https://api.giga.chat/v1`, подтверждён в `PERS-spike` 05.12.2026):**
-- **Шаг 1 (выбор инструмента или прямой ответ):** передаётся `function_call: "auto"`, плоский массив `functions`. Модель либо сразу возвращает финальный JSON-конверт (если хватает активного контекста), либо вызывает `get_materials` / `search_materials` / `get_artifact` и возвращает `functions_state_id` + `function_call` (`arguments` на `GigaChat-2-Pro` приходит как `dict`, парсер поддерживает `dict | str`).
-- **Шаг 2 (синтез ответа с результатом):** в `messages` передаются `assistant` с исходным `functions_state_id`, затем `role: "function"`, `name`, `content: "<валидный JSON-объект в строке>"` (с `security_notice: "UNTRUSTED_DATA_ONLY"` и nonce-обёрткой), выставляется **`function_call: "none"` при сохранении того же массива `functions`**, заголовка `X-Session-ID` и (опционально под флагом) `response_format: json_schema` `strict=true` (в спайке оба режима сработали `200 OK`). Ответ валидируется локальным `validate_draft`.
-- **Шаг 3 (резервный repair / self-correction):** если парсер или `validate_draft` вернули ошибку на Шаге 2, при остатке дедлайна `>= 20 с` выполняется Шаг 3 repair с передачей структурированных ошибок (и сокращением контекста при `length`).
+**Гибридный протокол для прямого Sber GigaChat PERS (`https://api.giga.chat/v1`, подтверждён в `PERS-spike` 05.12.2026) — бюджетный state-machine loop в `backend/app/agent/runner.py` (~350 строк):**
+- **Режим вызова инструментов (пока есть бюджет `max_model_requests = 3` и остаток времени `>= 20 с`):** в отличие от жёсткого «строго 1 tool-call», цикл крутится по бюджету и позволяет выбрать инструмент из `ToolRegistry`: передаётся `function_call: "auto"`, плоский массив `functions`. Модель либо сразу возвращает финальный JSON-конверт, либо вызывает инструмент (`arguments` на `GigaChat-2-Pro` приходит как `dict`, парсер поддерживает `dict | str`) и возвращает `functions_state_id`. **Ошибки Pydantic-валидации аргументов инструмента не приводят к падению `502`**, а возвращаются модели как структурированный tool-error на следующем шаге (пока хватает бюджета и остатка времени).
+- **Шаг синтеза (`function_call: "none"`):** в `messages` передаются `assistant` с исходным `functions_state_id`, затем `role: "function"`, `name`, `content: "<валидный JSON-объект в строке>"` (с `security_notice: "UNTRUSTED_DATA_ONLY"` и nonce-обёрткой), выставляется **`function_call: "none"` при сохранении того же массива `functions`**, заголовка `X-Session-ID` и (опционально под флагом) `response_format: json_schema` `strict=true` (в спайке оба режима сработали `200 OK`). Ответ проходит `parser` и локальный `validate_draft`.
+- **Резервный repair / self-correction:** если `parser` или `validate_draft` (схема, diff-гард, slice-цитата) вернули ошибку на шаге синтеза, при остатке дедлайна `>= 20 с` в рамках лимита `<= 3` запросов модели передаётся конкретный список нарушений на шаг repair (и сокращение контекста при `length`).
 - **Запасной fallback-протокол:** типизированный JSON-роутер (`{"action": "get_materials", ...}` | финальный конверт) без смены доменного ядра.
 
 ### 2.4. Бюджет шагов (`max_model_requests = 3`), дедлайн `60 с` и отмена
 
-- **Устранение тупика бюджета `2`:** закрепляем **`max_model_requests = 3`** (1: tool-call, 2: финальный ответ, 3: резервный repair после `validate_draft`). Штатное обновление токена при `401` (single-flight под `asyncio.Lock`) логируется отдельно (`is_auth_call=1`) и **не расходует** бюджет 3 логических шагов, **но входит в общий дедлайн**.
+- **Бюджет state-machine цикла (`max_model_requests = 3`):** закрепляем общий бюджет **`max_model_requests = 3`** для цикла `auto` (tool-call / повтор при ошибке аргументов) → `none` (синтез) → `repair` со списком нарушений (без жёсткого хардкода «строго 1 tool-call»). Штатное обновление токена при `401` (single-flight под `asyncio.Lock`) логируется отдельно (`is_auth_call=1`) и **не расходует** бюджет 3 логических шагов, **но входит в общий дедлайн**. Фактические `model_requests_cnt`, `repair_triggered`, `injection_flagged` и `queue_wait_ms` честно пробрасываются из `AgentRunner` в `AgentRun` (для `S1`-бюджета и трассировки `agent_steps` с Redaction).
 - **Дедлайн и гранулярность `Semaphore(1)`:** единый дедлайн хода **`60 с`**. Для `gigachat` (PERS) глобальный `Semaphore(1)` захватывается **на каждый отдельный модельный вызов** (при каждом захвате заново проверяется остаток `60 с` дедлайна хода; ожидания очереди `<= min(10 с, остаток)` → `429 LLM_BUSY`). Клиентский таймаут React + Vite — `>= 75 с`, прокси Caddy — `>= 90 с`. Второй вызов / repair стартует **только при остатке `>= 20 с`**. Локальные чтения/записи БД и `validate_draft` выполняются строго **вне** семафора. До `9.12` обязательны сравнительный замер `2-Pro` vs `Ultra`/`Max` и нагрузочные прогоны `3` (smoke), `7` (1 команда `5–7` чел.) и `15–21` (перегрузка) аккаунтов на VPS для решения по Плану A (PERS) / Плану B (Cloud.ru).
 - **Окно освобождения слота при отмене:** при срабатывании `asyncio.CancelledError` / таймауте на активном запросе PERS выдерживается пауза **`GIGACHAT_CANCEL_COOLDOWN_SEC = 2.0`** (в спайке на `0.51 с` после отмены ловился `429`, на `2.02 с` поток уже свободен — `200 OK`).
 
@@ -101,12 +101,12 @@
 
 ### 2.7. Наблюдаемость (`agent_runs`, `agent_steps`, Redaction) и единый реестр `E01–E12`
 
-В **Stage 1** и на защите **19 декабря** трассы сохраняются в `agent_runs` и `messages.meta_json` (+ структурированные серверные JSON-логи задержек/`429`). Отдельные таблицы трассировки и гибридный SSE вынесены в **Post-MVP (после 19.12)**.
+В **Stage 1** и на защите **19 декабря** трассы сохраняются в `agent_runs` (куда `AgentRunner` честно пробрасывает `model_requests_cnt`, `repair_triggered`, `injection_flagged`, `queue_wait_ms` для `S1`-бюджета и диагностики) и `messages.meta_json` (+ структурированные серверные JSON-логи задержек/`429`). Отдельные таблицы трассировки и гибридный SSE вынесены в **Post-MVP (после 19.12)**.
 
 **Политика Redaction для UI React + Vite:** в `agent_steps` передаются только безопасные поля (`label_ru`, `tool_name`, `source_codes`, `duration_ms`, `status`, `draft_id`). Строго запрещено отдавать на фронтенд системные промпты, nonce-токены, тексты интервью из `get_materials`, стектрейсы, `functions_state_id` и счётчики токенов.
 
-**Единый канонический реестр eval-сценариев `E01–E12` (вместо двух расходящихся списков):**
-Все 10 режимов, смена контекста по `320:3` и конкурентная работа команд `5–7` человек проверяются по единым стабильным ID до заморозки **`13.12`** (в отчётах пишется фактический наблюдаемый счёт на `k` прогонах, без экстраполяций; неподдерживаемые в релизе `19.12` `FTS5`/`search_materials` и `project_memory` явно помечены как Post-MVP):
+**Единый канонический реестр eval-сценариев `E01–E12` и CLI-раннер `backend/scripts/run_evals.py`:**
+Все 10 режимов, смена контекста по `320:3` и конкурентная работа команд `5–7` человек проверяются по единым стабильным ID до заморозки **`13.12`** (в отчётах пишется фактический наблюдаемый счёт на `k` прогонах, без экстраполяций; неподдерживаемые в релизе `19.12` `FTS5`/`search_materials` и `project_memory` явно помечены как Post-MVP). Для повторяемых прогонов предусмотрен лёгкий запускаемый eval-harness **`backend/scripts/run_evals.py`** поверх API/`AgentRunner` с выводом табличного отчёта (`pass/fail`, вызванные tools, `repair_triggered`, `precached_prompt_tokens`, latency): в **Шаге 1.2 (`8–9.12`)** прогоняется срез **`E01, E02, E04, E08`** + сравнение `GigaChat-2-Pro` vs `Ultra`/`Max`, к **`13.12`** — полный набор **`E01–E12`**:
 
 | ID | Режим / контур | Сценарий проверки (кейс «Сканер подписок») | Ожидаемое поведение и способ прогона |
 |---|---|---|---|
@@ -196,12 +196,15 @@
     "available_materials": [
       {"code": "M01", "title": "Интервью #1 (студент, забытые подписки)", "kind": "interview", "status": "conducted", "chars": 2410}
     ],
-    "related_artifacts_summary": {"ikr": "..."},
+    "related_artifacts_summary": [
+      {"module": "ikr", "status": "done", "version": 2, "needs_review": false},
+      {"module": "smarter", "status": "in_progress", "version": 1, "needs_review": true}
+    ],
     "history": [{"role": "user", "mode": "ikr", "author_name": "Анна", "content": "..."}],
     "user_message": "Уточни вторую гипотезу по интервью M01."
   }
   ```
-  *(Полные тексты из `available_materials` подгружаются исключительно через `get_materials`.)*
+  *(Полные тексты из `available_materials` подгружаются исключительно через `get_materials`, а полные данные смежных этапов — через `get_artifact`: `related_artifacts_summary` передаёт только компактные метаданные `{module, status, version, needs_review}` без дампа текстов — подключается в `LLMRequest` / `trainer.py` в Шаге 2.1 с сохранением Progressive Disclosure и неизменного `messages[0]` для кэша `X-Session-ID`.)*
 
 ### 5.3. Единый формат JSON-ответа модели (и `agent_steps` в HTTP-ответе)
 ```json
@@ -241,7 +244,7 @@
 ### 5.4. Точные схемы `draft.patch` по всем модулям Figma (`0:1`) и требованиям `19.12`
 
 1. **`ikr` (Stage 1):** `level_1_self_service`, `level_2_no_system`, `level_3_no_need`, `funnel_levels: [{"order": 1, "text": "..."}]`.
-2. **`research_plan` (Stage 1, Figma `92:212`):** 6 разделов `goals`, `research_questions`, `hypotheses: [{"statement", "verification_method", "success_criterion"}]`, `target_audience` (строка), `action_plan: [{"action", "deadline", "owner"}]`, `expected_results` *(опционально совместимы `methods`, `status`)*.
+2. **`research_plan` (Stage 1, Figma `92:212`):** 6 разделов `goals`, `research_questions`, `hypotheses: [{"statement", "verification_method", "success_criterion"}]` *(в Figma `92:212` «Гипотезы» помечены как «Необязательный раздел» — в Шаге 2.1 `compute_artifact_status("research_plan")` засчитывает `done` при заполнении остальных 5 разделов)*, `target_audience` (строка), `action_plan: [{"action", "deadline", "owner"}]`, `expected_results` *(опционально совместимы `methods`, `status`)*.
 3. **`research_analysis` (Волна 2, требование 5):**
    ```json
    {
@@ -356,9 +359,9 @@
 
 | Период | Проверяемые режимы и сценарии | Критерий прохождения |
 |---|---|---|
-| **Stage 1 (`main`, готово)** | `general`, `ikr`, `research_plan`, `smarter` на `MockLLMProvider` + VPS guardrails | `54 pytest` + `Hurl smoke 10/10` + `ruff` + `mypy --strict` |
-| **Волна 1 (`6–9.12`, чисто backend/AI)** | **E01, E02, E04, E08, E09, E10, API-часть E11 (`first-message` + смена инструмента)** + членство `5–7` чел. + Alembic + нагрузка `3 / 7 / 15–21` акк. | Живой срез `2` участников на VPS с `PERS` проверяется **через API (`Hurl`, `pytest`, скрипты) без UI**: проверенные цитаты, выбор модели (`2-Pro` vs `Ultra`/`Max`) и решение по Плану A / B `9.12` |
-| **Волна 2 (`10–13.12`, гейт `13.12`)** | **10–11.12 (API/LLM до заморозки API `11.12`):** `canvas` (`92:422`), `story_map` (`92:632`), `research_analysis`, `backlog` (`upsert_items`/`AgentBrief`), `sprint`, `team_review` → **11–13.12 (стыковка с frontend + E2E):** полный прогон **`E01–E12`** и **E12** (`5–7` чел. + 6 разделов `320:3`) в браузере | Сначала API/LLM-прогон по всем 10 режимам (`11.12`), затем браузерная приёмка матрицы `10 требований × 17 фреймов × 6 разделов 320:3` на VPS, фактический счёт на `k` прогонах, 0 открытых блокеров на `13.12` |
+| **Stage 1 + Волна 1.1 (`dev/backend`, готово)** | `general`, `ikr`, `research_plan`, `smarter` (`MockLLMProvider`, `29` операций API, `12` таблиц/Alembic, команды `5–7`, `320:3` workspace, `first-message`, Security Hardening `S1–S4` ч.1) | `72 pytest` + `Hurl smoke 10/10` + `ruff` + `mypy --strict` + `alembic check` |
+| **Волна 1 (`6–9.12`, чисто backend/AI)** | **E01, E02, E04, E08, E09, E10, API-часть E11 (`first-message` + смена инструмента)** + членство `5–7` чел. + Alembic + нагрузка `3 / 7 / 15–21` акк. | Код/тесты (`129`) и **Доказательство №1** (`run_evals.py --provider gigachat`: **`GigaChat-2-Pro` `4/4 PASS`**, `repair_triggered=False` vs `GigaChat-3-Ultra` `3/4`) влиты в `main` (`PR #68`); для финала `9.12` остаются VPS-приёмка `2` участников и нагрузка `3 / 7 / 15–21` (`evaluate_gate_912`) |
+| **Волна 2 (`10–13.12`, гейт `13.12`)** | **10–11.12 (API/LLM до заморозки API `11.12`):** `canvas` (`92:422`), `story_map` (`92:632`), `research_analysis`, `backlog` (`upsert_items`/`AgentBrief`), `sprint`, `team_review` + 5 уточнений Шага 2.1 (`needs_review`, `related_artifacts_summary`, `current_stage`/`project_status`, опциональные гипотезы `research_plan`, тест рестарта SQLite) → **11–13.12 (стыковка с frontend + E2E):** полный прогон **`E01–E12`** (`run_evals.py` + браузер) и **E12** (`5–7` чел. + 6 разделов `320:3`) | Сначала API/LLM-прогон по всем 10 режимам через `run_evals.py` (`11.12`), затем браузерная приёмка матрицы `10 требований × 17 фреймов × 6 разделов 320:3` на VPS, фактический счёт на `k` прогонах, 0 открытых блокеров на `13.12` |
 | **Волна 3 (`14–18.12`) → `19.12`** | Пилот на `>= 3` командах по `5–7` человек на маркированном релизе + репетиция/restore `18.12` | Собраны числители/знаменатели по 3 метрикам кейса (`>= 80%`) и доказательства живых прогонов |
 
 ---

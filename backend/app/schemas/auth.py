@@ -41,12 +41,22 @@ class RegisterRequest(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     email: EmailField
     password: str = Field(min_length=8, max_length=128)
+    invite_code: str | None = Field(default=None, max_length=128)
 
     @field_validator("name", "email", mode="before")
     @classmethod
     def strip_text_fields(cls, value: object) -> object:
         """Удаляет крайние пробелы у имени и email перед основной валидацией."""
         return _strip_if_str(value)
+
+    @field_validator("invite_code", mode="before")
+    @classmethod
+    def normalize_invite_code(cls, value: object) -> object:
+        """Обрезает пробелы в инвайт-коде и приводит пустую строку к None."""
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
 
 
 class LoginRequest(BaseModel):

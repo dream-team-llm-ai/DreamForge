@@ -2,11 +2,11 @@
 
 from fastapi import APIRouter
 
+from app.api.deps import DbSessionDep, SessionFactoryDep
 from app.core.errors import COMMON_ERROR_RESPONSES
 from app.core.security import CurrentUserDep
 from app.schemas.artifact import ArtifactModule, ArtifactOut, ArtifactPutRequest
 from app.services import artifact as artifact_service
-from app.storage.database import DbSessionDep, SessionFactoryDep
 
 router = APIRouter(prefix="/api/v1", tags=["artifacts"], responses=COMMON_ERROR_RESPONSES)
 

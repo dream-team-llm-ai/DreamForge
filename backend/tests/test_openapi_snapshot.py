@@ -17,12 +17,20 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
     ("PATCH", "/api/v1/projects/{project_id}"),
     ("PUT", "/api/v1/projects/{project_id}/onboarding"),
     ("GET", "/api/v1/projects/{project_id}/overview"),
+    ("GET", "/api/v1/projects/{project_id}/members"),
+    ("POST", "/api/v1/projects/{project_id}/members"),
+    ("DELETE", "/api/v1/projects/{project_id}/members/{user_id}"),
+    ("GET", "/api/v1/projects/{project_id}/workspace"),
+    ("PUT", "/api/v1/projects/{project_id}/workspace"),
+    ("GET", "/api/v1/users/me/preferences"),
+    ("PUT", "/api/v1/users/me/preferences"),
     ("GET", "/api/v1/projects/{project_id}/materials"),
     ("POST", "/api/v1/projects/{project_id}/materials"),
     ("GET", "/api/v1/projects/{project_id}/artifacts/{module}"),
     ("PUT", "/api/v1/projects/{project_id}/artifacts/{module}"),
     ("GET", "/api/v1/projects/{project_id}/dialogs"),
     ("POST", "/api/v1/projects/{project_id}/dialogs"),
+    ("POST", "/api/v1/projects/{project_id}/dialogs/first-message"),
     ("GET", "/api/v1/projects/{project_id}/dialogs/{dialog_id}"),
     ("GET", "/api/v1/projects/{project_id}/modules/{module}/dialog"),
     ("POST", "/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages"),
@@ -32,7 +40,7 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
 
 
 def test_openapi_matches_committed_snapshot(app: FastAPI) -> None:
-    """Проверяет актуальность contracts/openapi.json, ErrorResponse и всех 21 маршрутов."""
+    """Проверяет актуальность contracts/openapi.json, ErrorResponse, Retry-After и 29 маршрутов."""
     snapshot_path = default_openapi_path()
     assert snapshot_path.exists(), f"Не найден снимок OpenAPI: {snapshot_path}"
 
@@ -41,6 +49,10 @@ def test_openapi_matches_committed_snapshot(app: FastAPI) -> None:
 
     assert live_schema == committed_schema
     assert "ErrorResponse" in live_schema["components"]["schemas"]
+
+    # P2: 429 ответы содержат заголовок Retry-After в схеме OpenAPI.
+    health_429 = live_schema["paths"]["/api/v1/health"]["get"]["responses"]["429"]
+    assert "Retry-After" in health_429["headers"]
 
     project_update_schema = live_schema["components"]["schemas"]["ProjectUpdate"]
     assert project_update_schema.get("required") in (None, [])
@@ -56,5 +68,5 @@ def test_openapi_matches_committed_snapshot(app: FastAPI) -> None:
         for method in methods
         if method.lower() in {"get", "post", "put", "patch", "delete"}
     }
-    assert len(actual_endpoints) == 21
+    assert len(actual_endpoints) == 29
     assert actual_endpoints == _EXPECTED_ENDPOINTS

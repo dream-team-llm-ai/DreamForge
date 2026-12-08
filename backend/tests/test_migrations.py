@@ -1,0 +1,355 @@
+"""TDD-тесты Alembic: чистая БД, копия Stage 1 без CASCADE-потери и covering-индексы."""
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+from alembic.config import Config
+
+from alembic import command
+
+_BACKEND_DIR = Path(__file__).resolve().parents[1]
+_ALEMBIC_INI = _BACKEND_DIR / "alembic.ini"
+
+
+def _make_alembic_config(db_path: Path) -> Config:
+    cfg = Config(str(_ALEMBIC_INI))
+    cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db_path.as_posix()}")
+    return cfg
+
+
+def test_alembic_upgrade_head_on_empty_db(tmp_path: Path) -> None:
+    """Чистая БД проходит миграции до head со всеми 12 таблицами и без FK-ошибок."""
+    db_path = tmp_path / "empty.sqlite"
+    cfg = _make_alembic_config(db_path)
+
+    command.upgrade(cfg, "head")
+
+    with sqlite3.connect(db_path) as conn:
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+            )
+        }
+        assert {
+            "users",
+            "projects",
+            "project_members",
+            "project_workspace",
+            "user_preferences",
+            "artifacts",
+            "artifact_versions",
+            "materials",
+            "dialogs",
+            "messages",
+            "ai_drafts",
+            "agent_runs",
+            "alembic_version",
+        }.issubset(tables)
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
+        assert version == ("0002_wave1_teams_workspace_dialogs",)
+
+    # Проверяем обратимость 0002 -> 0001 -> head и отсутствие расхождения ORM <-> миграции.
+    command.downgrade(cfg, "0001_stage1_baseline")
+    command.upgrade(cfg, "head")
+    command.check(cfg)
+
+
+def test_alembic_upgrade_populated_stage1_preserves_drafts_and_constraints(
+    tmp_path: Path,
+) -> None:
+    """Миграция заполненной Stage 1 БД сохраняет ai_drafts/reply_to_id и чинит ограничения."""
+    db_path = tmp_path / "stage1_copy.sqlite"
+    cfg = _make_alembic_config(db_path)
+
+    # 1. Поднимаем точную схему Stage 1 (0001) и наполняем данными.
+    command.upgrade(cfg, "0001_stage1_baseline")
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute(
+            "INSERT INTO users (id, name, email, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+            ("u1", "Владелец", "owner@example.com", "hash1", "2026-12-01 10:00:00+00:00"),
+        )
+        conn.execute(
+            "INSERT INTO users (id, name, email, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+            ("u2", "Участник", "member@example.com", "hash2", "2026-12-01 10:05:00+00:00"),
+        )
+        conn.execute(
+            "INSERT INTO projects ("
+            "id, owner_id, title, description, onboarding_json, onboarding_completed, "
+            "backlog_version, next_material_no, created_at, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "p1",
+                "u1",
+                "Проект 1",
+                "Описание",
+                "{}",
+                1,
+                0,
+                1,
+                "2026-12-01 10:10:00+00:00",
+                "2026-12-01 10:10:00+00:00",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO dialogs (id, project_id, module_type, title, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                "d1",
+                "p1",
+                "ikr",
+                "Диалог ИКР",
+                "2026-12-01 10:11:00+00:00",
+                "2026-12-01 10:12:00+00:00",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO messages ("
+            "id, dialog_id, role, mode, content, meta_json, "
+            "client_message_id, reply_to_id, created_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "m-user-1",
+                "d1",
+                "user",
+                "ikr",
+                "Привет",
+                "{}",
+                "cm-1",
+                None,
+                "2026-12-01 10:11:30+00:00",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO messages ("
+            "id, dialog_id, role, mode, content, meta_json, "
+            "client_message_id, reply_to_id, created_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "m-asst-1",
+                "d1",
+                "assistant",
+                "ikr",
+                "Ответ",
+                "{}",
+                None,
+                "m-user-1",
+                "2026-12-01 10:12:00+00:00",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO ai_drafts ("
+            "id, project_id, dialog_id, message_id, mode, artifact_type, draft_scope, "
+            "target_field, target_label, summary, base_revisions_json, patch_json, "
+            "cited_source_ids_json, status, applied_ref_json, created_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "draft-1",
+                "p1",
+                "d1",
+                "m-asst-1",
+                "ikr",
+                "ikr",
+                "full",
+                None,
+                None,
+                "Черновик",
+                '{"artifact": 0}',
+                '{"level_1_self_service": "Сам"}',
+                "[]",
+                "applied",
+                "{}",
+                "2026-12-01 10:12:00+00:00",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO artifacts ("
+            "id, project_id, module_type, status, current_version, data_json, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                "art-1",
+                "p1",
+                "ikr",
+                "in_progress",
+                1,
+                '{"level_1_self_service": "Сам"}',
+                "2026-12-01 10:13:00+00:00",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO artifact_versions ("
+            "id, artifact_id, version_number, data_json, source, draft_id, created_by, created_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "ver-1",
+                "art-1",
+                1,
+                '{"level_1_self_service": "Сам"}',
+                "ai_draft",
+                "draft-1",
+                "u1",
+                "2026-12-01 10:13:00+00:00",
+            ),
+        )
+        # Два параллельных running-хода в одном dialog_id (допускалось схемой Stage 1).
+        for tid, cmid, ts in (
+            ("t-old", "cm-run-1", "2026-12-01 10:14:00+00:00"),
+            ("t-new", "cm-run-2", "2026-12-01 10:15:00+00:00"),
+        ):
+            conn.execute(
+                "INSERT INTO agent_runs ("
+                "turn_id, project_id, dialog_id, owner_id, client_message_id, attempt_no, "
+                "active_stage, provider, model_id, prompt_version, status, model_requests_cnt, "
+                "repair_triggered, injection_flagged, queue_wait_ms, total_duration_ms, "
+                "error_code, created_at, finished_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    tid,
+                    "p1",
+                    "d1",
+                    "u1",
+                    cmid,
+                    1,
+                    "ikr",
+                    "mock",
+                    "mock-1",
+                    "v2",
+                    "running",
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    None,
+                    ts,
+                    None,
+                ),
+            )
+        conn.commit()
+
+    # 2. Накатываем 0002 (batch rebuild messages + agent_runs).
+    command.upgrade(cfg, "head")
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+        # P0 #1: CASCADE не сработал при batch_alter_table messages.
+        assert conn.execute("SELECT COUNT(*) FROM ai_drafts").fetchone() == (1,)
+        reply_row = conn.execute(
+            "SELECT reply_to_id FROM messages WHERE id = 'm-asst-1'"
+        ).fetchone()
+        assert reply_row == ("m-user-1",)
+        draft_row = conn.execute(
+            "SELECT draft_id FROM artifact_versions WHERE id = 'ver-1'"
+        ).fetchone()
+        assert draft_row == ("draft-1",)
+
+        # Backfill project_members, last_activity_at, author_user_id.
+        assert conn.execute("SELECT project_id, user_id, role FROM project_members").fetchall() == [
+            ("p1", "u1", "owner")
+        ]
+        assert conn.execute("SELECT last_activity_at FROM dialogs WHERE id = 'd1'").fetchone() == (
+            "2026-12-01 10:12:00+00:00",
+        )
+        assert conn.execute(
+            "SELECT author_user_id FROM messages WHERE id = 'm-user-1'"
+        ).fetchone() == ("u1",)
+        assert conn.execute(
+            "SELECT author_user_id FROM messages WHERE id = 'm-asst-1'"
+        ).fetchone() == (None,)
+
+        # Лишние running на одном dialog_id погашены; остался максимум 1 (самый свежий).
+        runs = dict(conn.execute("SELECT turn_id, status FROM agent_runs").fetchall())
+        assert runs == {"t-old": "failed", "t-new": "running"}
+
+        # CHECK constraint: role='user' с NULL author_user_id запрещён.
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO messages ("
+                "id, dialog_id, role, author_user_id, mode, content, "
+                "meta_json, client_message_id, created_at"
+                ") VALUES ("
+                "'m-bad', 'd1', 'user', NULL, 'ikr', 'x', '{}', 'cm-x', "
+                "'2026-12-01 11:00:00+00:00')"
+            )
+
+        # Два участника могут использовать один client_message_id в общем диалоге.
+        conn.execute(
+            "INSERT INTO messages ("
+            "id, dialog_id, role, author_user_id, mode, content, "
+            "meta_json, client_message_id, created_at"
+            ") VALUES ("
+            "'m-u2-same', 'd1', 'user', 'u2', 'ikr', 'От участника', '{}', 'cm-1', "
+            "'2026-12-01 11:01:00+00:00')"
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO messages ("
+                "id, dialog_id, role, author_user_id, mode, content, "
+                "meta_json, client_message_id, created_at"
+                ") VALUES ("
+                "'m-u1-dup', 'd1', 'user', 'u1', 'ikr', 'Дубль', '{}', 'cm-1', "
+                "'2026-12-01 11:02:00+00:00')"
+            )
+
+        # Partial unique index на <= 1 running по dialog_id работает.
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO agent_runs ("
+                "turn_id, project_id, dialog_id, owner_id, client_message_id, attempt_no, "
+                "active_stage, provider, model_id, prompt_version, status, model_requests_cnt, "
+                "repair_triggered, injection_flagged, queue_wait_ms, total_duration_ms, "
+                "error_code, created_at, finished_at"
+                ") VALUES ("
+                "'t-race', 'p1', 'd1', 'u2', 'cm-1', 1, 'ikr', 'mock', 'mock-1', 'v2', "
+                "'running', 0, 0, 0, 0, 0, NULL, '2026-12-01 11:03:00+00:00', NULL)"
+            )
+
+        # S1 + P1 #2: covering-индексы для обоих запросов дневного бюджета без SCAN agent_runs.
+        global_plan = " ".join(
+            str(row[-1])
+            for row in conn.execute(
+                "EXPLAIN QUERY PLAN "
+                "SELECT count(*) FROM agent_runs "
+                "WHERE (status IN (?, ?) OR model_requests_cnt > ?) "
+                "  AND created_at >= ? AND created_at < ?",
+                ("running", "succeeded", 0, "2026-12-01 00:00:00", "2026-12-02 00:00:00"),
+            ).fetchall()
+        )
+        assert "USING COVERING INDEX ix_agent_runs_budget_global" in global_plan
+        assert "SCAN agent_runs" not in global_plan
+
+        user_plan = " ".join(
+            str(row[-1])
+            for row in conn.execute(
+                "EXPLAIN QUERY PLAN "
+                "SELECT count(*) FROM agent_runs "
+                "WHERE (status IN (?, ?) OR model_requests_cnt > ?) "
+                "  AND owner_id = ? "
+                "  AND created_at >= ? AND created_at < ?",
+                ("running", "succeeded", 0, "u1", "2026-12-01 00:00:00", "2026-12-02 00:00:00"),
+            ).fetchall()
+        )
+        assert "USING COVERING INDEX ix_agent_runs_budget_user" in user_plan
+        assert "SCAN agent_runs" not in user_plan
+
+        # Проверка имени CHECK без двойного префикса и FK ON DELETE RESTRICT.
+        msg_ddl_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages'"
+        ).fetchone()
+        assert msg_ddl_row is not None
+        msg_ddl = str(msg_ddl_row[0])
+        assert "ck_messages_user_author_not_null" in msg_ddl
+        assert "ck_messages_ck_messages_" not in msg_ddl
+        assert "ON DELETE RESTRICT" in msg_ddl
+
+        # Индекс истории сообщений сохранился после batch_alter_table на messages.
+        idx_rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()
+        indexes = {row[0] for row in idx_rows}
+        assert "ix_messages_dialog_role_created_id" in indexes
+        assert "ix_dialogs_project_activity_id" in indexes

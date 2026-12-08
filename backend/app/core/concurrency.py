@@ -1,7 +1,7 @@
 """Примитивы конкурентности уровня процесса (per-user блокировки, apply_draft и LLM)."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -18,6 +18,8 @@ class RuntimeLocks:
     llm_semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
     argon2_semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
     shielded_tasks: set[asyncio.Task[Any]] = field(default_factory=set)
+    # Монотонное время (loop.time()), до которого слот провайдера отдыхает после отмены/429.
+    llm_cooldown_until: float = 0.0
 
     def get_user_lock(self, user_id: str) -> asyncio.Lock:
         """Возвращает или лениво создаёт блокировку для указанного пользователя."""
@@ -42,6 +44,7 @@ class RuntimeLocks:
                 message="Предыдущий запрос пользователя ещё выполняется, повторите чуть позже",
                 status_code=429,
                 headers={"Retry-After": "2"},
+                details={"accepted": False},
             )
         await lock.acquire()
         try:
@@ -49,3 +52,33 @@ class RuntimeLocks:
         finally:
             lock.release()
             self.release_user_lock(user_id, lock)
+
+
+async def track_shielded[T](
+    locks: RuntimeLocks,
+    coro: Coroutine[Any, Any, T],
+    *,
+    on_finally: Callable[[], None] | None = None,
+) -> T:
+    """Выполняет корутину под asyncio.shield и регистрирует задачу для дренирования при shutdown."""
+    try:
+        task: asyncio.Task[T] = asyncio.create_task(coro)
+    except BaseException:
+        coro.close()
+        if on_finally is not None:
+            on_finally()
+        raise
+
+    locks.shielded_tasks.add(task)
+
+    def _finalize(done_task: asyncio.Task[T]) -> None:
+        locks.shielded_tasks.discard(done_task)
+        try:
+            if not done_task.cancelled():
+                done_task.exception()
+        finally:
+            if on_finally is not None:
+                on_finally()
+
+    task.add_done_callback(_finalize)
+    return await asyncio.shield(task)
