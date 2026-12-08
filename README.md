@@ -54,7 +54,7 @@ flowchart LR
 ### Запланировано к защите MVP (19 декабря)
 
 - **Полное покрытие 10 требований кейса, 17 экранов Figma `0:1` и спецификации `320:3`:**
-  - **Волна 1.2 (`8–9.12`):** код, тесты (`129`), конфиг `deploy/docker-compose.yml` (`LLM_PROVIDER=gigachat`, `GIGACHAT_MODEL=GigaChat-2-Pro`) и live `in-process` eval-срез (`GigaChat-2-Pro` `4/4 PASS` по `E01, E02, E04, E08`, `repair_triggered=False` против `3/4` у `GigaChat-3-Ultra`) готовы на `dev/backend`; для финала гейта `9.12` остаются VPS-приёмка `2` участников по API и 4 нагрузочных прогона `3 / 7 / 15–21` акк. (`evaluate_gate_912`);
+  - **Волна 1.2 (`8–9.12`):** код, тесты (`129`), конфиг `deploy/docker-compose.yml` (`LLM_PROVIDER=gigachat`, `GIGACHAT_MODEL=GigaChat-2-Pro`) и live `in-process` eval-срез (`GigaChat-2-Pro` `4/4 PASS` по `E01, E02, E04, E08`, `repair_triggered=False` против `3/4` у `GigaChat-3-Ultra`) влиты в `main` (`PR #68–#69`); VPS-приёмка `2` участников по API и `4` нагрузочных прогона `3 / 7 / 15–21` акк. (`evaluate_gate_912`) перенесены на конец Волны 2 (после Backend API Freeze `11.12`, перед пилотом);
   - **Волна 2 (`10–13.12`, Backend API Freeze `11.12` → привязка UI `11–13.12`):** предметные модули и режимы ИИ-тренера (`Lean Canvas` `92:422`, `User Story Map` `92:632`, проведение и синтез исследований `materials` + `research_analysis`, `Бэклог` `92:842` + `executor: human|agent` + `AgentBrief` + `upsert_items`, `Спринты` `92:1052` + расчёт ёмкости + план с ИИ-агентами и встречи `Daily / Demo / Retro`), последующая стыковка React + Vite SPA с замороженным `/api/v1` на VPS до заморозки **`13.12`** и апробация в **Волне 3 (`14–18.12`)** на `>= 3` командах по `5–7` человек (`>= 80%`).
 
 ### Развитие после 19 декабря (Post-MVP)

@@ -5,7 +5,12 @@
 
 ## 1. Подготовка внешнего `.env` на VPS
 
-Создайте файл окружения **вне Git-репозитория** (например, `/etc/dreamforge/prod.env` или скопируйте шаблон из [backend/.env.example](../backend/.env.example) в `deploy/.env` — оба варианта игнорируются `.gitignore` и `.dockerignore`, **не коммитьте `.env`**):
+Создайте файл окружения **вне Git-репозитория** (например, `/etc/dreamforge/prod.env` или скопируйте шаблон из [backend/.env.example](../backend/.env.example) в `deploy/.env` — оба варианта игнорируются `.gitignore` и `.dockerignore`, **не коммитьте `.env`**).
+
+Предварительно разместите на хосте VPS файл корневого сертификата Минцифры (`Root + Sub CA`, формат PEM, **строго вне Git**) по пути `/etc/ssl/certs/russian_trusted_root_ca.pem` (либо укажите свой путь в `GIGACHAT_CA_HOST_PATH`).
+
+> [!IMPORTANT]
+> Если файл сертификата по пути `GIGACHAT_CA_HOST_PATH` отсутствует на хосте, Docker создаст вместо него пустой каталог при bind-mount, и `backend` упадёт на старте (`validate_gigachat_ca_bundle` требует существующий файл даже при `LLM_PROVIDER=mock`). Для резервного `mock`-стенда без сертификата Минцифры задайте `LLM_PROVIDER=mock` и укажите существующий на хосте файл, например `GIGACHAT_CA_HOST_PATH=/etc/ssl/certs/ca-certificates.crt`.
 
 ```bash
 # Сгенерируйте уникальный JWT_SECRET (>= 32 байт без заглушек change-me-*)
@@ -16,13 +21,20 @@ openssl rand -hex 32
 
 ```dotenv
 LLM_ENV=prod
-LLM_PROVIDER=mock
+LLM_PROVIDER=gigachat
 JWT_SECRET=<сгенерированный_секрет_минимум_32_байта>
 JWT_EXPIRE_HOURS=24
 
 DREAMFORGE_DOMAIN=<vps-ip>.sslip.io
 CADDY_BIND_HOST=0.0.0.0
 CORS_ORIGINS=https://<vps-ip>.sslip.io
+
+# Живой GigaChat PERS (обязательно для LLM_PROVIDER=gigachat):
+GIGACHAT_AUTH_KEY=<ключ_авторизации_GigaChat_PERS>
+GIGACHAT_SCOPE=GIGACHAT_API_PERS
+GIGACHAT_MODEL=GigaChat-2-Pro
+GIGACHAT_CA_HOST_PATH=/etc/ssl/certs/russian_trusted_root_ca.pem
+GIGACHAT_CA_BUNDLE=/etc/ssl/certs/russian_trusted_root_ca.pem
 
 # Обязательно включите на публичном VPS до подключения живой LLM (инвайт и/или домены):
 REGISTRATION_INVITE_CODE=<секретный_код_команды>
@@ -34,6 +46,8 @@ AUTH_LOGIN_RATE_LIMIT_PER_MIN=20
 TRAINER_MESSAGE_RATE_LIMIT_PER_MIN=30
 
 LLM_TURN_DEADLINE_S=60
+LLM_QUEUE_WAIT_CAP_S=10.0
+LLM_MAX_TOKENS=1500
 STALE_RUN_SECONDS=75
 MAX_BODY_SIZE_BYTES=1048576
 AUTH_ARGON2_MAX_CONCURRENCY=1
@@ -57,6 +71,11 @@ set -euo pipefail
 ENV_FILE=/etc/dreamforge/prod.env
 COMPOSE="docker compose --env-file ${ENV_FILE} -f deploy/docker-compose.yml"
 TS=$(date -u +%Y%m%dT%H%M%SZ)
+
+# 0. Preflight-проверка CA-файла на хосте (до сборки и старта, чтобы Docker не создал каталог)
+CA_HOST_PATH=$(grep -E '^GIGACHAT_CA_HOST_PATH=' "${ENV_FILE}" | tail -n1 | cut -d= -f2- || true)
+CA_HOST_PATH="${CA_HOST_PATH:-/etc/ssl/certs/russian_trusted_root_ca.pem}"
+test -f "${CA_HOST_PATH}" || { echo "FAIL: не найден файл CA на хосте: ${CA_HOST_PATH}"; exit 1; }
 
 # 1. Зафиксируйте тег текущего рабочего образа backend и метаданные отката до пересборки
 BACKEND_TAG=$($COMPOSE config --images | grep -E '(^|[-_/])backend(:|$)' | head -n1)
