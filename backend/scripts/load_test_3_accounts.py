@@ -34,11 +34,17 @@ _MAX_SETUP_RETRIES = 8
 
 _MODE_TURN_CONFIG: dict[TrainerMode, tuple[str, str | None]] = {
     "research_plan": ("Уточни гипотезы по материалу M01", "hypotheses"),
+    "research_analysis": (
+        "Проанализируй материал M01 и сформируй выводы исследования",
+        None,
+    ),
     "ikr": (
         "Сформулируй 1-й уровень ИКР (самообслуживание) по материалу M01",
         "level_1_self_service",
     ),
     "smarter": ("Сформулируй измеримую цель SMARTER по материалу M01", "measurable"),
+    "canvas": ("Добавь пункт в блок problem Lean Canvas по материалу M01", "problem"),
+    "story_map": ("Добавь пользовательскую задачу в User Story Map по материалу M01", "roles"),
     "general": ("Обсуди ключевые наблюдения по материалу M01 без черновика", None),
 }
 

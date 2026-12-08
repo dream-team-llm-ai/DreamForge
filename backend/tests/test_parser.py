@@ -1183,6 +1183,18 @@ def test_live_gigachat_prompt_and_envelope_ratchet() -> None:
     assert 'active_field="hypotheses"' in rp_prompt
     assert 'scope="field"' in rp_prompt
 
+    ra_prompt = load_mode_prompt("research_analysis")
+    assert 'artifact_type="research_analysis"' in ra_prompt
+    assert 'scope="full"' in ra_prompt
+
+    canvas_prompt = load_mode_prompt("canvas")
+    assert 'artifact_type="canvas"' in canvas_prompt
+    assert 'scope="field"' in canvas_prompt
+
+    usm_prompt = load_mode_prompt("story_map")
+    assert 'artifact_type="story_map"' in usm_prompt
+    assert 'scope="field"' in usm_prompt
+
     # Воспроизведение живого сбоя GigaChat-2-Pro E01 (пустой reply, неверный draft).
     bad_payload = {
         "mode": "research_plan",
@@ -1212,3 +1224,859 @@ def test_live_gigachat_prompt_and_envelope_ratchet() -> None:
     details_dump = json.dumps(exc_info.value.details, ensure_ascii=False)
     assert "Текст фрагмента" not in details_dump
     assert "hypothesis" not in details_dump
+
+
+def test_wave2_material_schemas_and_utc_normalization() -> None:
+    """Проверяет MaterialCreate/MaterialUpdate/MaterialOut для Wave 2.1 и совместимость."""
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from pydantic import ValidationError
+
+    from app.schemas.material import MaterialCreate, MaterialOut, MaterialUpdate
+
+    compat = MaterialCreate.model_validate(
+        {
+            "code": "M01",
+            "title": "  Заметка  ",
+            "kind": "survey",
+            "content": "Ответы респондентов",
+        }
+    )
+    assert compat.kind == "survey"
+    assert compat.status == "conducted"
+    assert compat.title == "Заметка"
+
+    planned_empty = MaterialCreate(
+        title="План интервью", kind="interview", status="planned", content=""
+    )
+    assert planned_empty.content == ""
+    assert planned_empty.conducted_at is None
+
+    with pytest.raises(ValidationError):
+        MaterialCreate(title="Плохой", status="planned", conducted_at=datetime.now(UTC))
+
+    with pytest.raises(ValidationError):
+        MaterialCreate(title="Пустой", status="conducted", content="   ")
+
+    tz_plus5 = timezone(timedelta(hours=5))
+    aware = MaterialCreate(
+        title="Опрос",
+        kind="survey",
+        status="conducted",
+        content="Данные",
+        conducted_at=datetime(2026, 12, 9, 10, 0, tzinfo=tz_plus5),
+    )
+    assert aware.conducted_at is not None
+    assert aware.conducted_at.tzinfo == UTC
+    assert aware.conducted_at.hour == 5
+
+    update_schema = MaterialUpdate.model_json_schema()
+    for fname in ("title", "kind", "status", "content", "conducted_at", "plan_action_ref"):
+        assert "default" not in update_schema["properties"][fname]
+    for nn_field in ("title", "kind", "status", "content"):
+        with pytest.raises(ValidationError):
+            MaterialUpdate.model_validate({nn_field: None})
+    explicit_null = MaterialUpdate.model_validate({"conducted_at": None, "plan_action_ref": None})
+    assert "conducted_at" in explicit_null.model_fields_set
+    assert "plan_action_ref" in explicit_null.model_fields_set
+    with pytest.raises(ValidationError):
+        MaterialUpdate.model_validate({"code": "M99"})
+
+    out = MaterialOut.model_validate(
+        {
+            "id": "m1",
+            "project_id": "p1",
+            "code": "R01",
+            "title": "Опрос",
+            "kind": "survey",
+            "status": "conducted",
+            "conducted_at": datetime(2026, 12, 9, 5, 0),
+            "plan_action_ref": "act_1",
+            "created_by": "u1",
+            "content": "Текст",
+            "created_at": datetime(2026, 12, 9, 4, 0, tzinfo=UTC),
+        }
+    )
+    assert out.conducted_at is not None
+    assert out.conducted_at.tzinfo == UTC
+
+
+def test_wave2_new_artifact_schemas_and_statuses() -> None:
+    """Проверяет CanvasData, StoryMapData, ResearchAnalysisData, DoS-лимиты и research_plan."""
+    from app.schemas.artifact import compute_artifact_status, validate_artifact_data
+
+    # 1. Canvas (92:422): пустые дефолты, запрет open_questions и дублей id, статусы.
+    empty_canvas = validate_artifact_data("canvas", {})
+    assert len(empty_canvas) == 9
+    assert compute_artifact_status("canvas", empty_canvas) == "not_started"
+    assert (
+        compute_artifact_status("canvas", {"problem": [{"id": "c_p1", "text": "   "}]})
+        == "not_started"
+    )
+    assert (
+        compute_artifact_status("canvas", {"problem": [{"id": "c_p1", "text": "Боль"}]})
+        == "in_progress"
+    )
+    full_canvas = validate_artifact_data(
+        "canvas",
+        {key: [{"id": f"id_{key}", "text": f"Значение {key}"}] for key in empty_canvas},
+    )
+    assert compute_artifact_status("canvas", full_canvas) == "done"
+
+    for bad_canvas in (
+        {"open_questions": ["?"]},
+        {"problem": [{"id": "", "text": "x"}]},
+        {"problem": [{"id": "dup", "text": "a"}, {"id": "dup", "text": "b"}]},
+    ):
+        with pytest.raises(AppError) as canvas_exc:
+            validate_artifact_data("canvas", bad_canvas)
+        assert canvas_exc.value.status_code == 422
+
+    # 2. Story Map (92:632): дефолты, глобальная уникальность id, >500 узлов, связный путь.
+    empty_usm = validate_artifact_data("story_map", {})
+    assert empty_usm == {"roles": []}
+    assert (
+        compute_artifact_status(
+            "story_map",
+            {
+                "roles": [
+                    {
+                        "id": "r1",
+                        "name": "",
+                        "goals": [
+                            {
+                                "id": "g1",
+                                "title": "",
+                                "tasks": [{"id": "t1", "title": ""}],
+                            }
+                        ],
+                    }
+                ]
+            },
+        )
+        == "not_started"
+    )
+    # Несвязный путь (роль 1 без задач + роль 2 без имени с задачей) != done.
+    disconnected_usm = {
+        "roles": [
+            {"id": "r1", "name": "Студент", "goals": []},
+            {
+                "id": "r2",
+                "name": "",
+                "goals": [{"id": "g1", "title": "Цель", "tasks": [{"id": "t1", "title": "Шаг"}]}],
+            },
+        ]
+    }
+    assert compute_artifact_status("story_map", disconnected_usm) == "in_progress"
+    connected_usm = validate_artifact_data(
+        "story_map",
+        {
+            "roles": [
+                {
+                    "id": "r1",
+                    "name": "Студент",
+                    "goals": [
+                        {
+                            "id": "g1",
+                            "title": "Найти подписки",
+                            "tasks": [{"id": "t1", "title": "Импорт выписки"}],
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+    assert compute_artifact_status("story_map", connected_usm) == "done"
+
+    with pytest.raises(AppError) as dup_usm_exc:
+        validate_artifact_data(
+            "story_map",
+            {
+                "roles": [
+                    {
+                        "id": "r1",
+                        "name": "A",
+                        "goals": [
+                            {"id": "g_same", "title": "G1", "tasks": []},
+                            {"id": "g_same", "title": "G2", "tasks": []},
+                        ],
+                    }
+                ]
+            },
+        )
+    assert dup_usm_exc.value.status_code == 422
+
+    # > 500 доменных сущностей отклоняются до тяжёлого Pydantic-разбора.
+    bloated_usm = {
+        "roles": [
+            {
+                "id": f"r{ri}",
+                "name": "R",
+                "goals": [
+                    {
+                        "id": f"g{ri}_{gi}",
+                        "title": "G",
+                        "tasks": [{"id": f"t{ri}_{gi}_{ti}", "title": "T"} for ti in range(25)],
+                    }
+                    for gi in range(2)
+                ],
+            }
+            for ri in range(10)
+        ]
+    }  # 10 + 20 + 500 = 530 > 500
+    with pytest.raises(AppError) as dos_exc:
+        validate_artifact_data("story_map", bloated_usm)
+    assert dos_exc.value.status_code == 422
+
+    # 3. research_analysis: пустые дефолты, ignore id/verdict, опциональные hypothesis_verdicts.
+    empty_ra = validate_artifact_data("research_analysis", {})
+    assert compute_artifact_status("research_analysis", empty_ra) == "not_started"
+    assert (
+        compute_artifact_status(
+            "research_analysis",
+            {
+                "summary": "",
+                "findings": [{"id": "f1", "text": "", "cited_source_ids": []}],
+                "hypothesis_verdicts": [
+                    {"hypothesis": "", "verdict": "unverified", "evidence": ""}
+                ],
+                "next_actions": [""],
+            },
+        )
+        == "not_started"
+    )
+    done_ra = validate_artifact_data(
+        "research_analysis",
+        {
+            "summary": "Вывод по интервью",
+            "findings": [{"id": "f1", "text": "Факт", "cited_source_ids": ["M01"]}],
+            "next_actions": ["Обновить SMARTER"],
+        },
+    )
+    assert compute_artifact_status("research_analysis", done_ra) == "done"
+
+    # 4. research_plan (92:212): гипотезы необязательны при [], но пустая заглушка != done.
+    mandatory_5 = {
+        "goals": ["Понять потери"],
+        "research_questions": ["Где теряются подписки?"],
+        "target_audience": "Студенты",
+        "action_plan": [{"action": "Интервью", "deadline": "10.12", "owner": "Анна"}],
+        "expected_results": "Топ-3 боли",
+    }
+    assert compute_artifact_status("research_plan", {**mandatory_5, "hypotheses": []}) == "done"
+    blank_hyp = {
+        "statement": "",
+        "verification_method": "",
+        "success_criterion": "",
+        "status": "unverified",
+    }
+    assert (
+        compute_artifact_status("research_plan", {**mandatory_5, "hypotheses": [blank_hyp]})
+        == "in_progress"
+    )
+    filled_hyp = {
+        "statement": "Студенты забывают",
+        "verification_method": "5 интервью",
+        "success_criterion": ">= 3 из 5",
+    }
+    assert (
+        compute_artifact_status(
+            "research_plan", {**mandatory_5, "hypotheses": [filled_hyp, blank_hyp]}
+        )
+        == "in_progress"
+    )
+    assert compute_artifact_status("research_plan", {"hypotheses": [blank_hyp]}) == "not_started"
+
+
+def test_wave2_overview_needs_review_and_llm_base_defaults() -> None:
+    """Проверяет чистый расчёт needs_review, build_project_overview и дефолты LLMRequest."""
+    from datetime import UTC, datetime
+
+    from app.schemas.project import (
+        ArtifactSnapshot,
+        build_project_overview,
+        build_related_artifacts_summary,
+        compute_needs_review_map,
+    )
+
+    t0 = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
+    t1 = datetime(2026, 12, 9, 10, 5, tzinfo=UTC)
+    t2_naive = datetime(2026, 12, 9, 10, 10)  # намеренно naive для проверки нормализации UTC
+
+    # Пропущенный research_analysis не гасит max от research_plan -> smarter, но сам False.
+    snapshots = [
+        ArtifactSnapshot("ikr", "done", 2, t0),
+        ArtifactSnapshot("research_plan", "done", 1, t2_naive),
+        ArtifactSnapshot("research_analysis", "not_started", 0, t1),
+        ArtifactSnapshot("smarter", "done", 1, t1),
+        ArtifactSnapshot("canvas", "in_progress", 1, t2_naive),
+    ]
+    nr = compute_needs_review_map(snapshots)
+    assert nr["ikr"] is False
+    assert nr["research_plan"] is False
+    assert nr["research_analysis"] is False
+    assert nr["smarter"] is True
+    # Равный timestamp (t2 == t2) -> False.
+    assert nr["canvas"] is False
+    assert nr["story_map"] is False
+
+    summary = build_related_artifacts_summary(snapshots, exclude_mode="canvas")
+    assert [row["module"] for row in summary] == ["ikr", "research_plan", "smarter"]
+    assert summary[2]["needs_review"] is True
+
+    ov = build_project_overview(
+        project_id="p1",
+        title="Проект",
+        onboarding_completed=True,
+        onboarding_json={"needs_idea_help": False},
+        snapshots=snapshots,
+    )
+    assert [(p.done, p.total) for p in ov.phases] == [(2, 2), (1, 3), (0, 2)]
+    assert ov.phases[1].modules[0].needs_review is True
+    assert ov.current_stage == "canvas"
+    assert ov.project_status == "in_progress"
+
+    ov_help = build_project_overview(
+        project_id="p1",
+        title="Проект",
+        onboarding_completed=True,
+        onboarding_json={"needs_idea_help": True},
+        snapshots=[],
+    )
+    assert ov_help.current_stage == "general"
+    assert ov_help.project_status == "not_started"
+    assert ov_help.recommended_step == "Разобрать идею"
+
+    cat = MaterialCatalogItem(code="M01", title="T", kind="note", chars=10)
+    assert cat.status == "conducted"
+    req = LLMRequest(project_id="p1", dialog_id="d1", mode="canvas", user_message="hi")
+    assert req.related_artifacts_summary == []
+
+
+def test_wave2_canvas_diff_guard_and_version_zero() -> None:
+    """Проверяет Canvas (92:422): version=0, len==1 защиту id и 502 без KeyError."""
+    # 1. version=0 с scope="field" проходит с пустыми дефолтами остальных 8 блоков.
+    v0_env = parse_and_validate_envelope(
+        raw_text=_envelope_json(
+            {
+                "mode": "canvas",
+                "draft": {
+                    "artifact_type": "canvas",
+                    "scope": "field",
+                    "target_field": "problem",
+                    "target_label": "Проблема",
+                    "summary": "Первый пункт проблемы",
+                    "patch": {"problem": [{"id": "c_p1", "text": "Забытые подписки"}]},
+                },
+            }
+        ),
+        requested_mode="canvas",
+        read_source_codes=set(),
+        current_artifact_data={},
+    )
+    assert v0_env.draft is not None
+
+    current_one = {"problem": [{"id": "c_p1", "text": "Забытые подписки"}]}
+    # 2. len(old) == 1: добавление при сохранении c_p1 проходит.
+    appended = parse_and_validate_envelope(
+        raw_text=_envelope_json(
+            {
+                "mode": "canvas",
+                "draft": {
+                    "artifact_type": "canvas",
+                    "scope": "field",
+                    "target_field": "problem",
+                    "target_label": "Проблема",
+                    "summary": "Вторая проблема",
+                    "patch": {
+                        "problem": [
+                            {"id": "c_p1", "text": "Забытые подписки"},
+                            {"id": "c_p2", "text": "Скрытые автосписания"},
+                        ]
+                    },
+                },
+            }
+        ),
+        requested_mode="canvas",
+        read_source_codes=set(),
+        current_artifact_data=current_one,
+    )
+    assert len(appended.draft.patch["problem"]) == 2  # type: ignore[union-attr]
+
+    # 3. len(old) == 1: [A] -> [B, C] (подмена id A) блокируется (502).
+    with pytest.raises(AppError) as rename_exc:
+        parse_and_validate_envelope(
+            raw_text=_envelope_json(
+                {
+                    "mode": "canvas",
+                    "draft": {
+                        "artifact_type": "canvas",
+                        "scope": "field",
+                        "target_field": "problem",
+                        "target_label": "Проблема",
+                        "summary": "Подмена id",
+                        "patch": {
+                            "problem": [
+                                {"id": "c_other", "text": "Другой"},
+                                {"id": "c_p2", "text": "Скрытые"},
+                            ]
+                        },
+                    },
+                }
+            ),
+            requested_mode="canvas",
+            read_source_codes=set(),
+            current_artifact_data=current_one,
+        )
+    assert rename_exc.value.status_code == 502
+    assert rename_exc.value.code == "LLM_INVALID_JSON"
+
+    # 4. Перестановка/удаление при len(old)==2 и ошибка схемы возвращают 502 (не KeyError).
+    current_two = {
+        "problem": [
+            {"id": "c_p1", "text": "Первая"},
+            {"id": "c_p2", "text": "Вторая"},
+        ]
+    }
+    for bad_patch in (
+        {"problem": [{"id": "c_p1", "text": "Первая"}]},
+        {"problem": [{"id": "c_p2", "text": "Вторая"}, {"id": "c_p1", "text": "Первая"}]},
+        {"problem": [{"id": "dup", "text": "1"}, {"id": "dup", "text": "2"}]},
+    ):
+        with pytest.raises(AppError) as bad_exc:
+            parse_and_validate_envelope(
+                raw_text=_envelope_json(
+                    {
+                        "mode": "canvas",
+                        "draft": {
+                            "artifact_type": "canvas",
+                            "scope": "field",
+                            "target_field": "problem",
+                            "target_label": "Проблема",
+                            "summary": "Ошибка",
+                            "patch": bad_patch,
+                        },
+                    }
+                ),
+                requested_mode="canvas",
+                read_source_codes=set(),
+                current_artifact_data=current_two,
+            )
+        assert bad_exc.value.status_code == 502
+        assert bad_exc.value.code == "LLM_INVALID_JSON"
+
+
+def test_wave2_story_map_recursive_diff_guard() -> None:
+    """Проверяет рекурсивный diff-гард USM (roles -> goals -> tasks) при len(roles)==1."""
+    base_usm: dict[str, Any] = {
+        "roles": [
+            {
+                "id": "r1",
+                "name": "Студент",
+                "goals": [
+                    {
+                        "id": "g1",
+                        "title": "Найти подписки",
+                        "tasks": [
+                            {
+                                "id": "t1",
+                                "title": "Загрузить выписку",
+                                "short_description": "Старое описание",
+                                "description": "",
+                                "expected_result": "",
+                            },
+                            {
+                                "id": "t2",
+                                "title": "Отфильтровать списания",
+                                "short_description": "По сумме",
+                                "description": "",
+                                "expected_result": "",
+                            },
+                        ],
+                    },
+                    {
+                        "id": "g2",
+                        "title": "Отключить ненужное",
+                        "tasks": [{"id": "t3", "title": "Перейти к отмене"}],
+                    },
+                ],
+            }
+        ]
+    }
+
+    # 1. Правка скалярного поля одной задачи t1 (при len(roles)==1 и сохранении соседей) проходит.
+    edited = copy.deepcopy(base_usm)
+    edited["roles"][0]["goals"][0]["tasks"][0]["short_description"] = "Импорт CSV за месяц"
+    ok_env = parse_and_validate_envelope(
+        raw_text=_envelope_json(
+            {
+                "mode": "story_map",
+                "draft": {
+                    "artifact_type": "story_map",
+                    "scope": "field",
+                    "target_field": "roles",
+                    "target_label": "Карта историй",
+                    "summary": "Уточнил задачу t1",
+                    "patch": edited,
+                },
+            }
+        ),
+        requested_mode="story_map",
+        read_source_codes=set(),
+        current_artifact_data=base_usm,
+    )
+    assert ok_env.draft is not None
+
+    # 2. Удаление соседней задачи t2, удаление цели g2, перестановка и правка 2 задач -> 502.
+    del_task = copy.deepcopy(base_usm)
+    del_task["roles"][0]["goals"][0]["tasks"].pop(1)
+
+    del_goal = copy.deepcopy(base_usm)
+    del_goal["roles"][0]["goals"].pop(1)
+
+    reorder_goals = copy.deepcopy(base_usm)
+    reorder_goals["roles"][0]["goals"].reverse()
+
+    two_edits = copy.deepcopy(base_usm)
+    two_edits["roles"][0]["goals"][0]["tasks"][0]["title"] = "Новое t1"
+    two_edits["roles"][0]["goals"][0]["tasks"][1]["title"] = "Новое t2"
+
+    invalid_schema = {"roles": [{"id": "", "name": "R", "goals": []}]}
+
+    for bad_usm in (del_task, del_goal, reorder_goals, two_edits, invalid_schema):
+        with pytest.raises(AppError) as usm_exc:
+            parse_and_validate_envelope(
+                raw_text=_envelope_json(
+                    {
+                        "mode": "story_map",
+                        "draft": {
+                            "artifact_type": "story_map",
+                            "scope": "field",
+                            "target_field": "roles",
+                            "target_label": "Карта историй",
+                            "summary": "Невалидная правка",
+                            "patch": bad_usm,
+                        },
+                    }
+                ),
+                requested_mode="story_map",
+                read_source_codes=set(),
+                current_artifact_data=base_usm,
+            )
+        assert usm_exc.value.status_code == 502
+        assert usm_exc.value.code == "LLM_INVALID_JSON"
+
+
+def test_wave2_research_analysis_source_and_quote_validation() -> None:
+    """Проверяет коды Mxx/Rxx в research_analysis на первом и повторном (scope='field') ходах."""
+    m01_slice = "Студент теряет 399 ₽ на забытых подписках каждый месяц."
+    r02_slice = "Четверо из пяти не замечают автопродление в выписке."
+
+    # 1. Первый ход: cited M01 прочитан и процитирован -> PASS.
+    turn1 = parse_and_validate_envelope(
+        raw_text=_envelope_json(
+            {
+                "mode": "research_analysis",
+                "cited_source_ids": ["M01"],
+                "evidence_quotes": [{"source_id": "M01", "quote": "забытых подписках"}],
+                "draft": {
+                    "artifact_type": "research_analysis",
+                    "scope": "full",
+                    "target_field": None,
+                    "target_label": None,
+                    "summary": "Первый вывод",
+                    "patch": {
+                        "summary": "Студенты забывают отменять подписки",
+                        "findings": [
+                            {"id": "fnd_01", "text": "Потери по 399 ₽", "cited_source_ids": ["M01"]}
+                        ],
+                        "hypothesis_verdicts": [
+                            {
+                                "hypothesis": "Теряют деньги",
+                                "verdict": "confirmed",
+                                "evidence": "Подтверждено в M01",
+                            }
+                        ],
+                        "next_actions": ["Уточнить SMARTER"],
+                    },
+                },
+            }
+        ),
+        requested_mode="research_analysis",
+        read_source_codes={"M01"},
+        read_source_slices={"M01": m01_slice},
+        current_artifact_data={},
+    )
+    assert turn1.draft is not None
+
+    # 2. Непрочитанный R02 в findings или hypothesis_verdicts.evidence -> 400 SOURCE_NOT_IN_PROJECT.
+    with pytest.raises(AppError) as unread_exc:
+        parse_and_validate_envelope(
+            raw_text=_envelope_json(
+                {
+                    "mode": "research_analysis",
+                    "draft": {
+                        "artifact_type": "research_analysis",
+                        "scope": "field",
+                        "target_field": "hypothesis_verdicts",
+                        "target_label": "Вердикты",
+                        "summary": "Без чтения R02",
+                        "patch": {
+                            "hypothesis_verdicts": [
+                                {"hypothesis": "H1", "verdict": "confirmed", "evidence": "R02"}
+                            ]
+                        },
+                    },
+                }
+            ),
+            requested_mode="research_analysis",
+            read_source_codes=set(),
+            read_source_slices={},
+            current_artifact_data={},
+        )
+    assert unread_exc.value.status_code == 400
+    assert unread_exc.value.code == "SOURCE_NOT_IN_PROJECT"
+
+    # 3. Прочитанный M01 указан в findings, но отсутствует в envelope.cited_source_ids -> 502.
+    with pytest.raises(AppError) as unquoted_exc:
+        parse_and_validate_envelope(
+            raw_text=_envelope_json(
+                {
+                    "mode": "research_analysis",
+                    "draft": {
+                        "artifact_type": "research_analysis",
+                        "scope": "field",
+                        "target_field": "findings",
+                        "target_label": "Выводы",
+                        "summary": "Без цитаты в конверте",
+                        "patch": {
+                            "findings": [
+                                {"id": "fnd_01", "text": "Факт", "cited_source_ids": ["M01"]}
+                            ]
+                        },
+                    },
+                }
+            ),
+            requested_mode="research_analysis",
+            read_source_codes={"M01"},
+            read_source_slices={"M01": m01_slice},
+            current_artifact_data={},
+        )
+    assert unquoted_exc.value.status_code == 502
+    assert unquoted_exc.value.code == "LLM_INVALID_JSON"
+
+    # 4. Ход 2 (P0 regression!): в current_artifact_data уже есть fnd_01 с M01,
+    #    а в текущем ходе M01 не читался:
+    #    (а) правка next_actions вообще без чтения источников -> PASS;
+    existing_ra = copy.deepcopy(turn1.draft.patch)
+    next_actions_env = parse_and_validate_envelope(
+        raw_text=_envelope_json(
+            {
+                "mode": "research_analysis",
+                "draft": {
+                    "artifact_type": "research_analysis",
+                    "scope": "field",
+                    "target_field": "next_actions",
+                    "target_label": "Следующие шаги",
+                    "summary": "Добавлен шаг",
+                    "patch": {"next_actions": ["Уточнить SMARTER", "Проверить Canvas"]},
+                },
+            }
+        ),
+        requested_mode="research_analysis",
+        read_source_codes=set(),
+        read_source_slices={},
+        current_artifact_data=existing_ra,
+    )
+    assert next_actions_env.draft is not None
+
+    #    (б) добавление fnd_02 по R02 при сохранении старого fnd_01(M01) -> PASS!
+    findings_turn2 = parse_and_validate_envelope(
+        raw_text=_envelope_json(
+            {
+                "mode": "research_analysis",
+                "cited_source_ids": ["R02"],
+                "evidence_quotes": [{"source_id": "R02", "quote": "не замечают автопродление"}],
+                "draft": {
+                    "artifact_type": "research_analysis",
+                    "scope": "field",
+                    "target_field": "findings",
+                    "target_label": "Выводы",
+                    "summary": "Добавлен вывод по R02",
+                    "patch": {
+                        "findings": [
+                            {
+                                "id": "fnd_01",
+                                "text": "Потери по 399 ₽",
+                                "cited_source_ids": ["M01"],
+                            },
+                            {
+                                "id": "fnd_02",
+                                "text": "Скрытое списание",
+                                "cited_source_ids": ["R02"],
+                            },
+                        ]
+                    },
+                },
+            }
+        ),
+        requested_mode="research_analysis",
+        read_source_codes={"R02"},
+        read_source_slices={"R02": r02_slice},
+        current_artifact_data=existing_ra,
+    )
+    assert findings_turn2.draft is not None
+
+    # 5. Ошибка схемы research_analysis возвращает 502 (без KeyError).
+    with pytest.raises(AppError) as schema_exc:
+        parse_and_validate_envelope(
+            raw_text=_envelope_json(
+                {
+                    "mode": "research_analysis",
+                    "draft": {
+                        "artifact_type": "research_analysis",
+                        "scope": "field",
+                        "target_field": "findings",
+                        "target_label": "Выводы",
+                        "summary": "Ошибка схемы",
+                        "patch": {"findings": [{"id": "", "text": "x"}]},
+                    },
+                }
+            ),
+            requested_mode="research_analysis",
+            read_source_codes=set(),
+            current_artifact_data={},
+        )
+    assert schema_exc.value.status_code == 502
+    assert schema_exc.value.code == "LLM_INVALID_JSON"
+
+
+def test_wave2_prompts_related_summary_material_status_and_budget_reset() -> None:
+    """Проверяет related_artifacts_summary, status в каталоге, новые промпты и сброс в Step 3."""
+    from app.llm.prompts import load_mode_prompt, load_system_prompt
+
+    # 1. system-v2.1.txt статичен и содержит get_project_overview() + все 6 artifact_type.
+    load_system_prompt.cache_clear()
+    load_mode_prompt.cache_clear()
+    sys_prompt = load_system_prompt()
+    assert "get_project_overview()" in sys_prompt
+    for art_type in ("ikr", "research_plan", "research_analysis", "smarter", "canvas", "story_map"):
+        assert f'"{art_type}"' in sys_prompt
+
+    # 2. Новые режимные промпты canvas, story_map и research_analysis загружаются и непусты.
+    canvas_prompt = load_mode_prompt("canvas")
+    assert "open_questions" in canvas_prompt
+    assert "92:422" in canvas_prompt or "9 " in canvas_prompt or "блоков" in canvas_prompt
+    assert "{id, text}" in canvas_prompt or ("id" in canvas_prompt and "text" in canvas_prompt)
+
+    usm_prompt = load_mode_prompt("story_map")
+    assert "roles" in usm_prompt and "goals" in usm_prompt and "tasks" in usm_prompt
+    assert "id" in usm_prompt
+
+    ra_prompt = load_mode_prompt("research_analysis")
+    for required_tok in (
+        "summary",
+        "findings",
+        "hypothesis_verdicts",
+        "next_actions",
+        "get_materials",
+    ):
+        assert required_tok in ra_prompt
+
+    # 3. build_initial_messages добавляет status в available_materials и однострочный summary.
+    summary_input = [
+        {
+            "module": "ikr",
+            "status": "done",
+            "version": 2,
+            "needs_review": False,
+            "extra_secret": "drop\nme",
+        },
+        {
+            "module": "research_plan",
+            "status": "in_progress",
+            "version": 1,
+            "needs_review": True,
+        },
+    ]
+    req = LLMRequest(
+        project_id="p1",
+        dialog_id="d1",
+        mode="general",
+        user_message="Подскажи следующий шаг",
+        available_materials=[
+            MaterialCatalogItem(
+                code="M01",
+                title="Интервью 1",
+                kind="interview",
+                chars=420,
+                status="conducted",
+            ),
+            MaterialCatalogItem(
+                code="R01",
+                title="Опрос будущий",
+                kind="survey",
+                chars=0,
+                status="planned",
+            ),
+        ],
+        related_artifacts_summary=summary_input,
+    )
+    msgs = build_initial_messages(req, nonce="nonce-w2-1")
+    assert msgs[0] == {"role": "system", "content": sys_prompt}
+    ctx_text = msgs[-1]["content"]
+
+    # Проверяем однострочный заголовок related_artifacts_summary вне UNTRUSTED_DATA.
+    summary_lines = [
+        line for line in ctx_text.splitlines() if line.startswith("related_artifacts_summary: ")
+    ]
+    assert len(summary_lines) == 1
+    parsed_summary = json.loads(summary_lines[0].removeprefix("related_artifacts_summary: "))
+    assert parsed_summary == [
+        {"module": "ikr", "status": "done", "version": 2, "needs_review": False},
+        {"module": "research_plan", "status": "in_progress", "version": 1, "needs_review": True},
+    ]
+    assert "extra_secret" not in summary_lines[0]
+
+    # Проверяем наличие status в каталоге available_materials.
+    assert '"status": "conducted"' in ctx_text
+    assert '"status": "planned"' in ctx_text
+
+    # 4. Step 3 каскада 16k сбрасывает related_artifacts_summary в [] при нехватке бюджета.
+    # Конструируем запрос, где Step 1-2 и сжатие description/onboarding/current_artifact не уложат
+    # его в жёсткий лимит, а сброс длинной строки related_artifacts_summary до [] уложит.
+    long_summary = [
+        {
+            "module": f"ikr_{idx}",
+            "status": "done",
+            "version": idx,
+            "needs_review": True,
+        }
+        for idx in range(1, 30)
+    ]
+    budget_req = LLMRequest(
+        project_id="p1",
+        dialog_id="d1",
+        mode="smarter",
+        user_message="Уточни цель",
+        related_artifacts_summary=long_summary,
+    )
+    budget_msgs = build_initial_messages(budget_req, nonce="nonce-budget")
+    base_len = len(json.dumps({"messages": budget_msgs, "functions": []}, ensure_ascii=False))
+    # Целевой потолок меньше base_len с длинной summary, но больше размера после сброса в [].
+    target_cap = base_len - 120
+    completion_req = ChatCompletionRequest(messages=budget_msgs, session_id="p1:d1")
+    budget_res = enforce_input_budget(
+        completion_req,
+        max_chars=target_cap,
+        nonce="nonce-budget",
+    )
+    assert budget_res.trimmed is True
+    assert budget_res.payload_chars <= target_cap
+    assert completion_req.messages[0] == {"role": "system", "content": sys_prompt}
+    reset_lines = [
+        line
+        for line in completion_req.messages[-1]["content"].splitlines()
+        if line.startswith("related_artifacts_summary:")
+    ]
+    assert reset_lines == ["related_artifacts_summary: []"]

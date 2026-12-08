@@ -123,7 +123,10 @@
             "enum": [
               "ikr",
               "research_plan",
-              "smarter"
+              "research_analysis",
+              "smarter",
+              "canvas",
+              "story_map"
             ],
             "title": "Module Type",
             "type": "string"
@@ -281,7 +284,10 @@
                 "enum": [
                   "ikr",
                   "research_plan",
-                  "smarter"
+                  "research_analysis",
+                  "smarter",
+                  "canvas",
+                  "story_map"
                 ],
                 "type": "string"
               },
@@ -320,7 +326,10 @@
                 "enum": [
                   "ikr",
                   "research_plan",
-                  "smarter"
+                  "research_analysis",
+                  "smarter",
+                  "canvas",
+                  "story_map"
                 ],
                 "type": "string"
               },
@@ -372,7 +381,10 @@
                 "enum": [
                   "ikr",
                   "research_plan",
-                  "smarter"
+                  "research_analysis",
+                  "smarter",
+                  "canvas",
+                  "story_map"
                 ],
                 "type": "string"
               },
@@ -474,7 +486,10 @@
             "enum": [
               "ikr",
               "research_plan",
-              "smarter"
+              "research_analysis",
+              "smarter",
+              "canvas",
+              "story_map"
             ],
             "title": "Artifact Type",
             "type": "string"
@@ -673,7 +688,10 @@
               "general",
               "ikr",
               "research_plan",
-              "smarter"
+              "research_analysis",
+              "smarter",
+              "canvas",
+              "story_map"
             ],
             "title": "Mode",
             "type": "string"
@@ -684,7 +702,10 @@
                 "enum": [
                   "ikr",
                   "research_plan",
-                  "smarter"
+                  "research_analysis",
+                  "smarter",
+                  "canvas",
+                  "story_map"
                 ],
                 "type": "string"
               },
@@ -775,11 +796,23 @@
         "type": "object"
       },
       "MaterialCreate": {
-        "description": "Запрос на добавление заметки или транскрипта интервью в проект.",
+        "description": "Запрос на добавление материала проекта (extra='ignore' для совместимости тестов).",
         "properties": {
+          "conducted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conducted At"
+          },
           "content": {
+            "default": "",
             "maxLength": 100000,
-            "minLength": 1,
             "title": "Content",
             "type": "string"
           },
@@ -787,9 +820,31 @@
             "default": "note",
             "enum": [
               "note",
-              "interview"
+              "interview",
+              "survey"
             ],
             "title": "Kind",
+            "type": "string"
+          },
+          "plan_action_ref": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Action Ref"
+          },
+          "status": {
+            "default": "conducted",
+            "enum": [
+              "planned",
+              "conducted"
+            ],
+            "title": "Status",
             "type": "string"
           },
           "title": {
@@ -800,18 +855,29 @@
           }
         },
         "required": [
-          "title",
-          "content"
+          "title"
         ],
         "title": "MaterialCreate",
         "type": "object"
       },
       "MaterialOut": {
-        "description": "Сохранённый материал проекта с серверным кодом Mxx/Rxx.",
+        "description": "Сохранённый материал проекта с серверным кодом Mxx/Rxx и метаданными проведения.",
         "properties": {
           "code": {
             "title": "Code",
             "type": "string"
+          },
+          "conducted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conducted At"
           },
           "content": {
             "title": "Content",
@@ -822,6 +888,17 @@
             "title": "Created At",
             "type": "string"
           },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -829,13 +906,34 @@
           "kind": {
             "enum": [
               "note",
-              "interview"
+              "interview",
+              "survey"
             ],
             "title": "Kind",
             "type": "string"
           },
+          "plan_action_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Action Ref"
+          },
           "project_id": {
             "title": "Project Id",
+            "type": "string"
+          },
+          "status": {
+            "default": "conducted",
+            "enum": [
+              "planned",
+              "conducted"
+            ],
+            "title": "Status",
             "type": "string"
           },
           "title": {
@@ -853,6 +951,66 @@
           "created_at"
         ],
         "title": "MaterialOut",
+        "type": "object"
+      },
+      "MaterialUpdate": {
+        "additionalProperties": false,
+        "description": "Частичное обновление материала проекта (extra='forbid', non-null защита).",
+        "properties": {
+          "conducted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conducted At"
+          },
+          "content": {
+            "maxLength": 100000,
+            "title": "Content",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "note",
+              "interview",
+              "survey"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "plan_action_ref": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Action Ref"
+          },
+          "status": {
+            "enum": [
+              "planned",
+              "conducted"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "title": "MaterialUpdate",
         "type": "object"
       },
       "OnboardingOut": {
@@ -918,6 +1076,11 @@
           "key": {
             "title": "Key",
             "type": "string"
+          },
+          "needs_review": {
+            "default": false,
+            "title": "Needs Review",
+            "type": "boolean"
           },
           "status": {
             "enum": [
@@ -1106,8 +1269,19 @@
         "type": "object"
       },
       "ProjectOverviewOut": {
-        "description": "Вычисляемый обзор проекта с тремя фазами и рекомендованным шагом.",
+        "description": "Вычисляемый обзор проекта с тремя фазами, статусом и рекомендованным шагом.",
         "properties": {
+          "current_stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Stage"
+          },
           "onboarding_completed": {
             "title": "Onboarding Completed",
             "type": "boolean"
@@ -1121,6 +1295,16 @@
           },
           "project_id": {
             "title": "Project Id",
+            "type": "string"
+          },
+          "project_status": {
+            "default": "not_started",
+            "enum": [
+              "not_started",
+              "in_progress",
+              "completed"
+            ],
+            "title": "Project Status",
             "type": "string"
           },
           "recommended_step": {
@@ -1250,7 +1434,10 @@
               "general",
               "ikr",
               "research_plan",
-              "smarter"
+              "research_analysis",
+              "smarter",
+              "canvas",
+              "story_map"
             ],
             "title": "Mode",
             "type": "string"
@@ -1424,7 +1611,10 @@
               "general",
               "ikr",
               "research_plan",
-              "smarter"
+              "research_analysis",
+              "smarter",
+              "canvas",
+              "story_map"
             ],
             "title": "Mode",
             "type": "string"
@@ -3086,7 +3276,10 @@
               "enum": [
                 "ikr",
                 "research_plan",
-                "smarter"
+                "research_analysis",
+                "smarter",
+                "canvas",
+                "story_map"
               ],
               "title": "Module",
               "type": "string"
@@ -3264,7 +3457,10 @@
               "enum": [
                 "ikr",
                 "research_plan",
-                "smarter"
+                "research_analysis",
+                "smarter",
+                "canvas",
+                "story_map"
               ],
               "title": "Module",
               "type": "string"
@@ -5053,6 +5249,191 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/materials/{material_id}": {
+      "patch": {
+        "description": "Частично обновляет метаданные, статус проведения или текст материала.",
+        "operationId": "materials_patch_material",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "material_id",
+            "required": true,
+            "schema": {
+              "title": "Material Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MaterialUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaterialOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Некорректный запрос"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Ошибка аутентификации"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Доступ запрещён"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Ресурс не найден"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Метод не разрешён"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Конфликт состояния или версии"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Превышен размер тела запроса"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Ошибка валидации входных данных"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Сервис перегружен, повторите позже",
+            "headers": {
+              "Retry-After": {
+                "description": "Рекомендуемая задержка перед повтором запроса в секундах",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Внутренняя ошибка сервера"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Ошибка внешнего провайдера LLM"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Превышен таймаут ответа LLM"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Patch Material",
+        "tags": [
+          "materials"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/members": {
       "get": {
         "description": "Возвращает список участников проекта.",
@@ -5587,7 +5968,10 @@
               "enum": [
                 "ikr",
                 "research_plan",
-                "smarter"
+                "research_analysis",
+                "smarter",
+                "canvas",
+                "story_map"
               ],
               "title": "Module",
               "type": "string"
