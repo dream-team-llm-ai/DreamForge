@@ -43,7 +43,7 @@
 - **Backend (`@Gupkagrop`, доверенный контур и код `app/agent/`):**
   - задаёт `project_id`, `dialog_id` и `owner_id` строго из JWT/БД (**никогда** из аргументов модели), проверяет права на каждом вызове инструмента и ограничивает выдачу;
   - держит `httpx.AsyncClient` с CA Минцифры (`Root` + `Sub CA`, без `verify=False`), OAuth `:9443`, `Semaphore(1)`, общий дедлайн **`60 с`** (единое число по замерам `PERS-spike`), **`GIGACHAT_CANCEL_COOLDOWN_SEC = 2.0`**, короткие SQLite WAL транзакции (`BEGIN IMMEDIATE`);
-  - хранит `agent_runs`, `agent_steps`, `ai_call_logs`, `ai_drafts` (`base_revisions_json`) и выполняет атомарный HITL `apply` с проверкой ревизий (`409 DRAFT_STALE`).
+  - хранит `agent_runs`, `ai_drafts` (`base_revisions_json`) и трассировку `agent_steps` в `messages.meta_json` (+ JSON-логи; отдельные таблицы `agent_steps`/`ai_call_logs` — Post-MVP) и выполняет атомарный HITL `apply` с проверкой ревизий (`409 DRAFT_STALE`).
 - **AI-инженер (`@salkaroo`, поведение агента, промпты v2.1 и eval):**
   - согласует отказ от `LangChain` / `gigachat` SDK на этапе PERS и гибридный протокол инструментов;
   - утверждает каталог инструментов, их описания и `few_shot_examples` (для русскоязычного `GigaChat`);
@@ -58,8 +58,8 @@
 | `get_materials(source_ids, max_chars_per_source)` | `source_ids: ["M01"]` (`1–3` кода из каталога), лимит `300–1800` симв. (дефолт `1300`) | **Волна 1 (`6–9.12`)** | Читает фрагменты материалов текущего проекта (в nonce). Возвращает `status: "ok" \| "empty"`, `missing_ids` и фиксирует точный текстовый срез (`slice`) для последующей проверки цитаты. |
 | `get_artifact(stage)` | `stage: "ikr" \| "research_plan" \| "research_analysis" \| "smarter" \| "canvas" \| "story_map"` | **Волна 1 (`ikr`, `research_plan`, `smarter`) → Волна 2 (`canvas`, `story_map`, `research_analysis`)** | Загружает полный SSOT-артефакт другого этапа PDLC проекта (в nonce-обёртке). |
 | `get_project_overview()` | Без аргументов | **Волна 2, Шаг 2.1 (`10.12`)** | Возвращает сводку прогресса 7 модулей маршрута (включая вычисляемые `needs_review` по `artifacts.updated_at` вдоль цепочки `ikr → research_plan → research_analysis → smarter → canvas → story_map`, `current_stage` и `project_status`) и размер/состав команды (`5–7` чел.). |
-| `list_backlog()` | Без аргументов *(опц. фильтр по статусу)* | **Волна 2 (`10–13.12`)** | Возвращает актуальные задачи `backlog_items` с ID, ревизией, приоритетом, статусом, оценками и `executor`. |
-| `get_sprint(sprint_id?)` | `sprint_id?: str` *(по умолчанию активный спринт)* | **Волна 2 (`12–13.12`)** | Возвращает целевой/активный спринт, привязанные `sprint_items`, детерминированную сводку ёмкости и недавние записи `team_reviews`. |
+| `list_backlog()` | Без аргументов *(опц. фильтр по статусу)* | **Волна 2 (backend `11.12`; UI `11–13.12`)** | Возвращает актуальные задачи `backlog_items` с ID, ревизией, приоритетом, статусом, оценками и `executor`. |
+| `get_sprint(sprint_id?)` | `sprint_id?: str` *(по умолчанию активный спринт)* | **Волна 2 (backend `11.12`; UI `11–13.12`)** | Возвращает целевой/активный спринт, привязанные `sprint_items`, детерминированную сводку ёмкости и недавние записи `team_reviews`. |
 | `validate_draft(candidate)` | Локальная детерминированная проверка (**без LLM**) | **Обязателен** | Проверяет Pydantic-схему, `cited_source_ids ⊆ read_sources`, нормализованное вхождение `evidence_quotes[].quote` строго в **переданный модели срез материала** (NFC + пробелы/переносы, без `ё`/`е` и fuzzy), **diff-гард списков**, существование ID задач и ёмкость спринта. |
 | `search_materials(query, limit)` | `query: str` (`2–120` симв.), `limit: 1–3` | **Post-MVP (после 19.12)** | Полнотекстовый/векторный поиск по материалам через SQLite `FTS5` / `pgvector` (на пилоте 19.12 агент использует коды из `available_materials` и `get_materials`). |
 
@@ -79,7 +79,7 @@
 
 | Вариант стека | Где применим | Фактические ограничения и риски (по первоисточникам на 12.2026) |
 |---|---|---|
-| **1. Тонкий `AgentRunner` (~350 строк) поверх `httpx==0.29.0`** *(выбран на Этап 1 PERS и базовый путь)* | **Прямой Sber GigaChat PERS** (и простой переход на Cloud.ru через `LLMProvider`) | Минимум зависимостей, чистая поддержка Python 3.12 и 3.14 (`fastapi>=0.165.0`, `pydantic>=2.14.0` против PEP 649), полный контроль над `Semaphore(1)`, `retries=0` в транспорте, `functions_state_id`, префиксным кэшем `X-Session-ID` и точным логом `ai_call_logs`. |
+| **1. Тонкий `AgentRunner` (~350 строк) поверх `httpx==0.29.0`** *(выбран на Этап 1 PERS и базовый путь)* | **Прямой Sber GigaChat PERS** (и простой переход на Cloud.ru через `LLMProvider`) | Минимум зависимостей, чистая поддержка Python 3.12 и 3.14 (`fastapi>=0.165.0`, `pydantic>=2.14.0` против PEP 649), полный контроль над `Semaphore(1)`, `retries=0` в транспорте, `functions_state_id`, префиксным кэшем `X-Session-ID` и наблюдаемой трассировкой `agent_runs` / `messages.meta_json` / JSON-логов. |
 | **2. Официальный `gigachat` SDK (`0.2.4`) / `LangGraph` + `langchain-gigachat`** *(только к Финалу при сложных графах)* | Сценарии со сложными ветвлениями и серверными checkpointer-состояниями после перехода с PERS | `gigachat 0.2.4` ограничен Python 3.10–3.13 на PyPI (`pydantic.v1` дефект `#89` на 3.14); `langchain-gigachat` имеет открытые баги structured output (`#73`, `#39`), не поддерживает `tool_choice="any"`; `max_retries=2` SDK конфликтует с `Semaphore(1)`; `gigachat 0.2.4` использует `httpx2` (несовместимый по типам `SSLContext`/`Timeout` с `httpx`); `langgraph-checkpoint-redis` жёстко требует `<3.14`. **Не тащить в этап PERS.** |
 | **3. `PydanticAI` (`2.78.0`) + `pydantic-evals`** *(опциональный кандидат к Финалу на Cloud.ru)* | Этап 2 после миграции на **Cloud.ru** (`OpenAICompatibleProvider`) | На PERS отсутствует встроенный провайдер OAuth `:9443` + `functions_state_id`, используется `httpx2`, а вложенные ретраи способны умножаться (`N × F × M × K`). Автономный **`pydantic-evals`** ставится без `pydantic-ai` и подходит для Evals сразу. |
 | **4. `CrewAI` / `AutoGen`** *(исключены)* | Мультиагентные роли с независимым параллелизмом | На однопоточном `PERS` (`Semaphore(1)`) мультиагентность умножает задержку и сбои без полезного эффекта. |
@@ -129,7 +129,7 @@
 
 ## 3. Провайдеры LLM, подключение и лимиты
 
-*(В Stage 1 провайдер `mock` работает через `services/trainer.py` + `llm/parser.py`; единый шлюз `llm/gateway.py` и `AgentRunner` подключаются в **Волне 1 (`6–9.12`)**.)*
+*(В Stage 1 провайдер `mock` работал через `services/trainer.py` + `llm/parser.py`; в **Волне 1.2 (`PR #68` в `main`)** подключены единый шлюз `llm/gateway.py`, `GigaChatProvider` и `AgentRunner`.)*
 
 | Провайдер (`LLM_PROVIDER`) | Где используется | Модель и особенности подключения | Конкурентность и надёжность |
 |---|---|---|---|
@@ -154,9 +154,9 @@
 | `canvas` | Экран `Lean Canvas` (`92:422`) | **Волна 2 (`10–11.12`)** | 9 блоков Lean Canvas как упорядоченные списки `{id, text}` без `open_questions` (`target_kind="artifact"`) |
 | `research_analysis` | Компактная вкладка «Материалы и анализ» *(проведение + синтез)* | **Волна 2 (`10–11.12`)** | Организация/проведение исследований (`materials`) + синтез выводов, вердикты гипотез и следующие шаги с проверяемыми цитатами (`target_kind="artifact"`) |
 | `story_map` | Экран `User Story Map` (канон `92:632`; **`294:684` исключён**) | **Волна 2 (`10–11.12`)** | Иерархия `roles[] → goals[] → tasks[]` с детальной панелью выбранной задачи (`target_kind="artifact"`) |
-| `backlog` | Экран `Бэклог` (`92:842`) | **Волна 2 (`10–13.12`)** | Таблица задач (`executor: human\|agent`, `AgentBrief`) + AI `upsert_items` строго по `id`+ревизии с предупреждением о дубле (`target_kind="backlog"`) |
-| `sprint` | Экран `Планирование спринта` (`92:1052`) | **Волна 2 (`12–13.12`)** | Цель, сроки, численная доступность команды, `sprint_items`, план реализации с ИИ-агентами, DoD, детерминированная ёмкость (`target_kind="sprint"`) |
-| `team_review` | Компактная вкладка «Встречи команды (Daily / Demo / Retro)» | **Волна 2 (`12–13.12`)** | Проведение `Daily`, `Demo` и `Retro`: прогресс, блокеры, обратная связь, шаги улучшения (`target_kind="team_review"`) |
+| `backlog` | Экран `Бэклог` (`92:842`) | **Волна 2 (backend `11.12`; UI `11–13.12`)** | Таблица задач (`executor: human\|agent`, `AgentBrief`) + AI `upsert_items` строго по `id`+ревизии с предупреждением о дубле (`target_kind="backlog"`) |
+| `sprint` | Экран `Планирование спринта` (`92:1052`) | **Волна 2 (backend `11.12`; UI `11–13.12`)** | Цель, сроки, численная доступность команды, `sprint_items`, план реализации с ИИ-агентами, DoD, детерминированная ёмкость (`target_kind="sprint"`) |
+| `team_review` | Компактная вкладка «Встречи команды (Daily / Demo / Retro)» | **Волна 2 (backend `11.12`; UI `11–13.12`)** | Проведение `Daily`, `Demo` и `Retro`: прогресс, блокеры, обратная связь, шаги улучшения (`target_kind="team_review"`) |
 
 *(Требование 10 — **команды `5–7` человек** (`project_members`) — реализуется на инфраструктурном уровне в **Волне 1 (`6–9.12`)** и обеспечивает совместную работу во всех 10 режимах.)*
 
@@ -360,7 +360,7 @@
 | Период | Проверяемые режимы и сценарии | Критерий прохождения |
 |---|---|---|
 | **Stage 1 + Волна 1.1 (`dev/backend`, готово)** | `general`, `ikr`, `research_plan`, `smarter` (`MockLLMProvider`, `29` операций API, `12` таблиц/Alembic, команды `5–7`, `320:3` workspace, `first-message`, Security Hardening `S1–S4` ч.1) | `72 pytest` + `Hurl smoke 10/10` + `ruff` + `mypy --strict` + `alembic check` |
-| **Волна 1 (`6–9.12`, чисто backend/AI)** | **E01, E02, E04, E08, E09, E10, API-часть E11 (`first-message` + смена инструмента)** + членство `5–7` чел. + Alembic + нагрузка `3 / 7 / 15–21` акк. | Код/тесты (`129`) и **Доказательство №1** (`run_evals.py --provider gigachat`: **`GigaChat-2-Pro` `4/4 PASS`**, `repair_triggered=False` vs `GigaChat-3-Ultra` `3/4`) влиты в `main` (`PR #68`); для финала `9.12` остаются VPS-приёмка `2` участников и нагрузка `3 / 7 / 15–21` (`evaluate_gate_912`) |
+| **Волна 1 (`6–9.12`, чисто backend/AI)** | **E01, E02, E04, E08, E09, E10, API-часть E11 (`first-message` + смена инструмента)** + членство `5–7` чел. + Alembic + нагрузка `3 / 7 / 15–21` акк. | Код/тесты (`129`) и **Доказательство №1** (`run_evals.py --provider gigachat`: **`GigaChat-2-Pro` `4/4 PASS`**, `repair_triggered=False` vs `GigaChat-3-Ultra` `3/4`) влиты в `main` (`PR #68`); VPS-приёмка `2` участников и нагрузка `3 / 7 / 15–21` (`evaluate_gate_912`, Доказательства №2–№3) перенесены на конец Волны 2 (после Backend API Freeze `11.12`, перед пилотом `14–18.12`) |
 | **Волна 2 (`10–13.12`, гейт `13.12`)** | **10–11.12 (API/LLM до заморозки API `11.12`):** `canvas` (`92:422`), `story_map` (`92:632`), `research_analysis`, `backlog` (`upsert_items`/`AgentBrief`), `sprint`, `team_review` + 5 уточнений Шага 2.1 (`needs_review`, `related_artifacts_summary`, `current_stage`/`project_status`, опциональные гипотезы `research_plan`, тест рестарта SQLite) → **11–13.12 (стыковка с frontend + E2E):** полный прогон **`E01–E12`** (`run_evals.py` + браузер) и **E12** (`5–7` чел. + 6 разделов `320:3`) | Сначала API/LLM-прогон по всем 10 режимам через `run_evals.py` (`11.12`), затем браузерная приёмка матрицы `10 требований × 17 фреймов × 6 разделов 320:3` на VPS, фактический счёт на `k` прогонах, 0 открытых блокеров на `13.12` |
 | **Волна 3 (`14–18.12`) → `19.12`** | Пилот на `>= 3` командах по `5–7` человек на маркированном релизе + репетиция/restore `18.12` | Собраны числители/знаменатели по 3 метрикам кейса (`>= 80%`) и доказательства живых прогонов |
 
