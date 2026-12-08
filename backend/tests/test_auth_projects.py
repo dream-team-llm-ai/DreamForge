@@ -367,7 +367,7 @@ async def test_onboarding_and_overview_phase_transitions(
     assert [(p["done"], p["total"]) for p in ov3_data["phases"]] == [(2, 2), (0, 3), (0, 2)]
     assert ov3_data["recommended_step"] != ov2_data["recommended_step"]
 
-    # Завершаем smarter -> Phase 2: 1/3, recommended_step == "Уточнить цели проекта".
+    # Завершаем smarter -> Phase 2: 1/3, recommended_step == "Заполнить Lean Canvas".
     async with begin_immediate(app.state.session_factory) as session:
         session.add(
             Artifact(
@@ -386,7 +386,9 @@ async def test_onboarding_and_overview_phase_transitions(
     assert ov4.status_code == 200
     ov4_data = ov4.json()
     assert [(p["done"], p["total"]) for p in ov4_data["phases"]] == [(2, 2), (1, 3), (0, 2)]
-    assert ov4_data["recommended_step"] == "Уточнить цели проекта"
+    assert ov4_data["recommended_step"] == "Заполнить Lean Canvas"
+    assert ov4_data["current_stage"] == "canvas"
+    assert ov4_data["project_status"] == "in_progress"
 
     # Модули Phase 2 (canvas, story_map) и Phase 3 (backlog, sprint) всегда not_started.
     p2_statuses = {m["key"]: m["status"] for m in ov4_data["phases"][1]["modules"]}

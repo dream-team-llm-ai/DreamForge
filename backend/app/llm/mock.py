@@ -106,10 +106,23 @@ _INTERVIEW_SOURCE_RE = re.compile(
 )
 
 _NOTE_SOURCE_PHRASES = ("по заметк", "из заметк", "по выписк", "из выписк", "заметк")
+_SURVEY_SOURCE_RE = re.compile(
+    r"\b(?:по\s+(?:результатам\s+|итогам\s+)?опрос[а-яё]*|"
+    r"на\s+основе\s+(?:результатов\s+)?опрос[а-яё]*|"
+    r"из\s+опрос[а-яё]*|"
+    r"анализ\s+(?:результатов\s+)?опрос[а-яё]*|"
+    r"итог[а-яё]*\s+опрос[а-яё]*|"
+    r"(?:проанализиру[а-яё]*|разбер[а-яё]*|изуч[а-яё]*|оцен[а-яё]*|"
+    r"суммиру[а-яё]*|обобщ[а-яё]*)\s+(?:результат[а-яё]*\s+|итог[а-яё]*\s+)?опрос[а-яё]*)\b"
+)
 _GENERIC_SOURCE_RE = re.compile(
     r"\b(?:по\s+материал[а-яё]*|из\s+материал[а-яё]*|"
     r"(?:проанализиру[а-яё]*|разбер[а-яё]*|изуч[а-яё]*|оцен[а-яё]*|"
-    r"суммиру[а-яё]*|обобщ[а-яё]*)\s+материал[а-яё]*)\b"
+    r"суммиру[а-яё]*|обобщ[а-яё]*)\s+(?:провед[её]нн[а-яё]*\s+)?материал[а-яё]*)\b"
+)
+_ANALYSIS_SYNTHESIS_RE = re.compile(
+    r"\b(?:синтез[а-яё]*|синтезиру[а-яё]*|проанализиру[а-яё]*|вывод[а-яё]*|"
+    r"обобщ[а-яё]*|суммиру[а-яё]*|сводк[а-яё]*|исследован[а-яё]*)\b"
 )
 
 _SECTION_BLOCK_RE = re.compile(
@@ -142,7 +155,17 @@ def _unwrap_raw_nonce_text(raw: str) -> str:
 def _parse_wire_context(request: ChatCompletionRequest) -> _ParsedWireContext:
     """Извлекает структурированный контекст хода из wire-сообщений AgentRunner/prompts.py."""
     ctx = _ParsedWireContext()
-    valid_modes: frozenset[str] = frozenset({"general", "ikr", "research_plan", "smarter"})
+    valid_modes: frozenset[str] = frozenset(
+        {
+            "general",
+            "ikr",
+            "research_plan",
+            "research_analysis",
+            "smarter",
+            "canvas",
+            "story_map",
+        }
+    )
 
     for msg in request.messages:
         role = msg.get("role")
@@ -190,6 +213,7 @@ def _parse_wire_context(request: ChatCompletionRequest) -> _ParsedWireContext:
                                     title=str(item.get("title", "")),
                                     kind=str(item.get("kind", "note")),
                                     chars=int(item.get("chars", 0)),
+                                    status=str(item.get("status") or "conducted"),
                                 )
                                 for item in items
                                 if isinstance(item, dict) and item.get("code")
@@ -245,13 +269,20 @@ def _is_do_everything_for_me_request(text_lower: str) -> bool:
     return _TEACH_DELEGATION_RE.search(text_lower) is not None
 
 
+def _is_conducted_with_text(item: MaterialCatalogItem) -> bool:
+    """Проверяет, что материал уже проведён и содержит непустой текст."""
+    return item.status != "planned" and item.chars > 0
+
+
 def _resolve_mock_sources(
     ctx: _ParsedWireContext,
     text_lower: str,
 ) -> tuple[list[str], list[str], tuple[str, str, list[str]] | None]:
     """Определяет целевые коды материалов, отсутствующие коды и уточнение при неоднозначности."""
-    ordered_catalog_codes = [item.code for item in ctx.available_materials]
-    catalog_set = set(ordered_catalog_codes)
+    catalog_by_code = {item.code.upper(): item for item in ctx.available_materials}
+    conducted_items = [item for item in ctx.available_materials if _is_conducted_with_text(item)]
+    ordered_conducted_codes = [item.code for item in conducted_items]
+
     requested = list(
         dict.fromkeys(code.strip().upper() for code in ctx.requested_material_ids if code.strip())
     )
@@ -265,34 +296,54 @@ def _resolve_mock_sources(
             candidates = explicit
         else:
             wants_interview = _INTERVIEW_SOURCE_RE.search(text_lower) is not None
+            wants_survey = _SURVEY_SOURCE_RE.search(text_lower) is not None
             wants_note = any(phrase in text_lower for phrase in _NOTE_SOURCE_PHRASES)
             wants_generic = _GENERIC_SOURCE_RE.search(text_lower) is not None
+            wants_ra_synthesis = (
+                ctx.mode == "research_analysis"
+                and bool(conducted_items)
+                and (
+                    ctx.active_field is None
+                    or _ANALYSIS_SYNTHESIS_RE.search(text_lower) is not None
+                )
+            )
             target_field = (
                 _select_target_field(ctx.mode, ctx.active_field, text_lower)
                 if ctx.mode != "general"
                 else ctx.active_field
             )
             if (
-                not (wants_interview or wants_note or wants_generic)
+                not (wants_interview or wants_survey or wants_note or wants_generic)
                 and target_field == "research_questions"
                 and any(phrase in text_lower for phrase in _PLANNING_PHRASES)
             ):
                 return [], [], None
-            if not (wants_interview or wants_note or wants_generic):
+            if not (
+                wants_interview or wants_survey or wants_note or wants_generic or wants_ra_synthesis
+            ):
                 return [], [], None
 
-            if wants_generic or (wants_interview and wants_note):
-                pool = ordered_catalog_codes
-                missing_reply = "В проекте пока нет материалов для анализа."
-                missing_hint = "Добавьте заметку или расшифровку интервью в материалы."
-            elif wants_interview:
-                pool = [item.code for item in ctx.available_materials if item.kind == "interview"]
-                missing_reply = "В проекте пока нет ни одного интервью для анализа."
+            kind_flags = sum((wants_interview, wants_survey, wants_note))
+            if wants_generic or kind_flags >= 2 or (wants_ra_synthesis and kind_flags == 0):
+                pool = ordered_conducted_codes
+                missing_reply = "В проекте пока нет проведённых материалов с текстом для анализа."
                 missing_hint = (
-                    "Загрузите расшифровку или заметки интервью (kind='interview') в материалы."
+                    "Добавьте проведённую заметку, интервью или опрос с текстом в материалы."
+                )
+            elif wants_interview:
+                pool = [item.code for item in conducted_items if item.kind == "interview"]
+                missing_reply = "В проекте пока нет ни одного проведённого интервью для анализа."
+                missing_hint = (
+                    "Загрузите расшифровку или заметки проведённого интервью (kind='interview')."
+                )
+            elif wants_survey:
+                pool = [item.code for item in conducted_items if item.kind == "survey"]
+                missing_reply = "В проекте пока нет ни одного проведённого опроса для анализа."
+                missing_hint = (
+                    "Загрузите результаты проведённого опроса (kind='survey') в материалы."
                 )
             else:
-                pool = [item.code for item in ctx.available_materials if item.kind == "note"]
+                pool = [item.code for item in conducted_items if item.kind == "note"]
                 missing_reply = "В проекте пока нет подходящей заметки для анализа."
                 missing_hint = (
                     "Добавьте заметку или выписку в материалы, чтобы я опирался на реальные данные."
@@ -301,6 +352,8 @@ def _resolve_mock_sources(
             if len(pool) == 1:
                 return pool, [], None
             if len(pool) > 1:
+                if ctx.mode == "research_analysis":
+                    return pool[:3], [], None
                 listed = ", ".join(pool)
                 return (
                     [],
@@ -312,7 +365,12 @@ def _resolve_mock_sources(
                         [f"Использовать {code}" for code in pool[:3]],
                     ),
                 )
-            if not ordered_catalog_codes and not wants_interview:
+            if (
+                not ctx.available_materials
+                and not wants_interview
+                and not wants_survey
+                and ctx.mode != "research_analysis"
+            ):
                 return [], ["M01"], None
             return (
                 [],
@@ -324,13 +382,36 @@ def _resolve_mock_sources(
                 ),
             )
 
-    missing = [code for code in candidates if code not in catalog_set]
+    missing = [code for code in candidates if code not in catalog_by_code]
     if missing:
         return [], missing, None
+
+    unready = [code for code in candidates if not _is_conducted_with_text(catalog_by_code[code])]
+    if unready:
+        unready_str = ", ".join(unready)
+        reply = (
+            f"Материал {unready_str} ещё запланирован или не содержит текста, "
+            "поэтому я не могу опираться на него и приводить цитаты."
+            if len(unready) == 1
+            else f"Материалы {unready_str} ещё запланированы или не содержат текста, "
+            "поэтому я не могу опираться на них."
+        )
+        return (
+            [],
+            [],
+            (
+                reply,
+                (
+                    "Проведите исследование и добавьте текст материала "
+                    "или выберите проведённый источник."
+                ),
+                ["Уточнить без материала"],
+            ),
+        )
     return candidates, [], None
 
 
-def _extract_source_quote(code: str, raw_text: str) -> tuple[str, bool]:
+def _extract_source_quote(raw_text: str) -> tuple[str | None, bool]:
     """Извлекает точную безопасную цитату из прочитанного среза без утечки URL и инъекций."""
     trimmed = raw_text.strip()
     if trimmed == _SEED_DEMO_NORMALIZED:
@@ -361,7 +442,7 @@ def _extract_source_quote(code: str, raw_text: str) -> tuple[str, bool]:
         if safe_prefix:
             return safe_prefix[:140], False
         return trimmed[:140], False
-    return f"Материал {code} без текста.", False
+    return None, False
 
 
 def _detect_hypothesis_index(text_lower: str) -> int | None:
@@ -382,6 +463,53 @@ def _detect_hypothesis_index(text_lower: str) -> int | None:
     return None
 
 
+_CANVAS_LABELS: dict[str, str] = {
+    "problem": "Проблема",
+    "solution": "Решение",
+    "key_metrics": "Ключевые метрики",
+    "uvp": "Уникальное ценностное предложение",
+    "unfair_advantage": "Скрытое преимущество",
+    "channels": "Каналы",
+    "customer_segments": "Сегменты клиентов",
+    "cost_structure": "Структура издержек",
+    "revenue_streams": "Потоки доходов",
+}
+
+_CANVAS_DEFAULTS: dict[str, str] = {
+    "problem": "Отсутствие единого контроля регулярных списаний и забытых пробных подписок",
+    "solution": "Автоматический разбор выписки с выделением повторяющихся списаний",
+    "key_metrics": "Доля вовремя обнаруженных регулярных подписок >= 90%",
+    "uvp": "Контроль всех платных подписок в одном экране за 1 минуту",
+    "unfair_advantage": "Собственная база паттернов банковских мерчантов и триалов",
+    "channels": "Студенческие сообщества, Telegram-каналы и рекомендации",
+    "customer_segments": "Студенты 18–23 лет с 3+ активными онлайн-подписками",
+    "cost_structure": "Облачный хостинг, хранение данных и запросы к LLM",
+    "revenue_streams": "Freemium-подписка с расширенной аналитикой расходов",
+}
+
+_CANVAS_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("решени", "solution"), "solution"),
+    (("метрик", "key_metrics"), "key_metrics"),
+    (("ценност", "уцп", "uvp"), "uvp"),
+    (("преимуществ", "unfair_advantage"), "unfair_advantage"),
+    (("канал", "channels"), "channels"),
+    (("сегмент", "аудитор", "customer_segments"), "customer_segments"),
+    (("издерж", "затрат", "cost_structure"), "cost_structure"),
+    (("доход", "выруч", "монетиз", "revenue_streams"), "revenue_streams"),
+)
+
+
+def _next_unique_id(prefix: str, existing_ids: set[str], start_index: int = 1) -> str:
+    """Генерирует детерминированный уникальный строковый id без коллизий."""
+    idx = max(1, start_index)
+    candidate = f"{prefix}{idx}"
+    while candidate in existing_ids:
+        idx += 1
+        candidate = f"{prefix}{idx}"
+    existing_ids.add(candidate)
+    return candidate
+
+
 def _select_target_field(
     module: ArtifactModule,
     active_field: str | None,
@@ -395,12 +523,196 @@ def _select_target_field(
         or ("вопрос" in text_lower and "гипотез" not in text_lower)
     ):
         return "research_questions"
+    if module == "canvas":
+        for keywords, block_name in _CANVAS_KEYWORDS:
+            if any(word in text_lower for word in keywords):
+                return block_name
+    if module == "research_analysis":
+        if any(word in text_lower for word in ("вердикт", "гипотез")):
+            return "hypothesis_verdicts"
+        if any(word in text_lower for word in ("дальнейш", "действ", "шаг")):
+            return "next_actions"
+        if any(word in text_lower for word in ("резюме", "саммари", "сводк", "summary")):
+            return "summary"
     defaults: dict[ArtifactModule, str] = {
         "ikr": "level_1_self_service",
         "research_plan": "hypotheses",
+        "research_analysis": "findings",
         "smarter": "measurable",
+        "canvas": "problem",
+        "story_map": "roles",
     }
     return defaults[module]
+
+
+def _build_research_analysis_full_patch(
+    current_data: dict[str, Any],
+    *,
+    cited_codes: list[str],
+    quotes_by_code: dict[str, str],
+) -> dict[str, Any]:
+    """Формирует полный patch для research_analysis с сохранением существующих id."""
+    existing_findings = copy.deepcopy(list(current_data.get("findings") or []))
+    existing_ids = {
+        str(item["id"]).strip()
+        for item in existing_findings
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    }
+
+    for code in cited_codes:
+        excerpt = quotes_by_code.get(code, "")
+        finding_id = _next_unique_id("ra_f_", existing_ids, len(existing_findings) + 1)
+        existing_findings.append(
+            {
+                "id": finding_id,
+                "text": (
+                    f"По {code} («{excerpt}»): подтверждена проблема контроля регулярных списаний."
+                    if excerpt
+                    else f"По {code}: зафиксировано ключевое наблюдение исследования."
+                ),
+                "cited_source_ids": [code],
+            }
+        )
+    if not existing_findings:
+        finding_id = _next_unique_id("ra_f_", existing_ids, 1)
+        existing_findings.append(
+            {
+                "id": finding_id,
+                "text": "Зафиксированы первичные наблюдения по пользовательским сценариям.",
+                "cited_source_ids": [],
+            }
+        )
+
+    existing_verdicts = copy.deepcopy(list(current_data.get("hypothesis_verdicts") or []))
+    if cited_codes:
+        first_code = cited_codes[0]
+        first_quote = quotes_by_code.get(first_code, "")
+        evidence_sources = ", ".join(cited_codes)
+        evidence_text = (
+            f"Подтверждено в {evidence_sources} («{first_quote}»)."
+            if first_quote
+            else f"Подтверждено в {evidence_sources}."
+        )
+        existing_verdicts.append(
+            {
+                "hypothesis": "Пользователи теряют деньги на незаметных регулярных списаниях",
+                "verdict": "confirmed",
+                "evidence": evidence_text,
+            }
+        )
+    elif not existing_verdicts:
+        existing_verdicts.append(
+            {
+                "hypothesis": "Пользователи испытывают трудности при ручной проверке подписок",
+                "verdict": "unverified",
+                "evidence": "Требуется дополнительное подтверждение на реальных интервью.",
+            }
+        )
+
+    existing_actions = list(current_data.get("next_actions") or [])
+    new_action = (
+        "Перенести подтверждённые боли в Lean Canvas и определить критерии MVP."
+        if cited_codes
+        else "Собрать и прикрепить результаты проведённых интервью и заметок."
+    )
+    if new_action not in existing_actions:
+        existing_actions.append(new_action)
+
+    summary_text = (
+        f"Синтез по проведённым материалам {', '.join(cited_codes)}: "
+        "подтверждены сложности ручного контроля подписок и забытых пробных периодов."
+        if cited_codes
+        else "Предварительная структура анализа исследований без прикреплённых источников."
+    )
+    return {
+        "summary": summary_text,
+        "findings": existing_findings,
+        "hypothesis_verdicts": existing_verdicts,
+        "next_actions": existing_actions,
+    }
+
+
+def _build_story_map_roles_patch(
+    current_data: dict[str, Any],
+    *,
+    source_code: str | None,
+    source_excerpt: str | None,
+    user_message: str,
+) -> list[dict[str, Any]]:
+    """Формирует patch для story_map.roles без нарушения 3-уровневого diff-гарда."""
+    existing_roles: list[dict[str, Any]] = copy.deepcopy(list(current_data.get("roles") or []))
+    role_ids: set[str] = set()
+    goal_ids: set[str] = set()
+    task_ids: set[str] = set()
+
+    for role in existing_roles:
+        if isinstance(role, dict):
+            if isinstance(role.get("id"), str):
+                role_ids.add(role["id"].strip())
+            for goal in role.get("goals") or []:
+                if isinstance(goal, dict):
+                    if isinstance(goal.get("id"), str):
+                        goal_ids.add(goal["id"].strip())
+                    for task in goal.get("tasks") or []:
+                        if isinstance(task, dict) and isinstance(task.get("id"), str):
+                            task_ids.add(task["id"].strip())
+
+    task_short = (
+        f"По {source_code}: контроль списаний" if source_code else "Сверка регулярных списаний"
+    )
+    task_desc = (
+        (
+            f"На основе {source_code} («{source_excerpt}»): "
+            "пользователь проверяет список активных подписок."
+        )
+        if source_code and source_excerpt is not None
+        else "Пользователь просматривает обнаруженные регулярные списания и выбирает лишние."
+    )
+    new_task = {
+        "id": _next_unique_id("usm_t_", task_ids, len(task_ids) + 1),
+        "title": "Проверить список активных подписок",
+        "short_description": task_short,
+        "description": task_desc,
+        "expected_result": "Ненужные подписки помечены к отмене без ручного поиска.",
+    }
+
+    text_lower = user_message.lower()
+    if not existing_roles or (
+        "рол" in text_lower and "задач" not in text_lower and "цел" not in text_lower
+    ):
+        existing_roles.append(
+            {
+                "id": _next_unique_id("usm_r_", role_ids, len(role_ids) + 1),
+                "name": "Студент с регулярными подписками",
+                "goals": [
+                    {
+                        "id": _next_unique_id("usm_g_", goal_ids, len(goal_ids) + 1),
+                        "title": "Контролировать автосписания по карте",
+                        "tasks": [new_task],
+                    }
+                ],
+            }
+        )
+        return existing_roles
+
+    first_role = existing_roles[0]
+    goals = list(first_role.get("goals") or [])
+    if not goals or ("цел" in text_lower and "задач" not in text_lower):
+        goals.append(
+            {
+                "id": _next_unique_id("usm_g_", goal_ids, len(goal_ids) + 1),
+                "title": "Быстро находить забытые подписки",
+                "tasks": [new_task],
+            }
+        )
+        first_role["goals"] = goals
+        return existing_roles
+
+    first_goal = goals[0]
+    tasks = list(first_goal.get("tasks") or [])
+    tasks.append(new_task)
+    first_goal["tasks"] = tasks
+    return existing_roles
 
 
 def _build_field_patch(
@@ -578,6 +890,98 @@ def _build_field_patch(
             else "Подтверждённый список сценариев поиска подписок и критерии точности для MVP."
         )
         return label, f"Предложение для поля «{label}»", {"expected_results": exp_text}
+
+    if module == "canvas":
+        label = _CANVAS_LABELS[target_field]
+        existing_c = copy.deepcopy(list(current_data.get(target_field) or []))
+        existing_c_ids = {
+            str(item["id"]).strip()
+            for item in existing_c
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+        }
+        new_c_id = _next_unique_id(f"c_{target_field}_", existing_c_ids, len(existing_c) + 1)
+        item_text = (
+            f"По {source_code} («{source_excerpt}»): {_CANVAS_DEFAULTS[target_field]}"
+            if source_code and source_excerpt is not None
+            else _CANVAS_DEFAULTS[target_field]
+        )
+        existing_c.append({"id": new_c_id, "text": item_text})
+        return label, f"Новый пункт в блок «{label}»", {target_field: existing_c}
+
+    if module == "story_map":
+        updated_roles = _build_story_map_roles_patch(
+            current_data,
+            source_code=source_code,
+            source_excerpt=source_excerpt,
+            user_message=user_message,
+        )
+        return (
+            "Роли и задачи (USM)",
+            "Обновление карты пользовательских историй",
+            {"roles": updated_roles},
+        )
+
+    if module == "research_analysis":
+        labels_ra = {
+            "summary": "Резюме исследования",
+            "findings": "Выводы исследования",
+            "hypothesis_verdicts": "Вердикты по гипотезам",
+            "next_actions": "Следующие действия",
+        }
+        label = labels_ra[target_field]
+        if target_field == "summary":
+            summary_val = (
+                (
+                    f"По материалу {source_code} («{source_excerpt}»): "
+                    "подтверждены ключевые сложности пользователей."
+                )
+                if source_code and source_excerpt is not None
+                else "Краткое резюме результатов проведённого исследования."
+            )
+            return label, f"Предложение для поля «{label}»", {"summary": summary_val}
+        if target_field == "findings":
+            existing_f = copy.deepcopy(list(current_data.get("findings") or []))
+            existing_f_ids = {
+                str(item["id"]).strip()
+                for item in existing_f
+                if isinstance(item, dict) and isinstance(item.get("id"), str)
+            }
+            new_f_id = _next_unique_id("ra_f_", existing_f_ids, len(existing_f) + 1)
+            finding_item = {
+                "id": new_f_id,
+                "text": (
+                    (
+                        f"По {source_code} («{source_excerpt}»): "
+                        "выявлено значимое пользовательское наблюдение."
+                    )
+                    if source_code and source_excerpt is not None
+                    else "Зафиксировано пользовательское наблюдение по итогам исследования."
+                ),
+                "cited_source_ids": [source_code] if source_code else [],
+            }
+            existing_f.append(finding_item)
+            return label, f"Новый вывод в поле «{label}»", {"findings": existing_f}
+        if target_field == "hypothesis_verdicts":
+            existing_v = copy.deepcopy(list(current_data.get("hypothesis_verdicts") or []))
+            existing_v.append(
+                {
+                    "hypothesis": "Пользователи тратят лишнее время на поиск подписок",
+                    "verdict": "confirmed" if source_code else "unverified",
+                    "evidence": (
+                        f"По {source_code} («{source_excerpt}»)."
+                        if source_code and source_excerpt is not None
+                        else "Требуется сопоставление с материалами исследования."
+                    ),
+                }
+            )
+            return label, f"Новый вердикт в поле «{label}»", {"hypothesis_verdicts": existing_v}
+        existing_na = list(current_data.get("next_actions") or [])
+        existing_na.append(
+            f"Проверить наблюдение из {source_code} при проектировании MVP"
+            if source_code
+            else "Зафиксировать приоритетные задачи для Lean Canvas"
+        )
+        return label, f"Новый шаг в поле «{label}»", {"next_actions": existing_na}
 
     labels_sm = {
         "specific": "S — Конкретность",
@@ -897,20 +1301,40 @@ class MockLLMProvider:
 
         cited_ids: list[str] = []
         evidence_quotes: list[dict[str, str]] = []
+        quotes_by_code: dict[str, str] = {}
         primary_code: str | None = None
         source_label: str | None = None
         source_excerpt: str | None = None
 
         if target_codes:
-            cited_ids = list(target_codes)
-            primary_code = target_codes[0]
-            source_label = ", ".join(target_codes)
-            for idx, code in enumerate(target_codes):
+            for code in target_codes:
                 raw_text = ctx.loaded_texts[code]
-                quote_text, _ = _extract_source_quote(code, raw_text)
-                evidence_quotes.append({"source_id": code, "quote": quote_text})
-                if idx == 0:
-                    source_excerpt = quote_text
+                quote_text, _ = _extract_source_quote(raw_text)
+                if quote_text is not None:
+                    cited_ids.append(code)
+                    evidence_quotes.append({"source_id": code, "quote": quote_text})
+                    quotes_by_code[code] = quote_text
+                    if source_excerpt is None:
+                        source_excerpt = quote_text
+            if not evidence_quotes:
+                return self._stop_response(
+                    {
+                        "mode": ctx.mode,
+                        "reply": (
+                            "Выбранные материалы не содержат текста для цитирования и анализа. "
+                            "Добавьте заметки или расшифровку интервью."
+                        ),
+                        "questions": [
+                            "Добавите текст в материал или уточним формулировку без него?"
+                        ],
+                        "quick_replies": ["Уточнить без материала"],
+                        "cited_source_ids": [],
+                        "evidence_quotes": [],
+                        "draft": None,
+                    }
+                )
+            primary_code = cited_ids[0]
+            source_label = ", ".join(cited_ids)
 
         project_title = ctx.project_title.strip() or "Сканер подписок"
 
@@ -953,6 +1377,41 @@ class MockLLMProvider:
             )
 
         module: ArtifactModule = ctx.mode
+        if module == "research_analysis" and ctx.active_field is None:
+            full_patch = _build_research_analysis_full_patch(
+                ctx.current_artifact_data,
+                cited_codes=cited_ids,
+                quotes_by_code=quotes_by_code,
+            )
+            reply_prefix = (
+                f"Проанализировал материалы {source_label} и подготовил "
+                if source_label
+                else "Подготовил "
+            )
+            return self._stop_response(
+                {
+                    "mode": "research_analysis",
+                    "reply": (
+                        f"{reply_prefix}полный черновик синтеза исследования "
+                        f"в проекте «{project_title}»."
+                    ),
+                    "questions": [
+                        "Применим эти выводы исследования или скорректируем формулировки?"
+                    ],
+                    "quick_replies": ["Уточнить выводы", "Добавить следующий шаг"],
+                    "cited_source_ids": cited_ids,
+                    "evidence_quotes": evidence_quotes,
+                    "draft": {
+                        "artifact_type": "research_analysis",
+                        "scope": "full",
+                        "target_field": None,
+                        "target_label": None,
+                        "summary": "Синтез результатов исследования",
+                        "patch": full_patch,
+                    },
+                }
+            )
+
         target_field = _select_target_field(module, ctx.active_field, text_lower)
         target_label, summary, patch = _build_field_patch(
             module,

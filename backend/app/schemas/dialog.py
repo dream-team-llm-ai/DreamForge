@@ -8,7 +8,15 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.artifact import ArtifactModule
 
-TrainerMode = Literal["general", "ikr", "research_plan", "smarter"]
+TrainerMode = Literal[
+    "general",
+    "ikr",
+    "research_plan",
+    "research_analysis",
+    "smarter",
+    "canvas",
+    "story_map",
+]
 
 
 class EvidenceQuote(BaseModel):

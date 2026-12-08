@@ -26,6 +26,7 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
     ("PUT", "/api/v1/users/me/preferences"),
     ("GET", "/api/v1/projects/{project_id}/materials"),
     ("POST", "/api/v1/projects/{project_id}/materials"),
+    ("PATCH", "/api/v1/projects/{project_id}/materials/{material_id}"),
     ("GET", "/api/v1/projects/{project_id}/artifacts/{module}"),
     ("PUT", "/api/v1/projects/{project_id}/artifacts/{module}"),
     ("GET", "/api/v1/projects/{project_id}/dialogs"),
@@ -40,7 +41,7 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
 
 
 def test_openapi_matches_committed_snapshot(app: FastAPI) -> None:
-    """Проверяет актуальность contracts/openapi.json, ErrorResponse, Retry-After и 29 маршрутов."""
+    """Проверяет актуальность contracts/openapi.json, ErrorResponse, Retry-After и 30 маршрутов."""
     snapshot_path = default_openapi_path()
     assert snapshot_path.exists(), f"Не найден снимок OpenAPI: {snapshot_path}"
 
@@ -62,11 +63,21 @@ def test_openapi_matches_committed_snapshot(app: FastAPI) -> None:
         assert "anyOf" not in prop
         assert "default" not in prop
 
+    material_update_schema = live_schema["components"]["schemas"]["MaterialUpdate"]
+    assert material_update_schema.get("required") in (None, [])
+    for field_name in ("title", "kind", "status", "content"):
+        prop = material_update_schema["properties"][field_name]
+        assert prop["type"] == "string"
+        assert "anyOf" not in prop
+        assert "default" not in prop
+    for nullable_field in ("conducted_at", "plan_action_ref"):
+        assert "default" not in material_update_schema["properties"][nullable_field]
+
     actual_endpoints = {
         (method.upper(), path)
         for path, methods in live_schema["paths"].items()
         for method in methods
         if method.lower() in {"get", "post", "put", "patch", "delete"}
     }
-    assert len(actual_endpoints) == 29
+    assert len(actual_endpoints) == 30
     assert actual_endpoints == _EXPECTED_ENDPOINTS

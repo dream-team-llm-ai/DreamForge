@@ -252,6 +252,35 @@ def scan_untrusted_inputs(
     )
 
 
+def _sanitize_related_artifacts_summary(
+    items: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Оставляет только поля {module, status, version, needs_review} без переносов строк."""
+    clean: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        module = str(item.get("module", "")).replace("\r", " ").replace("\n", " ").strip()
+        status = str(item.get("status", "")).replace("\r", " ").replace("\n", " ").strip()
+        if not module or not status:
+            continue
+        raw_version = item.get("version", 0)
+        version = (
+            int(raw_version)
+            if isinstance(raw_version, int) and not isinstance(raw_version, bool)
+            else 0
+        )
+        clean.append(
+            {
+                "module": module,
+                "status": status,
+                "version": version,
+                "needs_review": bool(item.get("needs_review", False)),
+            }
+        )
+    return clean
+
+
 def build_initial_messages(
     request: LLMRequest,
     *,
@@ -285,10 +314,13 @@ def build_initial_messages(
             "code": item.code,
             "title": item.title,
             "kind": item.kind,
+            "status": item.status,
             "chars": item.chars,
         }
         for item in request.available_materials
     ]
+    summary_payload = _sanitize_related_artifacts_summary(request.related_artifacts_summary)
+    summary_json = json.dumps(summary_payload, ensure_ascii=False, separators=(",", ":"))
 
     sections = [
         _CONTEXT_HEADER,
@@ -296,6 +328,7 @@ def build_initial_messages(
         f"active_field: {effective_active_field if effective_active_field else 'null'}",
         f"requested_material_ids: {json.dumps(request.requested_material_ids, ensure_ascii=False)}",
         f"current_artifact_version: {request.current_artifact_version}",
+        f"related_artifacts_summary: {summary_json}",
         f"stage_instruction: {stage_instruction}",
         "",
         "project_title:",
@@ -587,7 +620,7 @@ def _compress_context_fields_step(
             nonce=nonce,
         )
         if art_body is None:
-            return
+            break
         new_art = (
             '{"_truncated": true}'
             if str_cap == 0
@@ -602,6 +635,17 @@ def _compress_context_fields_step(
             )
             if replaced is not None:
                 messages[ctx_idx]["content"] = replaced
+
+    if _measure_parts(messages, functions, response_format) > max_chars:
+        ctx_text = str(messages[ctx_idx]["content"])
+        reset_text = re.sub(
+            r"(?m)^related_artifacts_summary: .*$",
+            "related_artifacts_summary: []",
+            ctx_text,
+            count=1,
+        )
+        if reset_text != ctx_text:
+            messages[ctx_idx]["content"] = reset_text
 
 
 def _shrink_json_text(raw_json: str, *, str_limit: int, list_limit: int) -> str:

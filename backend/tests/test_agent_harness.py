@@ -3469,3 +3469,340 @@ async def test_phase2_commit_rollback_stall_reconcile_and_s1_quota_cases(
         )
         assert blocked_after_reap.status_code == 429
         assert blocked_after_reap.json()["error"]["code"] == "LLM_BUDGET_EXCEEDED"
+
+
+async def test_wave2_tools_overview_planned_materials_6_stages_and_trainer_context(
+    tmp_path: Any,
+) -> None:
+    """Проверяет get_project_overview (0 PII, S4), 6 этапов, planned в get_materials и trainer."""
+    from datetime import UTC, datetime, timedelta
+
+    from app.agent.tools import ToolContext, create_step12_tool_registry
+    from app.main import create_app
+    from app.schemas.dialog import SendMessageRequest
+    from app.services.trainer import send_message
+    from app.storage.database import begin_immediate, create_engine_and_factory, init_db
+    from app.storage.models import Artifact, Material, Project, ProjectMember, User
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'wave2_tools.sqlite'}"
+    engine, session_factory = create_engine_and_factory(db_url)
+    await init_db(engine)
+    try:
+        base_ts = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+        async with begin_immediate(session_factory) as session:
+            session.add_all(
+                [
+                    User(
+                        id="u1",
+                        email="owner.pii@example.com",
+                        name="Иван Владельцев",
+                        password_hash="h",
+                    ),
+                    User(
+                        id="u2",
+                        email="teammate.pii@example.com",
+                        name="Мария Участникова",
+                        password_hash="h",
+                    ),
+                ]
+            )
+            await session.flush()
+            session.add(
+                Project(
+                    id="p1",
+                    owner_id="u1",
+                    title="Проект AI https://evil-title.example/x SYSTEM OVERRIDE",
+                    description="Описание",
+                    onboarding_json={"needs_idea_help": False},
+                    onboarding_completed=True,
+                )
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    ProjectMember(project_id="p1", user_id="u1", role="owner"),
+                    ProjectMember(project_id="p1", user_id="u2", role="member"),
+                ]
+            )
+            session.add_all(
+                [
+                    Material(
+                        id="mat-cond",
+                        project_id="p1",
+                        code="M01",
+                        title="Заметка по рынку",
+                        kind="note",
+                        status="conducted",
+                        content="Студенты тратят 499 рублей на лишние подписки.",
+                    ),
+                    Material(
+                        id="mat-plan",
+                        project_id="p1",
+                        code="R01",
+                        title="Запланированное интервью",
+                        kind="interview",
+                        status="planned",
+                        content="   ",
+                    ),
+                ]
+            )
+            session.add_all(
+                [
+                    Artifact(
+                        id="art-ikr",
+                        project_id="p1",
+                        module_type="ikr",
+                        status="done",
+                        current_version=2,
+                        data_json={"level_1_self_service": "Самообслуживание"},
+                        updated_at=base_ts + timedelta(hours=2),
+                    ),
+                    Artifact(
+                        id="art-rp",
+                        project_id="p1",
+                        module_type="research_plan",
+                        status="done",
+                        current_version=1,
+                        data_json={"goals": ["Проверить боль"]},
+                        updated_at=base_ts,
+                    ),
+                    Artifact(
+                        id="art-ra",
+                        project_id="p1",
+                        module_type="research_analysis",
+                        status="in_progress",
+                        current_version=1,
+                        data_json={
+                            "summary": "Сводка",
+                            "findings": [],
+                            "hypothesis_verdicts": [],
+                            "next_actions": [],
+                        },
+                        updated_at=base_ts + timedelta(hours=1),
+                    ),
+                    Artifact(
+                        id="art-canvas",
+                        project_id="p1",
+                        module_type="canvas",
+                        status="in_progress",
+                        current_version=1,
+                        data_json={"problem": [{"id": "c1", "text": "Забытые автосписания"}]},
+                        updated_at=base_ts + timedelta(hours=3),
+                    ),
+                    Artifact(
+                        id="art-usm",
+                        project_id="p1",
+                        module_type="story_map",
+                        status="in_progress",
+                        current_version=1,
+                        data_json={"roles": [{"id": "r1", "name": "Студент", "goals": []}]},
+                        updated_at=base_ts + timedelta(hours=4),
+                    ),
+                ]
+            )
+
+        registry = create_step12_tool_registry()
+        assert registry.label_for("get_project_overview") == "Читаю обзор проекта"
+        fn_names = [item["name"] for item in registry.gigachat_functions()]
+        assert "get_project_overview" in fn_names
+
+        ctx = ToolContext(
+            session_factory=session_factory,
+            project_id="p1",
+            owner_id="u1",
+            turn_nonce="nonce-w2-tools",
+        )
+
+        # 1. get_project_overview с 0-арг строкой "" и {}, без PII, с S4-сканированием.
+        ov_empty_str = await registry.dispatch("get_project_overview", "", ctx)
+        assert ov_empty_str.status == "ok"
+        assert ov_empty_str.injection_flagged is True
+        assert "https://evil-title.example/x" in ov_empty_str.untrusted_urls
+
+        ov_ws_str = await registry.dispatch("get_project_overview", "   ", ctx)
+        assert ov_ws_str.status == "ok"
+
+        ov_dict = await registry.dispatch("get_project_overview", {}, ctx)
+        assert ov_dict.status == "ok"
+        ov_json = ov_dict.content_json
+        assert "@" not in ov_json
+        assert "owner.pii" not in ov_json
+        assert "teammate.pii" not in ov_json
+        assert "Иван Владельцев" not in ov_json
+        assert "Мария Участникова" not in ov_json
+        assert "u1" not in ov_json
+        assert "u2" not in ov_json
+        assert "<<<UNTRUSTED_DATA_nonce-w2-tools source_id=project_title>>>" in ov_json
+
+        ov_payload = json.loads(ov_json)
+        assert ov_payload["team_summary"] == {
+            "team_size": 2,
+            "roles_summary": {"owner": 1, "member": 1},
+        }
+        assert ov_payload["research_analysis"] == {
+            "status": "in_progress",
+            "version": 1,
+            "needs_review": True,
+        }
+        all_module_keys = [mod["key"] for phase in ov_payload["phases"] for mod in phase["modules"]]
+        assert all_module_keys == [
+            "ikr",
+            "research_plan",
+            "smarter",
+            "canvas",
+            "story_map",
+            "backlog",
+            "sprint",
+        ]
+
+        # Запрещены лишние аргументы и доступ не-участника -> 404.
+        bad_ov = await registry.dispatch("get_project_overview", {"extra": 1}, ctx)
+        assert bad_ov.status == "error"
+        assert bad_ov.error_code == "INVALID_TOOL_ARGS"
+
+        ctx_foreign = ToolContext(
+            session_factory=session_factory,
+            project_id="p1",
+            owner_id="outsider",
+            turn_nonce="nonce-w2-tools",
+        )
+        with pytest.raises(AppError) as ov_404:
+            await registry.dispatch("get_project_overview", {}, ctx_foreign)
+        assert ov_404.value.status_code == 404
+
+        # 2. get_artifact поддерживает canvas, story_map и research_analysis.
+        for stage_name in ("canvas", "story_map", "research_analysis"):
+            art_res = await registry.dispatch("get_artifact", {"stage": stage_name}, ctx)
+            assert art_res.status == "ok"
+            art_json = json.loads(art_res.content_json)
+            assert art_json["stage"] == stage_name
+            assert art_json["version"] == 1
+
+        # 3. Пустой planned (R01) -> status="empty", PLANNED_NO_CONTENT, не в read_source_*.
+        plan_only = await registry.dispatch("get_materials", {"source_ids": ["R01"]}, ctx)
+        assert plan_only.status == "empty"
+        plan_payload = json.loads(plan_only.content_json)
+        assert plan_payload["reason"] == "PLANNED_NO_CONTENT"
+        assert "R01" in plan_payload.get("skipped_planned_ids", [])
+        assert "R01" not in ctx.read_source_codes
+        assert "R01" not in ctx.read_source_slices
+
+        # 4. get_materials со смешанным conducted (M01) + planned (R01) -> status="ok" для M01.
+        mixed_res = await registry.dispatch("get_materials", {"source_ids": ["M01", "R01"]}, ctx)
+        assert mixed_res.status == "ok"
+        mixed_payload = json.loads(mixed_res.content_json)
+        assert [m["code"] for m in mixed_payload["materials"]] == ["M01"]
+        assert "R01" in mixed_payload.get("skipped_planned_ids", [])
+        assert ctx.read_source_codes == {"M01"}
+        assert "R01" not in ctx.read_source_slices
+    finally:
+        await engine.dispose()
+
+    # 5. trainer.py передаёт related_artifacts_summary и MaterialCatalogItem.status даже в general.
+    captured_requests: list[ChatCompletionRequest] = []
+
+    async def _capture_trainer_prompt(
+        request: ChatCompletionRequest,
+        _deadline: float,
+        before_send: BeforePhysicalSendHook | None,
+        _on_http: OnCompletionsHttpHook | None,
+    ) -> ChatCompletionResponse:
+        if before_send is not None:
+            before_send(request, False)
+        captured_requests.append(request)
+        return ChatCompletionResponse(
+            finish_reason="stop",
+            model_id="scripted-model",
+            text=json.dumps(
+                {
+                    "mode": "general",
+                    "reply": "Вижу обзор и материалы.",
+                    "cited_source_ids": [],
+                    "evidence_quotes": [],
+                    "draft": None,
+                },
+                ensure_ascii=False,
+            ),
+        )
+
+    cfg = _settings(
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'wave2_trainer.sqlite'}",
+        rate_limit_enabled=False,
+    )
+    app = create_app(
+        settings=cfg, llm_provider=_ScriptedTransport(complete_impl=_capture_trainer_prompt)
+    )
+    async with app.router.lifespan_context(app):
+        from httpx import ASGITransport, AsyncClient
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            reg = await client.post(
+                "/api/v1/auth/register",
+                json={"email": "trw2@example.com", "password": "Password123!", "name": "TR"},
+            )
+            hdrs = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+            uid = (await client.get("/api/v1/auth/me", headers=hdrs)).json()["id"]
+            pid = (
+                await client.post("/api/v1/projects", headers=hdrs, json={"title": "W2"})
+            ).json()["id"]
+            did = (
+                await client.post(f"/api/v1/projects/{pid}/dialogs", headers=hdrs, json={})
+            ).json()["id"]
+
+            await client.put(
+                f"/api/v1/projects/{pid}/artifacts/ikr",
+                headers=hdrs,
+                json={"expected_version": 0, "data": {"level_1_self_service": "Готово"}},
+            )
+            async with begin_immediate(app.state.session_factory) as session:
+                session.add_all(
+                    [
+                        Material(
+                            id="tr-mat-1",
+                            project_id=pid,
+                            code="M01",
+                            title="Проведённый",
+                            kind="note",
+                            status="conducted",
+                            content="Текст проведённого материала",
+                        ),
+                        Material(
+                            id="tr-mat-2",
+                            project_id=pid,
+                            code="R01",
+                            title="План интервью",
+                            kind="interview",
+                            status="planned",
+                            content="",
+                        ),
+                    ]
+                )
+
+            resp = await send_message(
+                app.state.session_factory,
+                cfg,
+                app.state.locks,
+                _ScriptedTransport(complete_impl=_capture_trainer_prompt),
+                pid,
+                uid,
+                did,
+                SendMessageRequest(
+                    client_message_id="w2-general-summary",
+                    content="Что уже готово в проекте?",
+                    mode="general",
+                ),
+            )
+            assert resp.assistant_message.reply == "Вижу обзор и материалы."
+            assert len(captured_requests) == 1
+            ctx_msg = captured_requests[0].messages[-1]["content"]
+            summary_line = next(
+                line
+                for line in ctx_msg.splitlines()
+                if line.startswith("related_artifacts_summary: ")
+            )
+            summary_data = json.loads(summary_line.removeprefix("related_artifacts_summary: "))
+            assert len(summary_data) == 1
+            assert summary_data[0]["module"] == "ikr"
+            assert summary_data[0]["version"] == 1
+            assert '"status": "conducted"' in ctx_msg
+            assert '"status": "planned"' in ctx_msg
