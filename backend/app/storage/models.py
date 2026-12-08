@@ -213,7 +213,7 @@ class ArtifactVersion(Base):
 
 
 class Material(Base):
-    """Проектный текстовый материал (заметка или интервью) с кодом M01/R01."""
+    """Проектный текстовый материал (заметка, интервью или опрос) с кодом M01/R01."""
 
     __tablename__ = "materials"
     __table_args__ = (UniqueConstraint("project_id", "code", name="uq_materials_project_code"),)
@@ -225,6 +225,12 @@ class Material(Base):
     code: Mapped[str] = mapped_column(String(32), nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     kind: Mapped[str] = mapped_column(String(32), default="note", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="conducted", nullable=False)
+    conducted_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    plan_action_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_by: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     content: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
 

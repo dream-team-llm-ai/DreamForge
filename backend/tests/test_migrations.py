@@ -49,9 +49,11 @@ def test_alembic_upgrade_head_on_empty_db(tmp_path: Path) -> None:
         }.issubset(tables)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version == ("0002_wave1_teams_workspace_dialogs",)
+        assert version == ("0003_wave2_materials_research",)
 
-    # Проверяем обратимость 0002 -> 0001 -> head и отсутствие расхождения ORM <-> миграции.
+    # Проверяем обратимость 0003 -> 0002 -> head -> 0001 -> head и отсутствие дрейфа схемы.
+    command.downgrade(cfg, "0002_wave1_teams_workspace_dialogs")
+    command.upgrade(cfg, "head")
     command.downgrade(cfg, "0001_stage1_baseline")
     command.upgrade(cfg, "head")
     command.check(cfg)
@@ -93,6 +95,19 @@ def test_alembic_upgrade_populated_stage1_preserves_drafts_and_constraints(
                 1,
                 "2026-12-01 10:10:00+00:00",
                 "2026-12-01 10:10:00+00:00",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO materials (id, project_id, code, title, kind, content, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                "mat-1",
+                "p1",
+                "M01",
+                "Заметка 1",
+                "note",
+                "Текст заметки",
+                "2026-12-01 10:11:00+00:00",
             ),
         )
         conn.execute(
@@ -353,3 +368,55 @@ def test_alembic_upgrade_populated_stage1_preserves_drafts_and_constraints(
         indexes = {row[0] for row in idx_rows}
         assert "ix_messages_dialog_role_created_id" in indexes
         assert "ix_dialogs_project_activity_id" in indexes
+
+        # 0003: backfill status='conducted', nullable поля NULL и уникальность кода сохранена.
+        mat1 = conn.execute(
+            "SELECT status, conducted_at, plan_action_ref, created_by "
+            "FROM materials WHERE id = 'mat-1'"
+        ).fetchone()
+        assert mat1 == ("conducted", None, None, None)
+
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO materials ("
+                "id, project_id, code, title, kind, status, content, created_at"
+                ") VALUES ("
+                "'mat-dup', 'p1', 'M01', 'Дубль', 'note', 'conducted', 'x', "
+                "'2026-12-01 11:04:00+00:00')"
+            )
+
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO materials ("
+                "id, project_id, code, title, kind, status, content, created_at"
+                ") VALUES ("
+                "'mat-null', 'p1', 'M02', 'Пустой статус', 'note', NULL, 'x', "
+                "'2026-12-01 11:05:00+00:00')"
+            )
+
+        # ON DELETE SET NULL при удалении пользователя-участника без сообщений/проектов.
+        conn.execute(
+            "INSERT INTO users (id, name, email, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+            ("u3", "Респондент", "u3@example.com", "hash3", "2026-12-01 11:06:00+00:00"),
+        )
+        conn.execute(
+            "INSERT INTO materials ("
+            "id, project_id, code, title, kind, status, content, created_by, created_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "mat-2",
+                "p1",
+                "R02",
+                "План интервью",
+                "interview",
+                "planned",
+                "",
+                "u3",
+                "2026-12-01 11:07:00+00:00",
+            ),
+        )
+        conn.execute("DELETE FROM users WHERE id = 'u3'")
+        assert conn.execute("SELECT created_by FROM materials WHERE id = 'mat-2'").fetchone() == (
+            None,
+        )
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

@@ -6,34 +6,18 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import Settings
 from app.core.errors import AppError
 from app.schemas.project import (
+    ArtifactSnapshot,
     OnboardingOut,
     OnboardingPayload,
-    OverviewModuleOut,
-    OverviewModuleStatus,
-    OverviewPhaseOut,
     ProjectCreate,
     ProjectOut,
     ProjectOverviewOut,
     ProjectUpdate,
+    build_project_overview,
 )
 from app.services.membership import get_accessible_project
 from app.storage.database import begin_immediate
 from app.storage.models import Artifact, Dialog, Project, ProjectMember, utc_now
-
-_STAGE_1_RECOMMENDED_LABELS: tuple[tuple[str, str], ...] = (
-    ("ikr", "Сформулировать ИКР"),
-    ("research_plan", "Составить план исследования"),
-    ("smarter", "Оформить цель SMARTER"),
-)
-
-
-def _normalize_module_status(raw_status: str | None) -> OverviewModuleStatus:
-    """Приводит строковый статус артефакта к допустимому перечислению обзора."""
-    if raw_status == "done":
-        return "done"
-    if raw_status == "in_progress":
-        return "in_progress"
-    return "not_started"
 
 
 def to_project_out(project: Project) -> ProjectOut:
@@ -159,89 +143,29 @@ async def update_onboarding(
     return to_project_out(project)
 
 
-def _compute_recommended_step(
-    onboarding_json: dict[str, object],
-    statuses: dict[str, OverviewModuleStatus],
-) -> str:
-    """Выбирает следующий рекомендованный шаг по анкете онбординга и статусам Stage 1."""
-    if onboarding_json.get("needs_idea_help") is True and statuses.get("ikr") != "done":
-        return "Разобрать идею"
-
-    for module_key, label in _STAGE_1_RECOMMENDED_LABELS:
-        if statuses.get(module_key, "not_started") != "done":
-            return label
-
-    return "Уточнить цели проекта"
-
-
 async def get_project_overview(
     session: AsyncSession,
     project_id: str,
     owner_id: str,
 ) -> ProjectOverviewOut:
-    """Вычисляет прогресс 3 фаз PDLC и рекомендованный шаг без обращения к отложенным таблицам."""
+    """Вычисляет прогресс 3 фаз PDLC, needs_review, current_stage и project_status."""
     project, _member = await get_accessible_project(session, project_id, owner_id)
     artifacts = (
         await session.scalars(select(Artifact).where(Artifact.project_id == project.id))
     ).all()
-    statuses: dict[str, OverviewModuleStatus] = {
-        artifact.module_type: _normalize_module_status(artifact.status) for artifact in artifacts
-    }
-
-    phase_1_modules = [
-        OverviewModuleOut(
-            key="ikr",
-            title="ИКР",
-            status=statuses.get("ikr", "not_started"),
-        ),
-        OverviewModuleOut(
-            key="research_plan",
-            title="План исследования",
-            status=statuses.get("research_plan", "not_started"),
-        ),
+    snapshots = [
+        ArtifactSnapshot(
+            module_type=artifact.module_type,
+            status=artifact.status,
+            version=artifact.current_version,
+            updated_at=artifact.updated_at,
+        )
+        for artifact in artifacts
     ]
-    phase_2_modules = [
-        OverviewModuleOut(
-            key="smarter",
-            title="SMARTER",
-            status=statuses.get("smarter", "not_started"),
-        ),
-        OverviewModuleOut(key="canvas", title="Lean Canvas", status="not_started"),
-        OverviewModuleOut(key="story_map", title="User Story Map", status="not_started"),
-    ]
-    phase_3_modules = [
-        OverviewModuleOut(key="backlog", title="Бэклог", status="not_started"),
-        OverviewModuleOut(key="sprint", title="Спринт", status="not_started"),
-    ]
-
-    phases = [
-        OverviewPhaseOut(
-            key="research",
-            title="Исследование",
-            done=sum(1 for mod in phase_1_modules if mod.status == "done"),
-            total=2,
-            modules=phase_1_modules,
-        ),
-        OverviewPhaseOut(
-            key="design",
-            title="Проектирование",
-            done=sum(1 for mod in phase_2_modules if mod.status == "done"),
-            total=3,
-            modules=phase_2_modules,
-        ),
-        OverviewPhaseOut(
-            key="implementation",
-            title="Разработка",
-            done=0,
-            total=2,
-            modules=phase_3_modules,
-        ),
-    ]
-
-    return ProjectOverviewOut(
+    return build_project_overview(
         project_id=project.id,
         title=project.title,
         onboarding_completed=project.onboarding_completed,
-        recommended_step=_compute_recommended_step(project.onboarding_json or {}, statuses),
-        phases=phases,
+        onboarding_json=project.onboarding_json or {},
+        snapshots=snapshots,
     )
