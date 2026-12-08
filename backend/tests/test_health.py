@@ -1,5 +1,6 @@
 """Тесты Wave 0: health, SQLite WAL, единые ошибки, лимит тела запроса и CORS при 500."""
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 
@@ -383,8 +384,27 @@ def test_settings_reject_placeholder_jwt_and_fail_fast_non_mock(
         database_url=base.database_url,
         jwt_secret=base.jwt_secret,
     )
-    with pytest.raises(RuntimeError, match="Sprint 1"):
+    with pytest.raises(RuntimeError, match="GIGACHAT_AUTH_KEY"):
         create_app(settings=non_mock)
+
+    with_key = Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        llm_env=base.llm_env,
+        llm_provider="gigachat",
+        gigachat_auth_key="test-auth-key",
+        database_url=base.database_url,
+        jwt_secret=base.jwt_secret,
+    )
+    gigachat_app = create_app(settings=with_key)
+    assert gigachat_app.state.llm_provider.provider_name == "gigachat"
+
+    async def _close_gigachat_app() -> None:
+        try:
+            await gigachat_app.state.llm_provider.aclose()
+        finally:
+            await gigachat_app.state.engine.dispose()
+
+    asyncio.run(_close_gigachat_app())
 
 
 async def test_messages_history_query_uses_composite_index(app: FastAPI) -> None:

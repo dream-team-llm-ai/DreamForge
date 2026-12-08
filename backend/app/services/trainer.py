@@ -1,10 +1,9 @@
-"""Сервис ходов ИИ-тренера: идемпотентность (author + cmid), first-message, S1 и S4 ч.1."""
+"""Сервис ходов ИИ-тренера: идемпотентность (author + cmid), first-message, AgentRunner, S1 и S4."""
 
 import asyncio
 import contextlib
 import copy
 import logging
-import time
 from dataclasses import dataclass
 from datetime import UTC, timedelta
 from typing import Any, Literal
@@ -15,14 +14,22 @@ from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
+from app.agent.events import append_draft_ready_step, sanitize_agent_steps
+from app.agent.runner import AgentRunner
 from app.config import Settings
 from app.core.concurrency import RuntimeLocks, track_shielded
 from app.core.errors import AppError
-from app.llm.base import LLMProvider, LLMRequest, LLMResult, MaterialCatalogItem
-from app.llm.parser import parse_and_validate_envelope
+from app.llm.base import (
+    AgentTurnResult,
+    ChatTransport,
+    LLMRequest,
+    MaterialCatalogItem,
+    TurnTelemetry,
+)
+from app.llm.gateway import LLMGateway
+from app.llm.prompts import PROMPT_VERSION
 from app.schemas.artifact import ARTIFACT_TOP_LEVEL_KEYS, ArtifactModule
 from app.schemas.dialog import (
-    AgentStepOut,
     FirstMessageRequest,
     SendMessageRequest,
     SendMessageResponse,
@@ -51,7 +58,7 @@ from app.storage.models import (
 )
 
 _logger = logging.getLogger("dreamforge")
-_TRUNCATION_SUFFIX = "\n...[усечено]"
+_CLEANUP_TIMEOUT_CAP_S = 1.5
 
 
 class _MembershipRevokedError(Exception):
@@ -169,40 +176,15 @@ async def _load_existing_turn_response(
     )
 
 
-def _sanitize_agent_steps(
-    raw_steps: list[dict[str, Any]],
-    draft_id: str | None,
-) -> list[dict[str, Any]]:
-    """Оставляет только разрешённые поля AgentStepOut (политика Redaction)."""
-    sanitized: list[dict[str, Any]] = []
-    for index, step in enumerate(raw_steps, start=1):
-        if not isinstance(step, dict):
-            continue
-        step_type = str(step.get("type") or "step_started")
-        resolved_draft_id = (
-            draft_id if step_type == "draft_ready" and draft_id else step.get("draft_id")
-        )
-        clean_step = AgentStepOut(
-            type=step_type,
-            seq=int(step.get("seq") or index),
-            kind=step.get("kind"),
-            label_ru=step.get("label_ru"),
-            tool_name=step.get("tool_name"),
-            status=step.get("status"),
-            source_codes=list(step["source_codes"])
-            if isinstance(step.get("source_codes"), list)
-            else None,
-            duration_ms=int(step["duration_ms"]) if step.get("duration_ms") is not None else None,
-            draft_id=resolved_draft_id,
-        )
-        sanitized.append(clean_step.model_dump(exclude_none=True))
-    return sanitized
-
-
 def _cleanup_timeout_s(deadline_s: float, started_monotonic: float) -> float:
-    """Ограничивает время cleanup остатком бюджета хода (но даёт >= 50 мс при свободной БД)."""
-    remaining = deadline_s - (time.monotonic() - started_monotonic)
-    return min(1.5, max(0.05, remaining))
+    """Совместимый помощник расчёта окна cleanup по бюджету хода (от >= 50 мс до 1.5 с)."""
+    remaining = deadline_s - (asyncio.get_running_loop().time() - started_monotonic)
+    return min(_CLEANUP_TIMEOUT_CAP_S, max(0.05, remaining))
+
+
+def _compute_reconcile_deadline(response_deadline: float) -> float:
+    """Ограничивает сверку/cleanup окном <= _CLEANUP_TIMEOUT_CAP_S в пределах response_deadline."""
+    return min(response_deadline, asyncio.get_running_loop().time() + _CLEANUP_TIMEOUT_CAP_S)
 
 
 async def _mark_run_failed(
@@ -212,12 +194,32 @@ async def _mark_run_failed(
     duration_ms: int,
     *,
     model_requests_cnt: int = 0,
+    repair_triggered: bool = False,
+    injection_flagged: bool = False,
     queue_wait_ms: int = 0,
+    model_id: str | None = None,
+    reconcile_deadline: float | None = None,
     timeout_s: float = 1.5,
 ) -> None:
-    # Ограничиваем ожидание блокировки на уровне SQLite, чтобы aiosqlite не держал пул до 5 с.
-    bounded_timeout_s = max(0.01, timeout_s)
+    loop = asyncio.get_running_loop()
+    bounded_timeout_s = (
+        max(0.01, reconcile_deadline - loop.time())
+        if reconcile_deadline is not None
+        else max(0.01, timeout_s)
+    )
     sqlite_busy_ms = max(1, min(5000, int(bounded_timeout_s * 500)))
+    values: dict[str, Any] = {
+        "status": "failed",
+        "error_code": error_code,
+        "model_requests_cnt": model_requests_cnt,
+        "repair_triggered": repair_triggered,
+        "injection_flagged": injection_flagged,
+        "queue_wait_ms": queue_wait_ms,
+        "total_duration_ms": duration_ms,
+        "finished_at": utc_now(),
+    }
+    if model_id:
+        values["model_id"] = model_id
     try:
         async with (
             asyncio.timeout(bounded_timeout_s),
@@ -230,14 +232,7 @@ async def _mark_run_failed(
             await session.execute(
                 update(AgentRun)
                 .where(AgentRun.turn_id == turn_id, AgentRun.status == "running")
-                .values(
-                    status="failed",
-                    error_code=error_code,
-                    model_requests_cnt=model_requests_cnt,
-                    queue_wait_ms=queue_wait_ms,
-                    total_duration_ms=duration_ms,
-                    finished_at=utc_now(),
-                )
+                .values(**values)
             )
     except Exception as exc:
         _logger.warning(
@@ -258,6 +253,9 @@ def _log_trainer_turn(
     model_id: str | None = None,
     error_code: str | None = None,
     model_requests_cnt: int = 0,
+    precached_prompt_tokens: int = 0,
+    repair_triggered: bool = False,
+    injection_flagged: bool = False,
 ) -> None:
     """Пишет структурированное событие завершения хода ИИ-тренера."""
     log_fn = _logger.info if outcome == "succeeded" else _logger.warning
@@ -277,6 +275,9 @@ def _log_trainer_turn(
             "model_id": model_id,
             "error_code": error_code,
             "model_requests_cnt": model_requests_cnt,
+            "precached_prompt_tokens": precached_prompt_tokens,
+            "repair_triggered": repair_triggered,
+            "injection_flagged": injection_flagged,
         },
     )
 
@@ -287,17 +288,22 @@ async def _abort_turn(
     locks: RuntimeLocks,
     turn_id: str,
     started_monotonic: float,
-    deadline_s: float,
+    response_deadline: float,
     provider: str,
     outcome: Literal["failed", "cancelled"],
     error_code: str,
     queue_wait_ms: int = 0,
     model_id: str | None = None,
     model_requests_cnt: int = 0,
+    repair_triggered: bool = False,
+    injection_flagged: bool = False,
+    precached_prompt_tokens: int = 0,
     update_run_in_db: bool = True,
 ) -> None:
-    """Единый cleanup сбоя/отмены хода через track_shielded с записью model_requests_cnt."""
-    elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
+    """Единый cleanup сбоя/отмены хода через track_shielded с записью полной телеметрии."""
+    loop = asyncio.get_running_loop()
+    elapsed_ms = int((loop.time() - started_monotonic) * 1000)
+    reconcile_dl = _compute_reconcile_deadline(response_deadline)
     if update_run_in_db:
         with contextlib.suppress(BaseException):
             await track_shielded(
@@ -308,8 +314,11 @@ async def _abort_turn(
                     error_code,
                     elapsed_ms,
                     model_requests_cnt=model_requests_cnt,
+                    repair_triggered=repair_triggered,
+                    injection_flagged=injection_flagged,
                     queue_wait_ms=queue_wait_ms,
-                    timeout_s=_cleanup_timeout_s(deadline_s, started_monotonic),
+                    model_id=model_id,
+                    reconcile_deadline=reconcile_dl,
                 ),
             )
     _log_trainer_turn(
@@ -321,7 +330,132 @@ async def _abort_turn(
         model_id=model_id,
         error_code=error_code,
         model_requests_cnt=model_requests_cnt,
+        precached_prompt_tokens=precached_prompt_tokens,
+        repair_triggered=repair_triggered,
+        injection_flagged=injection_flagged,
     )
+
+
+async def _reconcile_phase2_outcome(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    locks: RuntimeLocks,
+    turn_id: str,
+    user_msg_id: str,
+    started_monotonic: float,
+    response_deadline: float,
+    provider: str,
+    outcome: Literal["failed", "cancelled"],
+    error_code: str,
+    telemetry: TurnTelemetry,
+    model_id: str | None,
+) -> tuple[
+    Literal["marked_failed", "succeeded", "already_failed", "unconfirmed"],
+    SendMessageResponse | None,
+    str | None,
+]:
+    """Выполняет ограниченную сверку исхода Фазы 2 после отмены, таймаута или сбоя."""
+    loop = asyncio.get_running_loop()
+    reconcile_dl = _compute_reconcile_deadline(response_deadline)
+    elapsed_ms = int((loop.time() - started_monotonic) * 1000)
+
+    async def _run_reconcile() -> tuple[
+        Literal["marked_failed", "succeeded", "already_failed"],
+        SendMessageResponse | None,
+        str | None,
+    ]:
+        remaining = max(0.01, reconcile_dl - loop.time())
+        sqlite_busy_ms = max(1, min(5000, int(remaining * 500)))
+        values: dict[str, Any] = {
+            "status": "failed",
+            "error_code": error_code,
+            "model_requests_cnt": telemetry.model_requests_cnt,
+            "repair_triggered": telemetry.repair_triggered,
+            "injection_flagged": telemetry.injection_flagged,
+            "queue_wait_ms": telemetry.queue_wait_ms,
+            "total_duration_ms": elapsed_ms,
+            "finished_at": utc_now(),
+        }
+        if model_id:
+            values["model_id"] = model_id
+        async with begin_immediate(
+            session_factory,
+            max_attempts=1,
+            busy_timeout_ms=sqlite_busy_ms,
+        ) as session:
+            upd = await session.execute(
+                update(AgentRun)
+                .where(AgentRun.turn_id == turn_id, AgentRun.status == "running")
+                .values(**values)
+            )
+            updated_rows = int(upd.rowcount or 0) if isinstance(upd, CursorResult) else 0
+            if updated_rows == 1:
+                return "marked_failed", None, error_code
+
+            current_run = await session.scalar(select(AgentRun).where(AgentRun.turn_id == turn_id))
+            if current_run is not None and current_run.status == "succeeded":
+                user_msg = await session.scalar(select(Message).where(Message.id == user_msg_id))
+                cached = (
+                    await _load_existing_turn_response(session, user_msg)
+                    if user_msg is not None
+                    else None
+                )
+                if cached is not None:
+                    return "succeeded", cached, None
+            confirmed_err = current_run.error_code if current_run is not None else None
+            return "already_failed", None, confirmed_err
+
+    try:
+        async with asyncio.timeout_at(reconcile_dl):
+            status_kind, cached_resp, confirmed_err = await track_shielded(
+                locks,
+                _run_reconcile(),
+            )
+    except (TimeoutError, asyncio.CancelledError, Exception):
+        _log_trainer_turn(
+            turn_id=turn_id,
+            outcome=outcome,
+            duration_ms=elapsed_ms,
+            queue_wait_ms=telemetry.queue_wait_ms,
+            provider=provider,
+            model_id=model_id,
+            error_code="RECONCILE_UNCONFIRMED",
+            model_requests_cnt=telemetry.model_requests_cnt,
+            precached_prompt_tokens=telemetry.precached_prompt_tokens,
+            repair_triggered=telemetry.repair_triggered,
+            injection_flagged=telemetry.injection_flagged,
+        )
+        return "unconfirmed", None, None
+
+    if status_kind == "succeeded":
+        _log_trainer_turn(
+            turn_id=turn_id,
+            outcome="succeeded",
+            duration_ms=elapsed_ms,
+            queue_wait_ms=telemetry.queue_wait_ms,
+            provider=provider,
+            model_id=model_id,
+            model_requests_cnt=telemetry.model_requests_cnt,
+            precached_prompt_tokens=telemetry.precached_prompt_tokens,
+            repair_triggered=telemetry.repair_triggered,
+            injection_flagged=telemetry.injection_flagged,
+        )
+        return "succeeded", cached_resp, None
+
+    _log_trainer_turn(
+        turn_id=turn_id,
+        outcome=outcome,
+        duration_ms=elapsed_ms,
+        queue_wait_ms=telemetry.queue_wait_ms,
+        provider=provider,
+        model_id=model_id,
+        error_code=confirmed_err or error_code,
+        model_requests_cnt=telemetry.model_requests_cnt,
+        precached_prompt_tokens=telemetry.precached_prompt_tokens,
+        repair_triggered=telemetry.repair_triggered,
+        injection_flagged=telemetry.injection_flagged,
+    )
+    return status_kind, None, confirmed_err
 
 
 async def _enforce_daily_turn_budget(
@@ -430,22 +564,11 @@ async def _inspect_client_turn(
     return _TurnLookupResult(status="retryable")
 
 
-def _truncate_material_text(text: str, max_chars: int) -> str:
-    """Обрезает материал в рамках бюджета символов (S4 защита от переполнения контекста)."""
-    if max_chars <= 0:
-        return ""
-    if len(text) <= max_chars:
-        return text
-    if max_chars <= len(_TRUNCATION_SUFFIX):
-        return text[:max_chars]
-    return text[: max_chars - len(_TRUNCATION_SUFFIX)] + _TRUNCATION_SUFFIX
-
-
 async def send_message(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
     locks: RuntimeLocks,
-    llm_provider: LLMProvider,
+    llm_provider: ChatTransport,
     project_id: str,
     owner_id: str,
     dialog_id: str,
@@ -469,7 +592,7 @@ async def send_first_message(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
     locks: RuntimeLocks,
-    llm_provider: LLMProvider,
+    llm_provider: ChatTransport,
     project_id: str,
     owner_id: str,
     payload: FirstMessageRequest,
@@ -494,22 +617,22 @@ async def _execute_turn(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
     locks: RuntimeLocks,
-    llm_provider: LLMProvider,
+    llm_provider: ChatTransport,
     project_id: str,
     owner_id: str,
     dialog_id: str,
     payload: SendMessageRequest,
     first_message_spec: _FirstMessageDialogSpec | None,
 ) -> SendMessageResponse:
-    """Общий пайплайн хода тренера: pre-check, lock, Phase 1, LLM, Phase 2."""
-    started_monotonic = time.monotonic()
-    deadline_s = float(settings.llm_turn_deadline_s)
+    """Общий пайплайн хода тренера: pre-check, lock, Phase 1, AgentRunner, Phase 2."""
+    loop = asyncio.get_running_loop()
+    started_monotonic = loop.time()
+    deadline = started_monotonic + float(settings.llm_turn_deadline_s)
     norm_content, norm_mode, norm_active_field, norm_target_id, norm_material_ids = (
         _normalize_send_payload(payload)
     )
 
-    remaining_pre = deadline_s - (time.monotonic() - started_monotonic)
-    if remaining_pre <= 0:
+    if loop.time() >= deadline:
         raise AppError(
             code="LLM_TIMEOUT",
             message="Превышено время ожидания ответа ИИ-тренера",
@@ -517,7 +640,7 @@ async def _execute_turn(
         )
 
     try:
-        async with asyncio.timeout(remaining_pre), session_factory() as session:
+        async with asyncio.timeout_at(deadline), session_factory() as session:
             if first_message_spec is None:
                 await get_accessible_dialog(session, project_id, dialog_id, owner_id)
                 lookup = await _inspect_client_turn(
@@ -600,7 +723,7 @@ async def _execute_turn(
                 payload=payload,
                 first_message_spec=first_message_spec,
                 started_monotonic=started_monotonic,
-                deadline_s=deadline_s,
+                deadline=deadline,
                 norm_content=norm_content,
                 norm_mode=norm_mode,
                 norm_active_field=norm_active_field,
@@ -609,25 +732,24 @@ async def _execute_turn(
             )
     except AppError as exc:
         if not lock_acquired and exc.code == "LLM_BUSY":
-            remaining_recheck = max(
-                0.05, min(1.0, deadline_s - (time.monotonic() - started_monotonic))
-            )
-            with contextlib.suppress(TimeoutError, SQLAlchemyTimeoutError):
-                async with asyncio.timeout(remaining_recheck), session_factory() as session:
-                    rechecked = await _inspect_client_turn(
-                        session,
-                        dialog_id=dialog_id,
-                        owner_id=owner_id,
-                        client_message_id=payload.client_message_id,
-                        norm_content=norm_content,
-                        norm_mode=norm_mode,
-                        norm_active_field=norm_active_field,
-                        norm_target_id=norm_target_id,
-                        norm_material_ids=norm_material_ids,
-                        stale_run_seconds=settings.stale_run_seconds,
-                    )
-                    if rechecked.status == "completed" and rechecked.response is not None:
-                        return rechecked.response
+            recheck_deadline = min(deadline, loop.time() + 1.0)
+            if recheck_deadline > loop.time():
+                with contextlib.suppress(TimeoutError, SQLAlchemyTimeoutError):
+                    async with asyncio.timeout_at(recheck_deadline), session_factory() as session:
+                        rechecked = await _inspect_client_turn(
+                            session,
+                            dialog_id=dialog_id,
+                            owner_id=owner_id,
+                            client_message_id=payload.client_message_id,
+                            norm_content=norm_content,
+                            norm_mode=norm_mode,
+                            norm_active_field=norm_active_field,
+                            norm_target_id=norm_target_id,
+                            norm_material_ids=norm_material_ids,
+                            stale_run_seconds=settings.stale_run_seconds,
+                        )
+                        if rechecked.status == "completed" and rechecked.response is not None:
+                            return rechecked.response
         raise
 
 
@@ -636,21 +758,23 @@ async def _execute_locked_turn(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
     locks: RuntimeLocks,
-    llm_provider: LLMProvider,
+    llm_provider: ChatTransport,
     project_id: str,
     owner_id: str,
     dialog_id: str,
     payload: SendMessageRequest,
     first_message_spec: _FirstMessageDialogSpec | None,
     started_monotonic: float,
-    deadline_s: float,
+    deadline: float,
     norm_content: str,
     norm_mode: TrainerMode,
     norm_active_field: str | None,
     norm_target_id: str | None,
     norm_material_ids: list[str],
 ) -> SendMessageResponse:
-    """Выполняет Фазу 1, LLM-вызов и Фазу 2 внутри уже захваченного user_turn_lock."""
+    """Выполняет Фазу 1, AgentRunner и Фазу 2 внутри уже захваченного user_turn_lock."""
+    loop = asyncio.get_running_loop()
+    response_deadline = deadline + _CLEANUP_TIMEOUT_CAP_S
     cached_response: SendMessageResponse | None = None
     turn_id = generate_uuid()
     provider_name = getattr(llm_provider, "provider_name", settings.llm_provider)
@@ -660,12 +784,12 @@ async def _execute_locked_turn(
     current_artifact_data: dict[str, Any] = {}
     llm_request: LLMRequest | None = None
 
-    remaining_p1 = deadline_s - (time.monotonic() - started_monotonic)
+    remaining_p1 = deadline - loop.time()
     if remaining_p1 <= 0:
         _log_trainer_turn(
             turn_id=turn_id,
             outcome="failed",
-            duration_ms=int((time.monotonic() - started_monotonic) * 1000),
+            duration_ms=int((loop.time() - started_monotonic) * 1000),
             queue_wait_ms=0,
             provider=provider_name,
             error_code="LLM_TIMEOUT",
@@ -678,7 +802,7 @@ async def _execute_locked_turn(
 
     try:
         async with (
-            asyncio.timeout(remaining_p1),
+            asyncio.timeout_at(deadline),
             begin_immediate(
                 session_factory,
                 max_attempts=1 if remaining_p1 < 1.0 else 5,
@@ -817,7 +941,7 @@ async def _execute_locked_turn(
                     active_stage=norm_mode,
                     provider=provider_name,
                     model_id="pending",
-                    prompt_version="v2",
+                    prompt_version=PROMPT_VERSION,
                     status="running",
                 )
                 session.add(run)
@@ -881,42 +1005,6 @@ async def _execute_locked_turn(
                     history.append({"role": "user", "content": user_content})
                     history.append({"role": "assistant", "content": assistant_content})
 
-                max_per_source = settings.llm_max_material_chars_per_source
-                remaining_total = settings.llm_max_total_material_chars
-
-                async def _load_project_materials(codes: list[str]) -> dict[str, str]:
-                    nonlocal remaining_total
-                    clean_codes = sorted({c.strip().upper() for c in codes if c.strip()})[:20]
-                    if not clean_codes or remaining_total <= len(_TRUNCATION_SUFFIX):
-                        return {}
-                    async with session_factory() as read_session:
-                        if not await is_project_member(read_session, project_id, owner_id):
-                            raise AppError(
-                                code="NOT_FOUND",
-                                message="Проект не найден",
-                                status_code=404,
-                            )
-                        rows = (
-                            await read_session.execute(
-                                select(Material.code, Material.content)
-                                .where(
-                                    Material.project_id == project_id,
-                                    Material.code.in_(clean_codes),
-                                )
-                                .order_by(Material.code.asc())
-                            )
-                        ).all()
-
-                    result_map: dict[str, str] = {}
-                    for code, content in rows:
-                        if remaining_total <= len(_TRUNCATION_SUFFIX):
-                            break
-                        allowance = min(max_per_source, remaining_total)
-                        snippet = _truncate_material_text(content, allowance)
-                        result_map[code] = snippet
-                        remaining_total -= len(snippet)
-                    return result_map
-
                 llm_request = LLMRequest(
                     project_id=project_id,
                     dialog_id=dialog_id,
@@ -925,8 +1013,6 @@ async def _execute_locked_turn(
                     active_field=norm_active_field,
                     requested_material_ids=norm_material_ids,
                     available_materials=catalog,
-                    materials_by_code={},
-                    load_materials=_load_project_materials,
                     current_artifact_data=copy.deepcopy(current_artifact_data),
                     current_artifact_version=current_artifact_version,
                     history=history,
@@ -940,7 +1026,7 @@ async def _execute_locked_turn(
             locks=locks,
             turn_id=turn_id,
             started_monotonic=started_monotonic,
-            deadline_s=deadline_s,
+            response_deadline=response_deadline,
             provider=provider_name,
             outcome="cancelled",
             error_code="LLM_CANCELLED",
@@ -953,7 +1039,7 @@ async def _execute_locked_turn(
             locks=locks,
             turn_id=turn_id,
             started_monotonic=started_monotonic,
-            deadline_s=deadline_s,
+            response_deadline=response_deadline,
             provider=provider_name,
             outcome="failed",
             error_code="LLM_TIMEOUT",
@@ -970,69 +1056,41 @@ async def _execute_locked_turn(
 
     assert llm_request is not None and user_msg_out is not None
 
-    # Внешний вызов LLM строго вне транзакции БД.
-    queue_wait_ms = 0
-    resolved_model_id: str | None = None
-    model_requests_cnt = 0
+    # Выполнение AgentRunner строго вне транзакций БД (Semaphore(1) только внутри LLMGateway).
+    telemetry = TurnTelemetry()
+    accept_meta: dict[str, Any] = {
+        "accepted": True,
+        "dialog_id": dialog_id,
+        "user_message_id": user_msg_id,
+    }
+    gateway = LLMGateway(transport=llm_provider, locks=locks, settings=settings)
+    runner = AgentRunner(gateway=gateway, settings=settings)
+
     try:
-        remaining_wait = deadline_s - (time.monotonic() - started_monotonic)
-        if remaining_wait <= 0:
-            raise TimeoutError("Истёк дедлайн хода")
-
-        wait_cap = min(settings.llm_queue_wait_cap_s, remaining_wait)
-        wait_started = time.monotonic()
-        try:
-            async with asyncio.timeout(wait_cap):
-                await locks.llm_semaphore.acquire()
-        except TimeoutError as exc:
-            queue_wait_ms = int((time.monotonic() - wait_started) * 1000)
-            raise AppError(
-                code="LLM_BUSY",
-                message="Сервис ИИ-тренера временно перегружен, повторите позже",
-                status_code=429,
-                headers={"Retry-After": "5"},
-                details={
-                    "accepted": True,
-                    "dialog_id": dialog_id,
-                    "user_message_id": user_msg_id,
-                },
-            ) from exc
-
-        queue_wait_ms = int((time.monotonic() - wait_started) * 1000)
-        remaining_gen = deadline_s - (time.monotonic() - started_monotonic)
-        if remaining_gen <= 0:
-            locks.llm_semaphore.release()
-            raise TimeoutError("Истёк дедлайн хода")
-
-        async with asyncio.timeout(remaining_gen):
-            try:
-                model_requests_cnt = 1
-                llm_result: LLMResult = await llm_provider.generate(llm_request)
-            finally:
-                locks.llm_semaphore.release()
-
-        resolved_model_id = llm_result.model_id
-        envelope = parse_and_validate_envelope(
-            raw_text=llm_result.raw_text,
-            requested_mode=norm_mode,
-            read_source_codes=llm_result.read_source_codes,
-            current_artifact_data=current_artifact_data,
+        turn_result: AgentTurnResult = await runner.run_turn(
+            llm_request,
+            session_factory=session_factory,
+            owner_id=owner_id,
+            deadline=deadline,
+            telemetry=telemetry,
+            accept_meta=accept_meta,
         )
-        draft_id = generate_uuid() if envelope.draft is not None else None
-        sanitized_steps = _sanitize_agent_steps(llm_result.agent_steps, draft_id)
     except asyncio.CancelledError:
         await _abort_turn(
             session_factory=session_factory,
             locks=locks,
             turn_id=turn_id,
             started_monotonic=started_monotonic,
-            deadline_s=deadline_s,
+            response_deadline=response_deadline,
             provider=provider_name,
             outcome="cancelled",
             error_code="LLM_CANCELLED",
-            queue_wait_ms=queue_wait_ms,
-            model_id=resolved_model_id,
-            model_requests_cnt=model_requests_cnt,
+            queue_wait_ms=telemetry.queue_wait_ms,
+            model_id=telemetry.model_id or None,
+            model_requests_cnt=telemetry.model_requests_cnt,
+            repair_triggered=telemetry.repair_triggered,
+            injection_flagged=telemetry.injection_flagged,
+            precached_prompt_tokens=telemetry.precached_prompt_tokens,
         )
         raise
     except TimeoutError as exc:
@@ -1041,13 +1099,16 @@ async def _execute_locked_turn(
             locks=locks,
             turn_id=turn_id,
             started_monotonic=started_monotonic,
-            deadline_s=deadline_s,
+            response_deadline=response_deadline,
             provider=provider_name,
             outcome="failed",
             error_code="LLM_TIMEOUT",
-            queue_wait_ms=queue_wait_ms,
-            model_id=resolved_model_id,
-            model_requests_cnt=model_requests_cnt,
+            queue_wait_ms=telemetry.queue_wait_ms,
+            model_id=telemetry.model_id or None,
+            model_requests_cnt=telemetry.model_requests_cnt,
+            repair_triggered=telemetry.repair_triggered,
+            injection_flagged=telemetry.injection_flagged,
+            precached_prompt_tokens=telemetry.precached_prompt_tokens,
         )
         raise AppError(
             code="LLM_TIMEOUT",
@@ -1060,13 +1121,16 @@ async def _execute_locked_turn(
             locks=locks,
             turn_id=turn_id,
             started_monotonic=started_monotonic,
-            deadline_s=deadline_s,
+            response_deadline=response_deadline,
             provider=provider_name,
             outcome="failed",
             error_code=exc.code,
-            queue_wait_ms=queue_wait_ms,
-            model_id=resolved_model_id,
-            model_requests_cnt=model_requests_cnt,
+            queue_wait_ms=telemetry.queue_wait_ms,
+            model_id=telemetry.model_id or None,
+            model_requests_cnt=telemetry.model_requests_cnt,
+            repair_triggered=telemetry.repair_triggered,
+            injection_flagged=telemetry.injection_flagged,
+            precached_prompt_tokens=telemetry.precached_prompt_tokens,
         )
         raise
     except Exception as exc:
@@ -1075,13 +1139,16 @@ async def _execute_locked_turn(
             locks=locks,
             turn_id=turn_id,
             started_monotonic=started_monotonic,
-            deadline_s=deadline_s,
+            response_deadline=response_deadline,
             provider=provider_name,
             outcome="failed",
             error_code="LLM_PROVIDER_ERROR",
-            queue_wait_ms=queue_wait_ms,
-            model_id=resolved_model_id,
-            model_requests_cnt=model_requests_cnt,
+            queue_wait_ms=telemetry.queue_wait_ms,
+            model_id=telemetry.model_id or None,
+            model_requests_cnt=telemetry.model_requests_cnt,
+            repair_triggered=telemetry.repair_triggered,
+            injection_flagged=telemetry.injection_flagged,
+            precached_prompt_tokens=telemetry.precached_prompt_tokens,
         )
         raise AppError(
             code="LLM_PROVIDER_ERROR",
@@ -1089,21 +1156,37 @@ async def _execute_locked_turn(
             status_code=502,
         ) from exc
 
-    # Фаза 2: перепроверка членства, условный перевод running -> succeeded и запись ответа.
-    remaining_final = deadline_s - (time.monotonic() - started_monotonic)
-    if remaining_final <= 0:
+    envelope = turn_result.envelope
+    resolved_model_id = turn_result.model_id or telemetry.model_id or settings.gigachat_model
+    draft_id = generate_uuid() if envelope.draft is not None else None
+    if draft_id is not None and envelope.draft is not None:
+        sanitized_steps = append_draft_ready_step(
+            turn_result.agent_steps,
+            draft_id=draft_id,
+            target_label=envelope.draft.target_label,
+            source_codes=envelope.cited_source_ids,
+        )
+    else:
+        sanitized_steps = sanitize_agent_steps(turn_result.agent_steps, draft_id=None)
+
+    # Фаза 2: если общий дедлайн уже истёк — _commit_phase2 не стартует (немедленный 504).
+    remaining_final = deadline - loop.time()
+    if remaining_final <= 0.0:
         await _abort_turn(
             session_factory=session_factory,
             locks=locks,
             turn_id=turn_id,
             started_monotonic=started_monotonic,
-            deadline_s=deadline_s,
+            response_deadline=response_deadline,
             provider=provider_name,
             outcome="failed",
             error_code="LLM_TIMEOUT",
-            queue_wait_ms=queue_wait_ms,
+            queue_wait_ms=telemetry.queue_wait_ms,
             model_id=resolved_model_id,
-            model_requests_cnt=model_requests_cnt,
+            model_requests_cnt=telemetry.model_requests_cnt,
+            repair_triggered=telemetry.repair_triggered,
+            injection_flagged=telemetry.injection_flagged,
+            precached_prompt_tokens=telemetry.precached_prompt_tokens,
         )
         raise AppError(
             code="LLM_TIMEOUT",
@@ -1111,29 +1194,29 @@ async def _execute_locked_turn(
             status_code=504,
         )
 
-    try:
-        async with (
-            asyncio.timeout(remaining_final),
-            begin_immediate(
-                session_factory,
-                max_attempts=1 if remaining_final < 1.0 else 5,
-                busy_timeout_ms=min(5000, max(1, int(remaining_final * 1000))),
-            ) as session,
-        ):
+    async def _commit_phase2() -> tuple[SendMessageResponse, int]:
+        rem = max(0.01, deadline - loop.time())
+        async with begin_immediate(
+            session_factory,
+            max_attempts=1 if rem < 1.0 else 5,
+            busy_timeout_ms=min(5000, max(1, int(rem * 1000))),
+        ) as session:
             if not await is_project_member(session, project_id, owner_id):
                 raise _MembershipRevokedError()
 
-            total_duration_ms = int((time.monotonic() - started_monotonic) * 1000)
+            total_duration_ms = int((loop.time() - started_monotonic) * 1000)
             now_phase2 = utc_now()
             update_stmt = (
                 update(AgentRun)
                 .where(AgentRun.turn_id == turn_id, AgentRun.status == "running")
                 .values(
                     status="succeeded",
-                    model_id=llm_result.model_id,
-                    prompt_version=llm_result.prompt_version,
-                    model_requests_cnt=1,
-                    queue_wait_ms=queue_wait_ms,
+                    model_id=resolved_model_id,
+                    prompt_version=turn_result.prompt_version,
+                    model_requests_cnt=telemetry.model_requests_cnt,
+                    repair_triggered=telemetry.repair_triggered,
+                    injection_flagged=telemetry.injection_flagged,
+                    queue_wait_ms=telemetry.queue_wait_ms,
                     total_duration_ms=total_duration_ms,
                     finished_at=now_phase2,
                 )
@@ -1210,87 +1293,119 @@ async def _execute_locked_turn(
                 .values(last_activity_at=now_phase2, updated_at=now_phase2)
             )
 
-            phase2_duration_ms = total_duration_ms
-            phase2_response = SendMessageResponse(
+            resp = SendMessageResponse(
                 user_message=user_msg_out,
                 assistant_message=to_assistant_message_out(assistant_msg, draft_row),
             )
+            return resp, total_duration_ms
+
+    try:
+        async with asyncio.timeout_at(deadline):
+            phase2_response, phase2_duration_ms = await track_shielded(locks, _commit_phase2())
     except _MembershipRevokedError as exc:
-        # Откат begin_immediate уже выполнен; фиксируем сбой отдельно, чтобы не залип running.
         await _abort_turn(
             session_factory=session_factory,
             locks=locks,
             turn_id=turn_id,
             started_monotonic=started_monotonic,
-            deadline_s=deadline_s,
+            response_deadline=response_deadline,
             provider=provider_name,
             outcome="failed",
             error_code="NOT_FOUND",
-            queue_wait_ms=queue_wait_ms,
+            queue_wait_ms=telemetry.queue_wait_ms,
             model_id=resolved_model_id,
-            model_requests_cnt=model_requests_cnt,
+            model_requests_cnt=telemetry.model_requests_cnt,
+            repair_triggered=telemetry.repair_triggered,
+            injection_flagged=telemetry.injection_flagged,
+            precached_prompt_tokens=telemetry.precached_prompt_tokens,
         )
         raise AppError(code="NOT_FOUND", message="Проект не найден", status_code=404) from exc
     except AppError as exc:
         _log_trainer_turn(
             turn_id=turn_id,
             outcome="failed",
-            duration_ms=int((time.monotonic() - started_monotonic) * 1000),
-            queue_wait_ms=queue_wait_ms,
+            duration_ms=int((loop.time() - started_monotonic) * 1000),
+            queue_wait_ms=telemetry.queue_wait_ms,
             provider=provider_name,
             model_id=resolved_model_id,
             error_code=exc.code,
-            model_requests_cnt=model_requests_cnt,
+            model_requests_cnt=telemetry.model_requests_cnt,
+            precached_prompt_tokens=telemetry.precached_prompt_tokens,
+            repair_triggered=telemetry.repair_triggered,
+            injection_flagged=telemetry.injection_flagged,
         )
         raise
     except asyncio.CancelledError:
-        await _abort_turn(
+        status_kind, cached_resp, _confirmed = await _reconcile_phase2_outcome(
             session_factory=session_factory,
             locks=locks,
             turn_id=turn_id,
+            user_msg_id=user_msg_id,
             started_monotonic=started_monotonic,
-            deadline_s=deadline_s,
+            response_deadline=response_deadline,
             provider=provider_name,
             outcome="cancelled",
             error_code="LLM_CANCELLED",
-            queue_wait_ms=queue_wait_ms,
+            telemetry=telemetry,
             model_id=resolved_model_id,
-            model_requests_cnt=model_requests_cnt,
         )
+        _ = status_kind, cached_resp
         raise
     except TimeoutError as exc:
-        await _abort_turn(
+        status_kind, cached_resp, confirmed_err = await _reconcile_phase2_outcome(
             session_factory=session_factory,
             locks=locks,
             turn_id=turn_id,
+            user_msg_id=user_msg_id,
             started_monotonic=started_monotonic,
-            deadline_s=deadline_s,
+            response_deadline=response_deadline,
             provider=provider_name,
             outcome="failed",
             error_code="LLM_TIMEOUT",
-            queue_wait_ms=queue_wait_ms,
+            telemetry=telemetry,
             model_id=resolved_model_id,
-            model_requests_cnt=model_requests_cnt,
         )
+        if status_kind == "succeeded" and cached_resp is not None:
+            return cached_resp
+        if status_kind == "already_failed" and confirmed_err != "LLM_TIMEOUT":
+            raise AppError(
+                code="GENERATION_IN_PROGRESS",
+                message="Выполнение хода было прервано или уже завершено",
+                status_code=409,
+            ) from exc
         raise AppError(
             code="LLM_TIMEOUT",
             message="Превышено время ожидания ответа ИИ-тренера",
             status_code=504,
         ) from exc
     except Exception as exc:
-        await _abort_turn(
+        status_kind, cached_resp, confirmed_err = await _reconcile_phase2_outcome(
             session_factory=session_factory,
             locks=locks,
             turn_id=turn_id,
+            user_msg_id=user_msg_id,
             started_monotonic=started_monotonic,
-            deadline_s=deadline_s,
+            response_deadline=response_deadline,
             provider=provider_name,
             outcome="failed",
             error_code="INTERNAL_ERROR",
-            queue_wait_ms=queue_wait_ms,
+            telemetry=telemetry,
             model_id=resolved_model_id,
-            model_requests_cnt=model_requests_cnt,
         )
+        if status_kind == "succeeded" and cached_resp is not None:
+            return cached_resp
+        if status_kind == "already_failed":
+            if confirmed_err == "LLM_TIMEOUT":
+                raise AppError(
+                    code="LLM_TIMEOUT",
+                    message="Превышено время ожидания ответа ИИ-тренера",
+                    status_code=504,
+                ) from exc
+            raise AppError(
+                code="GENERATION_IN_PROGRESS",
+                message="Выполнение хода было прервано или уже завершено",
+                status_code=409,
+            ) from exc
         raise AppError(
             code="INTERNAL_ERROR",
             message="Не удалось сохранить ответ ИИ-тренера",
@@ -1301,9 +1416,12 @@ async def _execute_locked_turn(
         turn_id=turn_id,
         outcome="succeeded",
         duration_ms=phase2_duration_ms,
-        queue_wait_ms=queue_wait_ms,
+        queue_wait_ms=telemetry.queue_wait_ms,
         provider=provider_name,
-        model_id=llm_result.model_id,
-        model_requests_cnt=model_requests_cnt,
+        model_id=resolved_model_id,
+        model_requests_cnt=telemetry.model_requests_cnt,
+        precached_prompt_tokens=telemetry.precached_prompt_tokens,
+        repair_triggered=telemetry.repair_triggered,
+        injection_flagged=telemetry.injection_flagged,
     )
     return phase2_response

@@ -18,6 +18,8 @@ class RuntimeLocks:
     llm_semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
     argon2_semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
     shielded_tasks: set[asyncio.Task[Any]] = field(default_factory=set)
+    # Монотонное время (loop.time()), до которого слот провайдера отдыхает после отмены/429.
+    llm_cooldown_until: float = 0.0
 
     def get_user_lock(self, user_id: str) -> asyncio.Lock:
         """Возвращает или лениво создаёт блокировку для указанного пользователя."""

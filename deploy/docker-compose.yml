@@ -25,11 +25,11 @@ services:
       - no-new-privileges:true
     volumes:
       - backend_data:/data
-      # Для живого GigaChat в prod смонтируйте корневой сертификат Минцифры в режиме RO:
-      # - /etc/ssl/certs/russian_trusted_root_ca.pem:/etc/ssl/certs/russian_trusted_root_ca.pem:ro
+      # Сертификат Минцифры для живого GigaChat в prod (режим только чтение):
+      - ${GIGACHAT_CA_HOST_PATH:-/etc/ssl/certs/russian_trusted_root_ca.pem}:${GIGACHAT_CA_BUNDLE:-/etc/ssl/certs/russian_trusted_root_ca.pem}:ro
     environment:
       - LLM_ENV=${LLM_ENV:-prod}
-      - LLM_PROVIDER=${LLM_PROVIDER:-mock}
+      - LLM_PROVIDER=${LLM_PROVIDER:-gigachat}
       - DATABASE_URL=sqlite+aiosqlite:////data/dreamforge.sqlite
       - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET (>=32 bytes)}
       - JWT_EXPIRE_HOURS=${JWT_EXPIRE_HOURS:-24}
@@ -51,7 +51,7 @@ services:
       - GIGACHAT_AUTH_KEY=${GIGACHAT_AUTH_KEY:-}
       - GIGACHAT_SCOPE=${GIGACHAT_SCOPE:-GIGACHAT_API_PERS}
       - GIGACHAT_MODEL=${GIGACHAT_MODEL:-GigaChat-2-Pro}
-      - GIGACHAT_CA_BUNDLE=${GIGACHAT_CA_BUNDLE:-}
+      - GIGACHAT_CA_BUNDLE=${GIGACHAT_CA_BUNDLE:-/etc/ssl/certs/russian_trusted_root_ca.pem}
       - LOG_FORMAT=${LOG_FORMAT:-json}
       - FORWARDED_ALLOW_IPS=${FORWARDED_ALLOW_IPS:-172.28.0.10,127.0.0.1}
     healthcheck:

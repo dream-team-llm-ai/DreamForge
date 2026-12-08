@@ -11,7 +11,7 @@ from fastapi import APIRouter, FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from app.config import Settings
-from app.llm.base import LLMProvider
+from app.llm.base import ChatTransport
 from app.main import create_app
 
 
@@ -107,7 +107,7 @@ def app_client_factory(
         *,
         settings: Settings | None = None,
         extra_routers: Sequence[APIRouter] = (),
-        llm_provider: LLMProvider | None = None,
+        llm_provider: ChatTransport | None = None,
         raise_app_exceptions: bool = True,
         db_name: str = "test.sqlite",
         max_body_size_bytes: int = 1_048_576,

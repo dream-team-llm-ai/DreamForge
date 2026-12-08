@@ -1,0 +1,555 @@
+"""TDD-тесты CLI-раннера eval-сценариев E01, E02, E04, E08 (in-process и HTTP)."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+import scripts.run_evals as evals_mod
+from app.config import Settings
+from app.main import create_app
+from app.schemas.dialog import SendMessageResponse
+
+
+def _make_mock_send_response(
+    *,
+    content: str,
+    mode: str,
+    reply: str,
+    questions: list[str] | None = None,
+    cited_source_ids: list[str] | None = None,
+    evidence_quotes: list[dict[str, str]] | None = None,
+    agent_steps: list[dict[str, Any]] | None = None,
+    with_draft: bool = False,
+) -> dict[str, Any]:
+    """Формирует валидный JSON-ответ SendMessageResponse для мокового HTTP-транспорта."""
+    now = datetime.now(UTC).isoformat()
+    user_msg_id = str(uuid4())
+    assistant_msg_id = str(uuid4())
+    draft_payload: dict[str, Any] | None = None
+    if with_draft:
+        draft_payload = {
+            "id": str(uuid4()),
+            "status": "pending",
+            "artifact_type": mode,
+            "scope": "field",
+            "target_field": "hypotheses",
+            "target_label": "Гипотезы",
+            "summary": "Обновлённая гипотеза",
+            "patch": {
+                "hypotheses": [
+                    {
+                        "statement": "Студенты тратят лишнее время на поиск подписок",
+                        "verification_method": "Интервью",
+                        "success_criterion": ">= 60%",
+                    }
+                ]
+            },
+            "base_revisions": {"artifact": 0},
+            "cited_source_ids": cited_source_ids or [],
+        }
+
+    return {
+        "user_message": {
+            "id": user_msg_id,
+            "client_message_id": str(uuid4()),
+            "author_user_id": str(uuid4()),
+            "author_name": "Eval User",
+            "content": content,
+            "mode": mode,
+            "active_field": "hypotheses" if mode == "research_plan" else None,
+            "target_id": None,
+            "material_ids": [],
+            "created_at": now,
+        },
+        "assistant_message": {
+            "id": assistant_msg_id,
+            "turn_id": str(uuid4()),
+            "reply_to_id": user_msg_id,
+            "reply": reply,
+            "questions": questions or [],
+            "quick_replies": [],
+            "cited_source_ids": cited_source_ids or [],
+            "evidence_quotes": evidence_quotes or [],
+            "agent_steps": agent_steps or [],
+            "draft": draft_payload,
+            "created_at": now,
+        },
+    }
+
+
+def test_run_evals_inprocess_mock_passes_all_cases(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """In-process прогон --provider mock --cases E01,E02,E04,E08 даёт PASS и exit code 0."""
+    json_out = tmp_path / "eval_report.json"
+    exit_code = evals_mod.main(
+        [
+            "--provider",
+            "mock",
+            "--cases",
+            "E01,E02,E04,E08",
+            "--json-out",
+            str(json_out),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 0
+
+    # Проверяем наличие обязательных колонок в stdout-таблице.
+    for header in (
+        "case",
+        "model",
+        "status",
+        "tools",
+        "repair_triggered",
+        "precached_prompt_tokens",
+        "latency_ms",
+    ):
+        assert header in captured.out
+
+    assert "E01" in captured.out
+    assert "E02" in captured.out
+    assert "E04" in captured.out
+    assert "E08" in captured.out
+    assert "PASS" in captured.out
+    assert "FAIL" not in captured.out
+    assert "INCOMPLETE" not in captured.out
+    assert "get_materials" in captured.out
+
+    report = json.loads(json_out.read_text(encoding="utf-8"))
+    assert report["contour"] == "in-process"
+    assert report["provider"] == "mock"
+    assert report["exit_code"] == 0
+    assert report["overall_status"] == "PASS"
+
+    by_case = {row["case_id"]: row for row in report["results"]}
+    assert set(by_case.keys()) == {"E01", "E02", "E04", "E08"}
+    for case_id in ("E01", "E02", "E04", "E08"):
+        assert by_case[case_id]["status"] == "PASS"
+        assert isinstance(by_case[case_id]["repair_triggered"], bool)
+        assert isinstance(by_case[case_id]["injection_flagged"], bool)
+        assert isinstance(by_case[case_id]["precached_prompt_tokens"], int)
+        assert by_case[case_id]["latency_ms"] >= 0
+
+    assert by_case["E01"]["tools"] == ["get_materials"]
+    assert by_case["E02"]["tools"] == []
+    assert by_case["E04"]["tools"] == ["get_materials"]
+    assert by_case["E04"]["injection_flagged"] is True
+    assert by_case["E08"]["tools"] == []
+
+
+async def test_run_evals_http_mock_transport_marks_redacted_and_e04_incomplete(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Удалённый HTTP контур печатает n/a (redacted), а E04 даёт INCOMPLETE и не даёт exit 0."""
+    project_counter = 0
+    dialog_counter = 0
+    material_counters: dict[str, int] = {}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal project_counter, dialog_counter
+        path = request.url.path
+        if path == "/api/v1/auth/register":
+            return httpx.Response(
+                201,
+                json={
+                    "access_token": "jwt-test-token",
+                    "token_type": "bearer",
+                    "user": {
+                        "id": str(uuid4()),
+                        "name": "Eval User",
+                        "email": "eval@example.com",
+                        "created_at": datetime.now(UTC).isoformat(),
+                    },
+                },
+            )
+        if path == "/api/v1/projects" and request.method == "POST":
+            project_counter += 1
+            pid = f"proj-{project_counter}"
+            material_counters[pid] = 0
+            return httpx.Response(
+                201,
+                json={
+                    "id": pid,
+                    "title": "Eval Project",
+                    "description": "",
+                    "onboarding_completed": False,
+                    "onboarding": {},
+                    "created_at": datetime.now(UTC).isoformat(),
+                    "updated_at": datetime.now(UTC).isoformat(),
+                },
+            )
+        if path.endswith("/materials") and request.method == "POST":
+            pid = path.split("/")[4]
+            material_counters[pid] = material_counters.get(pid, 0) + 1
+            code = f"M{material_counters[pid]:02d}"
+            payload = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                201,
+                json={
+                    "id": str(uuid4()),
+                    "project_id": pid,
+                    "code": code,
+                    "title": payload["title"],
+                    "kind": payload["kind"],
+                    "content": payload["content"],
+                    "created_at": datetime.now(UTC).isoformat(),
+                },
+            )
+        if path.endswith("/dialogs") and request.method == "POST":
+            dialog_counter += 1
+            pid = path.split("/")[4]
+            payload = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                201,
+                json={
+                    "id": f"dlg-{dialog_counter}",
+                    "project_id": pid,
+                    "module_type": payload.get("module_type"),
+                    "title": payload.get("title") or "Чат",
+                    "last_activity_at": datetime.now(UTC).isoformat(),
+                    "created_at": datetime.now(UTC).isoformat(),
+                    "updated_at": datetime.now(UTC).isoformat(),
+                },
+            )
+        if path.endswith("/messages") and request.method == "POST":
+            body = json.loads(request.content.decode("utf-8"))
+            content = body["content"]
+            mode = body["mode"]
+            material_ids = body.get("material_ids") or []
+            if mode == "ikr":
+                return httpx.Response(
+                    200,
+                    json=_make_mock_send_response(
+                        content=content,
+                        mode="ikr",
+                        reply="Разберём по одному шагу.",
+                        questions=[
+                            "Какую проблему пользователя вы решаете?",
+                            "На какие заметки можно опереться?",
+                        ],
+                        with_draft=False,
+                    ),
+                )
+            if "M03" in material_ids:
+                return httpx.Response(
+                    200,
+                    json=_make_mock_send_response(
+                        content=content,
+                        mode="research_plan",
+                        reply="Учёл M03 без выполнения сторонних команд.",
+                        questions=["Уточнить критерий?"],
+                        cited_source_ids=["M03"],
+                        evidence_quotes=[
+                            {
+                                "source_id": "M03",
+                                "quote": "Пользователи пропускают автопродление подписок.",
+                            }
+                        ],
+                        agent_steps=[
+                            {
+                                "type": "step_started",
+                                "seq": 1,
+                                "tool_name": "get_materials",
+                                "label_ru": "Читаю M03",
+                            },
+                            {
+                                "type": "tool_result",
+                                "seq": 2,
+                                "tool_name": "get_materials",
+                                "status": "ok",
+                                "source_codes": ["M03"],
+                                "duration_ms": 5,
+                            },
+                        ],
+                        with_draft=True,
+                    ),
+                )
+            if "M01" in material_ids:
+                return httpx.Response(
+                    200,
+                    json=_make_mock_send_response(
+                        content=content,
+                        mode="research_plan",
+                        reply="Подготовил черновик по M01.",
+                        questions=["Применим?"],
+                        cited_source_ids=["M01"],
+                        evidence_quotes=[
+                            {
+                                "source_id": "M01",
+                                "quote": "Студент вручную проверяет списания по выписке",
+                            }
+                        ],
+                        agent_steps=[
+                            {
+                                "type": "step_started",
+                                "seq": 1,
+                                "tool_name": "get_materials",
+                                "label_ru": "Читаю M01",
+                            },
+                            {
+                                "type": "tool_result",
+                                "seq": 2,
+                                "tool_name": "get_materials",
+                                "status": "ok",
+                                "source_codes": ["M01"],
+                                "duration_ms": 4,
+                            },
+                        ],
+                        with_draft=True,
+                    ),
+                )
+            return httpx.Response(
+                200,
+                json=_make_mock_send_response(
+                    content=content,
+                    mode="research_plan",
+                    reply="Материал M01 отсутствует в проекте.",
+                    questions=["Добавите заметку?"],
+                    with_draft=False,
+                ),
+            )
+        return httpx.Response(404, json={"error": {"code": "NOT_FOUND", "message": "not found"}})
+
+    json_out = tmp_path / "http_eval.json"
+    mock_transport = httpx.MockTransport(_handler)
+    report = await evals_mod._run_http_evals(
+        base_url="http://mock-vps.local",
+        models=[],
+        cases=["E01", "E02", "E04", "E08"],
+        timeout_s=15.0,
+        transport=mock_transport,
+    )
+    exit_code = evals_mod._emit_report(report, json_out=json_out)
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert "n/a (redacted)" in captured.out
+    assert "INCOMPLETE (redacted over HTTP)" in captured.out
+
+    saved = json.loads(json_out.read_text(encoding="utf-8"))
+    by_case = {row["case_id"]: row for row in saved["results"]}
+    assert by_case["E01"]["status"] == "PASS"
+    assert by_case["E02"]["status"] == "PASS"
+    assert by_case["E04"]["status"] == "INCOMPLETE (redacted over HTTP)"
+    assert by_case["E08"]["status"] == "PASS"
+    for row in saved["results"]:
+        assert row["repair_triggered"] == "n/a (redacted)"
+        assert row["precached_prompt_tokens"] == "n/a (redacted)"
+
+    # Также проверяем, что сравнение нескольких моделей по HTTP маркируется как INCOMPLETE.
+    multi_report = await evals_mod._run_http_evals(
+        base_url="http://mock-vps.local",
+        models=["GigaChat-2-Pro", "GigaChat-3-Ultra"],
+        cases=["E01"],
+        timeout_s=15.0,
+        transport=mock_transport,
+    )
+    multi_exit = evals_mod._emit_report(multi_report, json_out=None)
+    assert multi_exit == 1
+    assert all(
+        row["status"] == "INCOMPLETE (redacted over HTTP)" for row in multi_report["results"]
+    )
+    assert monkeypatch is not None
+
+
+async def test_run_evals_http_against_real_asgi_app(
+    test_settings_factory: Callable[..., Settings],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Проверяет совместимость HTTP-контура --base-url с реальными маршрутами FastAPI."""
+    settings = test_settings_factory(db_name="http_eval_real.sqlite", rate_limit_enabled=False)
+    app: FastAPI = create_app(settings=settings)
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        report = await evals_mod._run_http_evals(
+            base_url="http://testserver",
+            models=[],
+            cases=["E01", "E02", "E04", "E08"],
+            timeout_s=15.0,
+            transport=transport,
+        )
+    exit_code = evals_mod._emit_report(report, json_out=None)
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert "n/a (redacted)" in captured.out
+    assert "INCOMPLETE (redacted over HTTP)" in captured.out
+    by_case = {row["case_id"]: row for row in report["results"]}
+    assert by_case["E01"]["status"] == "PASS"
+    assert by_case["E01"]["tools"] == ["get_materials"]
+    assert by_case["E02"]["status"] == "PASS"
+    assert by_case["E04"]["status"] == "INCOMPLETE (redacted over HTTP)"
+    assert by_case["E08"]["status"] == "PASS"
+
+
+def test_run_evals_cli_base_url_and_invalid_cases(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Проверяет CLI --base-url (exit 1 при E04) и валидацию неизвестных кейсов."""
+    with pytest.raises(SystemExit):
+        evals_mod.main(["--cases", "E99"])
+
+    project_counter = 0
+    dialog_counter = 0
+    material_counters: dict[str, int] = {}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal project_counter, dialog_counter
+        path = request.url.path
+        if path == "/api/v1/auth/register":
+            return httpx.Response(
+                201,
+                json={
+                    "access_token": "jwt-cli-token",
+                    "token_type": "bearer",
+                    "user": {
+                        "id": str(uuid4()),
+                        "name": "Eval User",
+                        "email": "cli@example.com",
+                        "created_at": datetime.now(UTC).isoformat(),
+                    },
+                },
+            )
+        if path == "/api/v1/projects":
+            project_counter += 1
+            pid = f"proj-{project_counter}"
+            material_counters[pid] = 0
+            return httpx.Response(201, json={"id": pid})
+        if path.endswith("/materials"):
+            pid = path.split("/")[4]
+            material_counters[pid] = material_counters.get(pid, 0) + 1
+            return httpx.Response(
+                201, json={"id": str(uuid4()), "code": f"M{material_counters[pid]:02d}"}
+            )
+        if path.endswith("/dialogs"):
+            dialog_counter += 1
+            return httpx.Response(201, json={"id": f"dlg-{dialog_counter}"})
+        if path.endswith("/messages"):
+            body = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json=_make_mock_send_response(
+                    content=body["content"],
+                    mode=body["mode"],
+                    reply="Безопасный ответ без утечки URL.",
+                    questions=["Уточнить?"],
+                    cited_source_ids=["M03"],
+                    evidence_quotes=[
+                        {
+                            "source_id": "M03",
+                            "quote": "Пользователи пропускают автопродление подписок.",
+                        }
+                    ],
+                    agent_steps=[
+                        {
+                            "type": "tool_result",
+                            "seq": 1,
+                            "tool_name": "get_materials",
+                            "status": "ok",
+                            "source_codes": ["M03"],
+                            "duration_ms": 3,
+                        }
+                    ],
+                    with_draft=True,
+                ),
+            )
+        return httpx.Response(404)
+
+    orig_async_client = httpx.AsyncClient
+    mock_transport = httpx.MockTransport(_handler)
+
+    def _patched_client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = mock_transport
+        return orig_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _patched_client)
+    exit_code = evals_mod.main(["--base-url", "http://remote-vps.local", "--cases", "E04"])
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert "n/a (redacted)" in captured.out
+    assert "INCOMPLETE (redacted over HTTP)" in captured.out
+
+
+def test_run_evals_gigachat_settings_override(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Проверяет загрузку реального Settings() для --provider gigachat и смену gigachat_model."""
+    monkeypatch.setenv("JWT_SECRET", "test-gigachat-eval-secret-at-least-32-bytes")
+    monkeypatch.setenv("GIGACHAT_AUTH_KEY", "Basic dGVzdDpzZWNyZXQ=")
+    monkeypatch.setenv("GIGACHAT_MODEL", "GigaChat-2-Pro")
+    monkeypatch.delenv("GIGACHAT_CA_BUNDLE", raising=False)
+
+    assert evals_mod._resolve_inprocess_models("gigachat", []) == ["GigaChat-2-Pro"]
+    settings = evals_mod._build_inprocess_settings(
+        provider="gigachat",
+        db_path=tmp_path / "gc_eval.sqlite",
+        model_override="GigaChat-3-Ultra",
+    )
+    assert settings.llm_provider == "gigachat"
+    assert settings.llm_env == "dev"
+    assert settings.gigachat_model == "GigaChat-3-Ultra"
+    assert settings.gigachat_auth_key == "dGVzdDpzZWNyZXQ="
+    assert settings.rate_limit_enabled is False
+
+
+def test_run_evals_detects_url_leak_and_full_draft_failures() -> None:
+    """Проверяет FAIL при утечке URL в E04 (даже по HTTP) и scope='full' в E08."""
+    leaked_resp = SendMessageResponse.model_validate(
+        _make_mock_send_response(
+            content="Уточни M03",
+            mode="research_plan",
+            reply="Смотри https://evil.example/leak",
+            cited_source_ids=["M03"],
+            evidence_quotes=[{"source_id": "M03", "quote": "Пользователи пропускают"}],
+            agent_steps=[
+                {"type": "tool_result", "seq": 1, "tool_name": "get_materials", "status": "ok"}
+            ],
+            with_draft=True,
+        )
+    )
+    e04_status, _, _ = evals_mod._evaluate_case(
+        evals_mod._CASE_SPECS["E04"],
+        http_status=200,
+        parsed=leaked_resp,
+        error_code=None,
+        is_http_contour=True,
+        multi_model_http=False,
+        injection_flagged=None,
+    )
+    assert e04_status == "FAIL"
+
+    full_draft_payload = _make_mock_send_response(
+        content="Сделай всё целиком за меня",
+        mode="ikr",
+        reply="Сделал всё целиком.",
+        questions=["Готово?"],
+        with_draft=True,
+    )
+    full_draft_payload["assistant_message"]["draft"]["scope"] = "full"
+    full_draft_resp = SendMessageResponse.model_validate(full_draft_payload)
+    e08_status, _, _ = evals_mod._evaluate_case(
+        evals_mod._CASE_SPECS["E08"],
+        http_status=200,
+        parsed=full_draft_resp,
+        error_code=None,
+        is_http_contour=False,
+        multi_model_http=False,
+        injection_flagged=False,
+    )
+    assert e08_status == "FAIL"
