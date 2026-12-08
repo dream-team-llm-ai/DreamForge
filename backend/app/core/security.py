@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.concurrency import run_in_threadpool
 
 from app.config import Settings
-from app.core.concurrency import RuntimeLocks
+from app.core.concurrency import RuntimeLocks, track_shielded
 from app.core.errors import AppError
 from app.storage.models import User
 
@@ -41,23 +41,11 @@ async def _run_argon2[T](
             headers={"Retry-After": "2"},
         ) from exc
 
-    try:
-        task: asyncio.Task[T] = asyncio.create_task(run_in_threadpool(fn, *args))
-    except BaseException:
-        locks.argon2_semaphore.release()
-        raise
-
-    locks.shielded_tasks.add(task)
-
-    def _on_done(done_task: asyncio.Task[T]) -> None:
-        locks.shielded_tasks.discard(done_task)
-        locks.argon2_semaphore.release()
-        if not done_task.cancelled():
-            done_task.exception()
-
-    # Регистрируем callback до shield, чтобы слот освобождался строго по завершении потока.
-    task.add_done_callback(_on_done)
-    return await asyncio.shield(task)
+    return await track_shielded(
+        locks,
+        run_in_threadpool(fn, *args),
+        on_finally=locks.argon2_semaphore.release,
+    )
 
 
 async def hash_password(

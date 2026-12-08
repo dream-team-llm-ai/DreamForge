@@ -182,6 +182,12 @@ def _validate_draft(
                 message="При scope='full' поля target_field и target_label должны быть null",
                 status_code=502,
             )
+        if not draft.patch:
+            raise AppError(
+                code="LLM_INVALID_JSON",
+                message="Черновик со scope='full' не должен содержать пустой patch",
+                status_code=502,
+            )
         for key, new_value in draft.patch.items():
             if key in allowed_keys:
                 _validate_list_diff_guard(

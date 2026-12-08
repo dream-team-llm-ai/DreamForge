@@ -474,6 +474,7 @@ async def test_concurrency_reaper_and_finalizer_guard(app: FastAPI, client: Asyn
     async with begin_immediate(app.state.session_factory) as session:
         stale_msg = Message(
             dialog_id=dialog_id,
+            author_user_id=owner_id,
             role="user",
             mode="ikr",
             content="Зависший запрос",
@@ -929,7 +930,8 @@ async def test_review_regressions_versions_concurrent_apply_history_and_custom_m
     import pytest
 
     base_settings: Settings = app.state.settings
-    prod_settings = Settings(
+    prod_settings = Settings(  # type: ignore[call-arg]
+        _env_file=None,
         llm_env="prod",
         llm_provider="mock",
         database_url=base_settings.database_url,
@@ -2091,9 +2093,18 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
         race_uid = await race_s.scalar(select(User.id).where(User.email == "race_409@example.com"))
         assert race_uid is not None
 
+    other_race_dlg = (
+        await client.post(
+            f"/api/v1/projects/{race_pid}/dialogs",
+            headers=_headers(race_token),
+            json={"module_type": "ikr", "title": "Второй диалог для блокировки хода"},
+        )
+    ).json()["id"]
+
     async with begin_immediate(app.state.session_factory) as race_w:
         race_msg = Message(
             dialog_id=race_dlg,
+            author_user_id=race_uid,
             role="user",
             mode="ikr",
             content="Гонка F5",
@@ -2117,17 +2128,17 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
             )
         )
 
-    orig_recheck = trainer_mod_race._check_existing_or_running_turn
+    orig_recheck = trainer_mod_race._inspect_client_turn
     recheck_calls = 0
 
     async def _miss_first_see_second(*args: _Any, **kwargs: _Any) -> _Any:
         nonlocal recheck_calls
         recheck_calls += 1
         if recheck_calls == 1:
-            return None
+            return trainer_mod_race._TurnLookupResult(status="absent")
         return await orig_recheck(*args, **kwargs)
 
-    trainer_mod_race._check_existing_or_running_turn = _miss_first_see_second
+    trainer_mod_race._inspect_client_turn = _miss_first_see_second  # type: ignore[assignment]
     race_started = asyncio.Event()
     race_release = asyncio.Event()
 
@@ -2140,7 +2151,7 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
     app.state.llm_provider = _RaceSlow()
     holder_task = asyncio.create_task(
         client.post(
-            f"/api/v1/projects/{race_pid}/dialogs/{race_dlg}/messages",
+            f"/api/v1/projects/{race_pid}/dialogs/{other_race_dlg}/messages",
             headers=_headers(race_token),
             json={"client_message_id": "cm-holder", "content": "ИКР 1", "mode": "ikr"},
         )
@@ -2158,7 +2169,7 @@ async def test_mock_sources_hypothesis_quotes_and_mark_failed_timeout(
         )
         assert recheck_calls >= 2
     finally:
-        trainer_mod_race._check_existing_or_running_turn = orig_recheck
+        trainer_mod_race._inspect_client_turn = orig_recheck
         race_release.set()
         with _cl.suppress(Exception):
             await holder_task

@@ -8,7 +8,17 @@ from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.routing import APIRoute
 
-from app.api.v1 import artifacts, auth, dialogs, drafts, health, materials, projects
+from app.api.v1 import (
+    artifacts,
+    auth,
+    dialogs,
+    drafts,
+    health,
+    materials,
+    members,
+    projects,
+    workspace,
+)
 from app.config import Settings, get_settings
 from app.core.concurrency import RuntimeLocks
 from app.core.errors import (
@@ -17,10 +27,12 @@ from app.core.errors import (
     register_exception_handlers,
 )
 from app.core.logging import configure_logging
+from app.core.rate_limit import RateLimiter
 from app.llm.base import LLMProvider
 from app.llm.mock import MockLLMProvider
 from app.storage.database import (
     begin_immediate,
+    configure_sqlite_wal,
     create_engine_and_factory,
     init_db,
     reap_stale_runs,
@@ -41,14 +53,20 @@ def create_app(
 ) -> FastAPI:
     """Создаёт и настраивает экземпляр FastAPI с SQLite WAL, CORS и обработчиками ошибок."""
     resolved_settings = settings or get_settings()
+    is_prod = resolved_settings.llm_env == "prod"
     engine, session_factory = create_engine_and_factory(resolved_settings.database_url)
 
     @asynccontextmanager
     async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
         configure_logging(log_format=resolved_settings.log_format)
-        await init_db(app_instance.state.engine)
+        if is_prod:
+            # В production схемой БД управляет Alembic до старта приложения; create_all() запрещён.
+            await configure_sqlite_wal(app_instance.state.engine)
+        else:
+            await init_db(app_instance.state.engine)
         async with begin_immediate(app_instance.state.session_factory) as session:
-            await reap_stale_runs(session, app_instance.state.settings.stale_run_seconds)
+            # При запуске 1 воркера все running от прошлого процесса считаются прерванными.
+            await reap_stale_runs(session, stale_seconds=0)
         try:
             yield
         finally:
@@ -63,6 +81,9 @@ def create_app(
         title="DreamForge API",
         version="0.1.0",
         lifespan=lifespan,
+        docs_url=None if is_prod else "/docs",
+        redoc_url=None if is_prod else "/redoc",
+        openapi_url=None if is_prod else "/openapi.json",
         # Отключаем OTel-логирование в FastAPI 0.165.1 из-за несовместимого вызова
         # opentelemetry._logs.get_logger с позиционными аргументами в opentelemetry-api 1.46.0.
         telemetry={"logs": False},
@@ -78,6 +99,7 @@ def create_app(
     app_instance.state.locks = RuntimeLocks(
         argon2_semaphore=asyncio.Semaphore(resolved_settings.auth_argon2_max_concurrency)
     )
+    app_instance.state.rate_limiter = RateLimiter()
     if llm_provider is None:
         if resolved_settings.llm_provider != "mock":
             raise RuntimeError(
@@ -108,6 +130,8 @@ def create_app(
         health.router,
         auth.router,
         projects.router,
+        members.router,
+        workspace.router,
         materials.router,
         artifacts.router,
         dialogs.router,

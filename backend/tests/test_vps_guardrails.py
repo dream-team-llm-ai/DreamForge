@@ -29,13 +29,15 @@ def test_settings_guardrails_defaults_and_empty_limits(
 ) -> None:
     """Проверяет дефолты guardrails и отключение дневных лимитов пустой строкой из env."""
     base = test_settings_factory()
+    assert base.llm_queue_wait_cap_s == 10.0
     assert base.auth_argon2_max_concurrency == 1
     assert base.auth_argon2_wait_timeout_s == 2.0
     assert base.daily_turn_limit_per_user == 100
     assert base.daily_turn_limit_global == 500
     assert base.log_format == "text"
 
-    disabled = Settings(
+    disabled = Settings(  # type: ignore[call-arg]
+        _env_file=None,
         jwt_secret=base.jwt_secret,
         database_url=base.database_url,
         daily_turn_limit_per_user="",  # type: ignore[arg-type]
@@ -306,17 +308,17 @@ async def test_daily_budget_per_user_blocks_third_turn_without_db_writes(
             assert run_count_after == run_count_before
 
 
-async def test_daily_budget_ignores_failed_runs(
+async def test_daily_budget_counts_failed_runs_with_model_requests(
     app_client_factory: ClientOpener,
     test_settings_factory: Callable[..., Settings],
 ) -> None:
-    """Ходы со статусом failed (#timeout / #badjson) не расходуют дневной бюджет."""
+    """S1: failed-ходы с model_requests_cnt > 0 (#timeout / #badjson) расходуют дневной бюджет."""
     settings = test_settings_factory(
         db_name="budget_failed.sqlite",
-        daily_turn_limit_per_user=1,
-        daily_turn_limit_global=1,
+        daily_turn_limit_per_user=2,
+        daily_turn_limit_global=2,
     )
-    async with app_client_factory(settings=settings) as (_test_app, client):
+    async with app_client_factory(settings=settings) as (test_app, client):
         token, _user_id, project_id, dialog_id = await _setup_user_project_dialog(
             client, email="failedruns@example.com"
         )
@@ -345,12 +347,64 @@ async def test_daily_budget_ignores_failed_runs(
         )
         assert badjson_resp.status_code == 502
 
-        ok_resp = await client.post(
+        async with test_app.state.session_factory() as session:
+            runs = (await session.scalars(select(AgentRun))).all()
+            assert len(runs) == 2
+            assert all(run.status == "failed" and run.model_requests_cnt == 1 for run in runs)
+
+        # Лимит 2 уже исчерпан двумя failed-обращениями к модели -> 429 LLM_BUDGET_EXCEEDED.
+        blocked_resp = await client.post(
             url,
             headers=headers,
             json={
                 "client_message_id": "cm-real-ok",
                 "content": "Обычный запрос после сбоев",
+                "mode": "general",
+            },
+        )
+        assert blocked_resp.status_code == 429
+        assert ErrorResponse.model_validate(blocked_resp.json()).error.code == "LLM_BUDGET_EXCEEDED"
+
+
+async def test_daily_budget_ignores_pre_llm_failed_runs(
+    app_client_factory: ClientOpener,
+    test_settings_factory: Callable[..., Settings],
+) -> None:
+    """S1: сбои до вызова модели (model_requests_cnt == 0) не расходуют бюджет."""
+    settings = test_settings_factory(
+        db_name="budget_prellm.sqlite",
+        daily_turn_limit_per_user=1,
+        daily_turn_limit_global=1,
+    )
+    async with app_client_factory(settings=settings) as (test_app, client):
+        token, user_id, project_id, dialog_id = await _setup_user_project_dialog(
+            client, email="prellm@example.com"
+        )
+        async with begin_immediate(test_app.state.session_factory) as session:
+            session.add(
+                AgentRun(
+                    turn_id=generate_uuid(),
+                    project_id=project_id,
+                    dialog_id=dialog_id,
+                    owner_id=user_id,
+                    client_message_id="cm-pre-llm-busy",
+                    attempt_no=1,
+                    active_stage="general",
+                    provider="mock",
+                    model_id="pending",
+                    prompt_version="v2",
+                    status="failed",
+                    model_requests_cnt=0,
+                    error_code="LLM_BUSY",
+                )
+            )
+
+        ok_resp = await client.post(
+            f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "client_message_id": "cm-after-prellm",
+                "content": "Запрос после pre-LLM сбоя",
                 "mode": "general",
             },
         )
@@ -405,6 +459,7 @@ async def test_daily_budget_allows_idempotent_replay_and_returns_409_for_running
                 Message(
                     id=running_msg_id,
                     dialog_id=dialog_id,
+                    author_user_id=user_id,
                     role="user",
                     mode="general",
                     content="В процессе",
@@ -576,10 +631,11 @@ async def test_three_accounts_concurrent_slow_provider_llm_busy_clean_db(
     settings = test_settings_factory(
         db_name="three_accounts_slow.sqlite",
         llm_turn_deadline_s=15,
+        llm_queue_wait_cap_s=0.1,
         stale_run_seconds=25,
         log_format="json",
     )
-    provider = _SlowMockProvider(delay_s=10.3)
+    provider = _SlowMockProvider(delay_s=0.4)
     async with app_client_factory(settings=settings, llm_provider=provider) as (test_app, client):
         logger = logging.getLogger("dreamforge")
         handler = [h for h in logger.handlers if h in _MANAGED_HANDLERS][0]
@@ -627,7 +683,7 @@ async def test_three_accounts_concurrent_slow_provider_llm_busy_clean_db(
         busy_logs = [rec for rec in turn_logs if rec.get("error_code") == "LLM_BUSY"]
         assert len(busy_logs) == 2
         for rec in busy_logs:
-            assert int(rec.get("queue_wait_ms", 0)) >= 9000
+            assert int(rec.get("queue_wait_ms", 0)) >= 50
             assert rec.get("model_requests_cnt") == 0
 
         async with test_app.state.session_factory() as session:
@@ -726,7 +782,7 @@ async def test_json_logging_early_429_and_trainer_turn_outcomes(
         db_name="json_logs_http.sqlite",
         auth_argon2_max_concurrency=1,
         auth_argon2_wait_timeout_s=0.05,
-        daily_turn_limit_per_user=1,
+        daily_turn_limit_per_user=2,
         daily_turn_limit_global=100,
         log_format="json",
     )

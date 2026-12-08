@@ -1,7 +1,8 @@
 """Pydantic-схемы диалогов ИИ-тренера, JSON-конверта модели и черновиков."""
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -13,8 +14,8 @@ TrainerMode = Literal["general", "ikr", "research_plan", "smarter"]
 class EvidenceQuote(BaseModel):
     """Цитата из проектного материала с привязкой к коду источника."""
 
-    source_id: str
-    quote: str
+    source_id: str = Field(min_length=1, max_length=32)
+    quote: str = Field(min_length=1, max_length=1000)
 
 
 class DraftPayload(BaseModel):
@@ -22,9 +23,9 @@ class DraftPayload(BaseModel):
 
     artifact_type: ArtifactModule
     scope: Literal["full", "field"]
-    target_field: str | None = None
-    target_label: str | None = None
-    summary: str
+    target_field: str | None = Field(default=None, max_length=100)
+    target_label: str | None = Field(default=None, max_length=200)
+    summary: str = Field(min_length=1, max_length=1000)
     patch: dict[str, Any]
 
 
@@ -32,12 +33,26 @@ class AIEnvelope(BaseModel):
     """Единый структурированный JSON-конверт ответа ИИ-тренера."""
 
     mode: TrainerMode
-    reply: str = Field(min_length=1)
-    questions: list[str] = Field(default_factory=list, max_length=3)
-    quick_replies: list[str] = Field(default_factory=list, max_length=3)
-    cited_source_ids: list[str] = Field(default_factory=list)
-    evidence_quotes: list[EvidenceQuote] = Field(default_factory=list)
+    reply: str = Field(min_length=1, max_length=8000)
+    questions: list[Annotated[str, Field(max_length=500)]] = Field(
+        default_factory=list, max_length=3
+    )
+    quick_replies: list[Annotated[str, Field(max_length=200)]] = Field(
+        default_factory=list, max_length=3
+    )
+    cited_source_ids: list[Annotated[str, Field(max_length=32)]] = Field(
+        default_factory=list, max_length=20
+    )
+    evidence_quotes: list[EvidenceQuote] = Field(default_factory=list, max_length=20)
     draft: DraftPayload | None = None
+
+    @field_validator("reply")
+    @classmethod
+    def ensure_non_blank_reply(cls, value: str) -> str:
+        """Отклоняет пустой после trim ответ модели."""
+        if not value.strip():
+            raise ValueError("Ответ модели reply не должен быть пустым")
+        return value
 
 
 class DialogCreateRequest(BaseModel):
@@ -54,6 +69,7 @@ class DialogOut(BaseModel):
     project_id: str
     module_type: ArtifactModule | None = None
     title: str
+    last_activity_at: datetime
     created_at: datetime
     updated_at: datetime
 
@@ -64,8 +80,11 @@ class SendMessageRequest(BaseModel):
     client_message_id: str = Field(min_length=1, max_length=64)
     content: str = Field(min_length=1, max_length=4000)
     mode: TrainerMode
-    active_field: str | None = None
-    material_ids: list[str] | None = Field(default=None, max_length=20)
+    active_field: str | None = Field(default=None, max_length=100)
+    target_id: str | None = Field(default=None, max_length=64)
+    material_ids: list[Annotated[str, Field(max_length=32)]] | None = Field(
+        default=None, max_length=20
+    )
 
     @field_validator("client_message_id", "content")
     @classmethod
@@ -74,6 +93,23 @@ class SendMessageRequest(BaseModel):
         if not value.strip():
             raise ValueError("Поле не должно быть пустым")
         return value
+
+
+class FirstMessageRequest(SendMessageRequest):
+    """Запрос на ленивое создание диалога (320:3) и отправку первого сообщения."""
+
+    dialog_id: str = Field(min_length=1, max_length=64)
+    title: str | None = Field(default=None, max_length=255)
+    module_type: ArtifactModule | None = None
+
+    @field_validator("dialog_id")
+    @classmethod
+    def validate_dialog_uuid(cls, value: str) -> str:
+        """Проверяет, что dialog_id — корректный UUID, и нормализует регистр."""
+        try:
+            return str(UUID(value.strip()))
+        except ValueError as exc:
+            raise ValueError("dialog_id должен быть корректным UUID") from exc
 
 
 class AgentStepOut(BaseModel):
@@ -110,9 +146,12 @@ class UserMessageOut(BaseModel):
 
     id: str
     client_message_id: str
+    author_user_id: str | None = None
+    author_name: str | None = None
     content: str
     mode: TrainerMode
     active_field: str | None = None
+    target_id: str | None = None
     material_ids: list[str] = Field(default_factory=list)
     created_at: datetime
 

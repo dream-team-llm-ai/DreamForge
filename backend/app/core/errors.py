@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -75,7 +76,16 @@ COMMON_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     409: {"model": ErrorResponse, "description": "Конфликт состояния или версии"},
     413: {"model": ErrorResponse, "description": "Превышен размер тела запроса"},
     422: {"model": ErrorResponse, "description": "Ошибка валидации входных данных"},
-    429: {"model": ErrorResponse, "description": "Сервис перегружен, повторите позже"},
+    429: {
+        "model": ErrorResponse,
+        "description": "Сервис перегружен, повторите позже",
+        "headers": {
+            "Retry-After": {
+                "description": "Рекомендуемая задержка перед повтором запроса в секундах",
+                "schema": {"type": "string"},
+            }
+        },
+    },
     500: {"model": ErrorResponse, "description": "Внутренняя ошибка сервера"},
     502: {"model": ErrorResponse, "description": "Ошибка внешнего провайдера LLM"},
     504: {"model": ErrorResponse, "description": "Превышен таймаут ответа LLM"},
@@ -163,12 +173,36 @@ def register_exception_handlers(app: FastAPI, cors_origins: Sequence[str]) -> No
 
     @app.exception_handler(Exception)
     async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
-        logger.exception(
-            "Необработанное исключение при обработке %s %s",
-            request.method,
-            request.url.path,
-            exc_info=exc,
-        )
+        route_path = getattr(request.scope.get("route"), "path", request.url.path)
+        settings = getattr(request.app.state, "settings", None)
+        is_prod = getattr(settings, "llm_env", "dev") == "prod"
+        if is_prod or isinstance(exc, SQLAlchemyError):
+            # Не дампим SQLAlchemy params и стек в prod, чтобы не утекали тексты материалов.
+            logger.error(
+                "Необработанное исключение %s при обработке %s %s",
+                type(exc).__name__,
+                request.method,
+                route_path,
+                extra={
+                    "event": "http_error",
+                    "route": route_path,
+                    "status_code": 500,
+                    "error_code": "INTERNAL_ERROR",
+                },
+            )
+        else:
+            logger.exception(
+                "Необработанное исключение при обработке %s %s",
+                request.method,
+                route_path,
+                exc_info=exc,
+                extra={
+                    "event": "http_error",
+                    "route": route_path,
+                    "status_code": 500,
+                    "error_code": "INTERNAL_ERROR",
+                },
+            )
         headers: dict[str, str] = {"X-Content-Type-Options": "nosniff"}
         origin = request.headers.get("origin")
         if origin and origin in allowed_origins:
