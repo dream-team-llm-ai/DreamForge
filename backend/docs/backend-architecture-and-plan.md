@@ -1,7 +1,7 @@
 # DreamForge Backend — структура, архитектура и план реализации
 
 > [!NOTE]
-> Техническая спецификация и дорожная карта `backend` (**Backend API Freeze `2b01d02` в `main`** → **Шаг `2.3` подготовка до объединения** → **Шаг `2.4` объединение с `frontend` и фиксы до `14.12`** → **полировка, VPS и пилот `14–18.12`** → **защита MVP `19.12.2026`** → `Post-MVP`). Включены **все 10 требований слайда УрФУ**, **все 17 экранов Figma `0:1` (`1280×732`)** и **все 6 разделов `320:3`**. Решения: [ADR 0002](../../docs/decisions/0002-backend-stack.md), [ADR 0005](../../docs/decisions/0005-llm-json-contract-and-providers.md), [contracts/backend-ai.md](../../contracts/backend-ai.md), [ai-engineer-package-v2.md](ai-engineer-package-v2.md).
+> Техническая спецификация и дорожная карта роли `backend` (**Backend API Freeze `2b01d02` в `main`** → **Шаг `2.3` подготовка стенда и приёмка промптов до объединения** → **Шаг `2.4` реактивные фиксы до `14.12` Feature Freeze** → **полировка, VPS и эксплуатация `14–18.12`** → **защита `19.12.2026`** → `Post-MVP`). Включены **все 10 требований слайда УрФУ**, **все 17 экранов Figma `0:1` (`1280×732`)** и **все 6 разделов `320:3`**. Решения: [ADR 0002](../../docs/decisions/0002-backend-stack.md), [ADR 0005](../../docs/decisions/0005-llm-json-contract-and-providers.md), [contracts/backend-ai.md](../../contracts/backend-ai.md), [ai-engineer-package-v2.md](ai-engineer-package-v2.md).
 
 ---
 
@@ -21,22 +21,22 @@
 
 ### 2.1. Покрытие 17 экранов `0:1` и 10 требований к 19 декабря
 
-| № / Треб. | Экран в Figma (`0:1`) / UX-поток | Реализация на backend (`main 2b01d02`) | Статус (`Back → UI`) |
+| № / Треб. | Экран в Figma (`0:1`) / UX-поток | Реализация на backend (`main 2b01d02`) | Статус `backend` |
 |---|---|---|---|
-| **—** | Регистрация (`1:1356`), Вход (`288:2`), Создание проекта (`1:2684`), Онбординг (`1:1803`), Обзор (`78:2`) | `users`, `projects`, `project_members`, `onboarding_json` (`<= 1000`), `GET /overview` (7 модулей + `needs_review` + `current_stage`) | **Backend ✅ → UI 🔜 2.4** |
-| **—** | ИИ-тренер (`78:212`), История (`109:2`), Выбор (`303:2`), Теория (`316:26`) | `dialogs (last_activity_at)`, `messages (author_user_id)`, `POST /dialogs/first-message`, `user_preferences.theory_seen_tools_json` | **Backend ✅ → UI 🔜 2.4** |
-| **1–3** | **ИКР (`1:708`)**, **План исследования (`92:212`)**, **SMARTER (`124:2`, `130:2`)** | `artifacts` (`ikr`, `research_plan` 6 секций / гипотезы опц., `smarter` 7 критериев), `artifact_versions` (+ `rationale`) | **Backend ✅ → UI 🔜 2.4** |
-| **4** | **Lean Canvas (`92:422`)** | `artifacts (canvas)`: 9 списочных блоков `[{id, text}]` без `open_questions`, ID-diff-гард, режим `canvas` | **Backend ✅ → UI 🔜 2.4** |
-| **5** | **Исследования (проведение + синтез)** *(вкладка «Материалы и анализ»)* | `materials` (`M01/R02`, `survey`, `planned\|conducted`, `PATCH /materials/{id}`) + `artifacts (research_analysis)` + режим `research_analysis` | **Backend ✅ → UI 🔜 2.4** |
-| **6** | **User Story Map (`92:632`; `294:684` исключён)** | `artifacts (story_map)`: `roles → goals → tasks` со стабильными ID (`<= 500` узлов, 3-уровневый diff-гард), режим `story_map` | **Backend ✅ → UI 🔜 2.4** |
-| **7** | **Бэклог продукта (`92:842`)** *(обучение агентной разработке)* | `backlog_items` (`story\|task\|bug\|improvement`), фильтры, `/reorder`, `executor: human\|agent`, `/agent-brief`, AI `upsert_items` + `duplicate_warnings` | **Backend ✅ → UI 🔜 2.4** |
-| **8** | **Планирование спринта (`92:1052`)** | `sprints` + `sprint_items` (`<= 1 active`), `team_availability` (часы + резерв + `notes`), детерм. ёмкость `hours\|sp`, план с ИИ-агентами, `/start\|complete` | **Backend ✅ → UI 🔜 2.4** |
-| **9** | **Daily / Demo / Retro** *(вкладка «Встречи команды»)* | `team_reviews` (`daily\|demo\|retro`, `sprint_id`), `GET/POST/PATCH /team-reviews`, режим `team_review` | **Backend ✅ → UI 🔜 2.4** |
-| **10** | **Команды `5–7` человек** *(панель участников)* | `project_members (owner\|member, <= 7)`, `GET/POST/DELETE .../members` (чистит `workspace` и `assignee_user_id`), общие чаты | **Backend ✅ → UI 🔜 2.4** |
+| **—** | Регистрация (`1:1356`), Вход (`288:2`), Создание проекта (`1:2684`), Онбординг (`1:1803`), Обзор (`78:2`) | `users`, `projects`, `project_members`, `onboarding_json` (`<= 1000`), `GET /overview` (7 модулей + `needs_review` + `current_stage`) | **✅ Готово** |
+| **—** | ИИ-тренер (`78:212`), История (`109:2`), Выбор (`303:2`), Теория (`316:26`) | `dialogs (last_activity_at)`, `messages (author_user_id)`, `POST /dialogs/first-message`, `user_preferences.theory_seen_tools_json` | **✅ Готово** |
+| **1–3** | **ИКР (`1:708`)**, **План исследования (`92:212`)**, **SMARTER (`124:2`, `130:2`)** | `artifacts` (`ikr`, `research_plan` 6 секций / гипотезы опц., `smarter` 7 критериев), `artifact_versions` (+ `rationale`) | **✅ Готово** |
+| **4** | **Lean Canvas (`92:422`)** | `artifacts (canvas)`: 9 списочных блоков `[{id, text}]` без `open_questions`, ID-diff-гард, режим `canvas` | **✅ Готово** |
+| **5** | **Исследования (проведение + синтез)** *(вкладка «Материалы и анализ»)* | `materials` (`M01/R02`, `survey`, `planned\|conducted`, `PATCH /materials/{id}`) + `artifacts (research_analysis)` + режим `research_analysis` | **✅ Готово** |
+| **6** | **User Story Map (`92:632`; `294:684` исключён)** | `artifacts (story_map)`: `roles → goals → tasks` со стабильными ID (`<= 500` узлов, 3-уровневый diff-гард), режим `story_map` | **✅ Готово** |
+| **7** | **Бэклог продукта (`92:842`)** *(обучение агентной разработке)* | `backlog_items` (`story\|task\|bug\|improvement`), фильтры, `/reorder`, `executor: human\|agent`, `/agent-brief`, AI `upsert_items` + `duplicate_warnings` | **✅ Готово** |
+| **8** | **Планирование спринта (`92:1052`)** | `sprints` + `sprint_items` (`<= 1 active`), `team_availability` (часы + резерв + `notes`), детерм. ёмкость `hours\|sp`, план с ИИ-агентами, `/start\|complete` | **✅ Готово** |
+| **9** | **Daily / Demo / Retro** *(вкладка «Встречи команды»)* | `team_reviews` (`daily\|demo\|retro`, `sprint_id`), `GET/POST/PATCH /team-reviews`, режим `team_review` | **✅ Готово** |
+| **10** | **Команды `5–7` человек** *(панель участников)* | `project_members (owner\|member, <= 7)`, `GET/POST/DELETE .../members` (чистит `workspace` и `assignee_user_id`), общие чаты | **✅ Готово** |
 
 ### 2.2. Покрытие функциональной спецификации Figma `320:2` → `320:3` (все 6 разделов)
 
-| Раздел `320:3` | Реализация (`backend` ✅ `main 2b01d02` → `frontend` 🔜 `2.4`) |
+| Раздел `320:3` | Реализация на `backend` (`✅ Готово`, `main 2b01d02`) |
 |---|---|
 | **01–02 Вкладки и Панели** | До 10 вкладок, до 2 панелей, DnD/resize/maximize/sidebar в `project_workspace` (`GET/PUT .../workspace` + `revision`) |
 | **03–04 Теория и Тренер** | Монотонные флаги `user_preferences` (на аккаунт) и `project_workspace` (на `project+user`), смена `mode`/`active_field`/`target_id` на каждом ходе без потери чата |
@@ -119,7 +119,7 @@ backend/
 
 **Коды ошибок:** `AUTH_INVALID_CREDENTIALS`, `AUTH_TOKEN_EXPIRED`, `AUTH_BUSY`, `AUTH_RATE_LIMITED`, `RATE_LIMITED`, `REGISTRATION_INVITE_REQUIRED`, `REGISTRATION_DOMAIN_NOT_ALLOWED`, `EMAIL_ALREADY_EXISTS`, `FORBIDDEN`, `NOT_FOUND`, `METHOD_NOT_ALLOWED`, `PAYLOAD_TOO_LARGE`, `VALIDATION_ERROR`, `PROJECT_MEMBER_LIMIT_EXCEEDED`, `OWNER_CANNOT_LEAVE`, `QUOTA_EXCEEDED`, `WORKSPACE_VERSION_CONFLICT`, `DIALOG_ALREADY_EXISTS`, `GENERATION_IN_PROGRESS`, `CLIENT_MESSAGE_ID_CONFLICT`, `DRAFT_STALE`, `DRAFT_DISMISSED`, `ARTIFACT_VERSION_CONFLICT`, `SPRINT_CAPACITY_EXCEEDED`, `ACTIVE_SPRINT_EXISTS`, `LLM_BUSY`, `LLM_BUDGET_EXCEEDED`, `LLM_REFUSED`, `SOURCE_NOT_IN_PROJECT`, `LLM_TIMEOUT`, `LLM_PROVIDER_ERROR`, `LLM_INVALID_JSON`, `INTERNAL_ERROR`.
 
-### 6.1. Стыковка Vite SPA (`dev/frontend` — Шаг `2.4` против локального `/api/v1`)
+### 6.1. Ожидания сервера от клиента (`/api/v1`)
 
 1. **Сеть и без тихого фолбэка:** Vite dev-proxy `/api → http://127.0.0.1:8000` (на сервере — Caddy), таймаут клиента `>= 75 с`. При ошибке HTTP показывать явную ошибку (тихий откат в `localStorage` **запрещён**).
 2. **Auth и проект (`5–7` чел.):** JWT (`/auth/login`, `/auth/register`, `GET /auth/me` + `GET /projects`), `name ↔ title` в `PATCH /projects/{id}`, `PUT /onboarding`, управление участниками (`/members`).
@@ -136,35 +136,31 @@ backend/
 
 ---
 
-## 8. Дорожная карта до защиты (`19.12.2026`)
+## 8. Дорожная карта `backend` до защиты (`19.12.2026`)
 
-### Выполнено (`PR #62–#63`, `PR #67–#72`, `main 2b01d02`)
+### Выполнено (`PR #62–#63`, `PR #67–#75`, `main 9fd9499`)
 - **Stage 0–1 + Инфраструктура (`PR #62–#63`):** `PERS-spike` `6/6` (`api.giga.chat/v1`, `X-Session-ID`, `60 с`), CI (`ci.yml`), VPS Docker+Caddy (`deploy/`) и `load_test_3_accounts.py`.
 - **Волна 1 (`1.1–1.2`, `PR #67–#70`):** Alembic `0001–0002`, команды `5–7` чел., `320:3` API, общие чаты `first-message`, `S1–S4`, `AgentRunner`/`GigaChatProvider` и live **Доказательство №1** (`GigaChat-2-Pro E01,E02,E04,E08 → 4/4 PASS`, `0 repair` против `3/4` у `3-Ultra`).
 - **Волна 2 (`2.1–2.2`, `PR #71–#72` — Backend API Freeze):** Alembic `0003–0004` (`16` таблиц), `46` операций `/api/v1` (все `10` режимов и `10/10` требований: `Canvas`, `USM`, `materials` + `research_analysis`, `needs_review`, `backlog`, `sprints`, `team_reviews`, multi-target HITL), `5` read-tools `0 PII`, **`172` pytest**, `smoke.hurl` (`20/20`), `mock evals` (`10/10`), live `GigaChat-2-Pro E01–E08 PASS` (`0 repair`).
+- **Порядок ролей и документации (`PR #73–#75`):** прямой доступ `ai` (`dev/ai`) к `backend/data/prompts/` (SSOT), чистка устаревших `.md`, синхронизация `5` веток (`diff=0`).
 
-### Шаг `2.3` (`9–11.12`) — что осталось до объединения с `frontend`
-1. **AI (`@salkaroo`, `dev/ai`):** ревью/доработка `10` промптов напрямую в `backend/data/prompts/` (SSOT), оформление `docs/decisions/0004-llm-selection.md` и оценка рубрик `R1–R5`; после мержа `dev/ai → main` backend запускает контрольный прогон `pytest backend\tests\test_parser.py` + `run_evals.py` (`mock` и live `GigaChat-2-Pro`).
-2. **Локальный стенд `backend`:** подготовка `.env` (`LLM_PROVIDER=mock` / локальный `gigachat`), прогон `alembic upgrade head` → `python -m app.seed` → `uvicorn --workers 1` для стыковки с Vite SPA.
-3. **Решение по `IKR ↔ Research` (`@shtukaturka228` + `@adoroannegare`):** если оба дают ОК на опциональные `ikr.data.product_concept` (`null`), `research_plan.data.research_title` (`""`, `<= 200`) и `confirmed_ikr` в `mode=research_plan` (`0` миграций БД, `0` новых маршрутов; статус `done` не блокируется, `extra="forbid"` + field-guard, передача строго в `messages[-1]` с `nonce`/S4 без сброса `messages[0]`) — backend вносит микро-PR до `14.12`; иначе остаётся в бэклоге Post-MVP.
+### Шаг `2.3` (`9–11.12`) — задачи `backend` до объединения с `frontend`
+1. **Приёмка и контрольный прогон промптов (`backend/data/prompts/`):** после входящего PR из `dev/ai` прогнать `pytest backend\tests\test_parser.py`, `run_evals.py --provider mock` (`E01–E12`) и live `GigaChat-2-Pro`, провести ревью и влить PR в `main`.
+2. **Локальный стенд для стыковки:** поддерживать воспроизводимый запуск (`backend/.env`, `alembic upgrade head` → `python -m app.seed` → `uvicorn --workers 1` на `127.0.0.1:8000`) и `smoke.hurl` (`20/20`).
+3. **Условный микро-PR `IKR ↔ Research` *(только после входящего ОК от `design` и `frontend`)*:** опциональные `ikr.data.product_concept` (`null`), `research_plan.data.research_title` (`""`, `<= 200`) и `confirmed_ikr` в `mode=research_plan` (`0` миграций БД, `0` новых маршрутов; статус `done` не блокируется, `extra="forbid"` + field-guard, передача строго в `messages[-1]` с `nonce`/S4 без сброса `messages[0]`).
 
-### Шаг `2.4` (до `14.12` — объединение `frontend ↔ backend`, реактивные фиксы и Feature Freeze)
-- **Объединение `frontend ↔ backend` (`@adoroannegare`, `dev/frontend`):** привязать все `17` экранов `0:1`, `6` разделов `320:3` и 3 потока («Материалы и анализ», «Встречи», «Команда 5–7 чел.») к локальному `/api/v1` строго без тихого фолбэка в `localStorage`.
-- **Реактивные фиксы `backend`:** точечные исправления расхождений DTO, статусов, краевой валидации и промптов, выявленных при стыковке `frontend`/`ai`/`design`.
-  - **Обязательные инварианты:** (1) 100% обратная совместимость `/api/v1` (вкл. `POST /drafts/{id}/apply` без тела и `{}`); (2) при любом изменении схем — экспорт `contracts/openapi.json` и обновление `test_openapi_snapshot.py` **отдельным коммитом `docs(contracts): ...`**; (3) **регрессионный `pytest`** на каждый баг + полный прогон сенсоров (`ruff`, `mypy --strict`, `pytest`, `alembic check`, `smoke.hurl`).
-- **Локальный 12-шаговый E2E (`frontend` + `backend`):** проход всего сценария от регистрации и ИКР до Спринтов и Retro в браузере (вкл. `F5`, смену проектов и 2 участников) + `E01–E12` (`run_evals.py`).
+### Шаг `2.4` (до `14.12` Feature Freeze) — задачи `backend` при объединении с `frontend`
+1. **Реактивные фиксы `backend`:** точечные исправления расхождений DTO, статусов, краевой валидации, ошибок `404`/`409`/`429` и парсера/контекста по замечаниям смежных ролей.
+2. **Обязательные инварианты фиксов:** (1) 100% обратная совместимость `/api/v1` (вкл. `POST /drafts/{id}/apply` без тела и `{}`); (2) при любом изменении схем — экспорт `contracts/openapi.json` и обновление `test_openapi_snapshot.py` **отдельным коммитом `docs(contracts): ...`**; (3) **регрессионный `pytest`** на каждый баг + полный прогон сенсоров (`ruff`, `mypy --strict`, `pytest`, `alembic check`, `smoke.hurl`).
+3. **Бэкенд-гейт Feature Freeze (`14.12`):** подтверждены миграции `0001–0004`, обратная совместимость `46` маршрутов `/api/v1`, негативные кейсы `404`/`409`/`429`/`DRAFT_STALE`, `pytest`, `smoke.hurl` и `E01–E12` (`mock` + live `GigaChat-2-Pro`).
 
-### Гейт заморозки фич `14.12` (Feature Freeze)
-1. Пройдена матрица **10 требований × 17 фреймов × 6 разделов `320:3`** и локальный **12-шаговый E2E** без моков/подмен/`localStorage`-фолбэка.
-2. Подтверждены миграции `0001–0004`, обратная совместимость `46` маршрутов `/api/v1`, негативные кейсы `404`/`409`/`429`/`DRAFT_STALE`.
-3. Все `10` промптов в `backend/data/prompts/`, `ADR 0004` и рубрики `R1–R5` закрыты `@salkaroo`, пройдены `E01–E12` и `live GigaChat-2-Pro`.
+### Полировка, VPS и эксплуатация (`14–18.12`) → Защита (`19.12`) — только задачи `backend`
+*(С `14.12` новые фичи и изменения схемы API/БД заморожены — только точечные багфиксы с регрессионными тестами; конфиги `deploy/*` и `deploy/README.md` сохраняются.)*
+- **Выкат `deploy/` на VPS:** запуск Docker + Caddy (`LLM_ENV=prod`, `alembic upgrade head && alembic check`, CA Минцифры, скрытые `/docs`) и 2-участниковая API-приёмка на VPS.
+- **Нагрузочные прогоны на VPS:** выполнить `load_test_3_accounts.py` (`3`, `7`, `15–21` акк.) и зафиксировать вердикт `evaluate_gate_912` (План A `GigaChat-2-Pro PERS` в разнесённых слотах vs переключение адаптера на План B `Cloud.ru`).
+- **Эксплуатация и `18.12` restore:** мониторинг JSON-логов и квот `agent_runs` во время пилотов; **`18.12`** — проверка SQLite-бэкапа и восстановления на VPS ([deploy/README.md](../../deploy/README.md)); **`19.12`** — техподдержка бэкенда на защите (локальный `mock` — только явно обозначенный резерв).
 
-### Полировка, VPS и пилот (`14–18.12`) → Защита (`19.12`)
-*(С `14.12` новые фичи запрещены — только полировка UX, текстов промптов и точечных багфиксов с регрессионными тестами; конфиги `deploy/*` и `deploy/README.md` сохраняются.)*
-- **Полировка и выкат на VPS:** чистка UI/текстов, выкат Docker+Caddy на VPS и закрытие VPS-доказательств №2–№3 гейта `9.12` (2-участниковая API-приёмка + 4 нагрузочных прогона `load_test_3_accounts.py` `3/7/15–21` акк. → вердикт PERS в разнесённых слотах vs условный Cloud.ru).
-- **Волна 3 (`14–18.12`) → Защита (`19.12`):** 3 пилотные сессии команд `5–7` чел. с фиксацией числителя/знаменателя 3 метрик (`>= 80%`); **`18.12`** — репетиция защиты и проверка восстановления SQLite-бэкапа; **`19.12`** — финальная защита MVP (локальный `mock` — только явно обозначенный резерв).
-
-### Post-MVP (после `19.12`)
-1. `FTS5` / `pgvector` (`search_materials`) и загрузка бинарных файлов.
-2. Отдельные таблицы трассировки, `project_memory`, UI истории/отката версий и внечатовый SMARTER-критик.
+### Post-MVP (после `19.12`) — бэкенд-бэклог
+1. `FTS5` / `pgvector` (`search_materials`) и эндпоинты загрузки бинарных файлов.
+2. Отдельные таблицы трассировки, `project_memory`, эндпоинты истории/отката версий и внечатовый SMARTER-критик.
 3. Потоковый `SSE` (`AgentStreamEvent`), `PostgreSQL + asyncpg`, `--workers > 1` с DB-locks.
