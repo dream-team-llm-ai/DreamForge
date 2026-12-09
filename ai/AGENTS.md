@@ -12,7 +12,7 @@
   1. Проревьюить и при необходимости доработать `10` промптов v2.1 **напрямую в [`backend/data/prompts/`](../backend/data/prompts/)** (сохраняя стиль `teach`, неизменный `messages[0]`, `get_project_overview()` и кавычки `artifact_type` в `system-v2.1.txt` под автотесты CI).
   2. Оформить **`docs/decisions/0004-llm-selection.md`** по [шаблону ADR](../docs/decisions/0000-template.md) (результаты `GigaChat-2-Pro` vs `GigaChat-3-Ultra`, итоги `PERS-spike` из [ai-engineer-package-v2.md](../backend/docs/ai-engineer-package-v2.md) и условный План B `Cloud.ru`).
   3. Зафиксировать оценку педагогических рубрик **`R1–R5`** и заметки по тренеру в `ai/` (например, `ai/rubrics-r1-r5.md`).
-  4. *(Условно, для Шага `2.4`)* После ОК `@shtukaturka228` и `@adoroannegare` (и backend-PR) обновить промпт `research_plan` под `research_title` и `confirmed_ikr` (`product_concept` на ИКР отсечён). *(С `14.12` по `18.12` — только полировка формулировок.)*
+  4. *(После backend-PR `confirmed_ikr`)* Обновить промпт `research_plan-v2.txt` под `confirmed_ikr` (новые UI-поля `product_concept` и `research_title` отсечены). *(С `14.12` по `18.12` — только полировка формулировок.)*
 
 ## Как работать и проверять
 
