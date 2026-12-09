@@ -66,17 +66,17 @@ if [ "$BRANCH" = "dev/docs" ] && [ "$SPARSE_MODE" != "full" ]; then
   COMMON_DIRS=(contracts docs/decisions team scripts .githooks .cursor)
   if [ "$SPARSE_MODE" = "only-me" ]; then
     case "$ROLE" in
-      ai) ROLE_DIRS=(ai) ;;
+      ai) ROLE_DIRS=(ai backend/data/prompts) ;;
       design) ROLE_DIRS=(design) ;;
       analytics) ROLE_DIRS=(docs/product) ;;
       teamlead) ROLE_DIRS=(docs/management) ;;
     esac
   else
-    ROLE_DIRS=(ai design docs/product docs/management)
+    ROLE_DIRS=(ai backend/data/prompts design docs/product docs/management)
   fi
   git sparse-checkout init --cone
   git sparse-checkout set "${ROLE_DIRS[@]}" "${COMMON_DIRS[@]}"
-  echo "Включён упрощённый вид (sparse-checkout) для $BRANCH: скрыты backend/, frontend/, .github/, .vscode/."
+  echo "Включён упрощённый вид (sparse-checkout) для $BRANCH: скрыты backend/ (кроме backend/data/prompts/), frontend/, .github/, .vscode/."
   echo "(Вернуть все папки: git sparse-checkout disable)"
 fi
 

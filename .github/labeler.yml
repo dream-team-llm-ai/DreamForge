@@ -6,7 +6,7 @@
       - any-glob-to-any-file: 'frontend/**'
 "area:ai":
   - changed-files:
-      - any-glob-to-any-file: 'ai/**'
+      - any-glob-to-any-file: ['ai/**', 'backend/data/prompts/**']
 "area:design":
   - changed-files:
       - any-glob-to-any-file: 'design/**'
