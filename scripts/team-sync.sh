@@ -39,7 +39,7 @@ git ls-tree --name-only origin/main docs/decisions/ 2>/dev/null | grep -vE '^doc
 echo
 echo "=== GitHub CLI (gh): открытые PR (задачи и бэклог — в Miro) ==="
 if ! command -v gh >/dev/null 2>&1; then
-  echo "(gh не установлен — задачи в Miro и team/sprints/sprint-0.md; для работы агента с PR установи gh и выполни: gh auth login -h github.com -s repo, см. CONTRIBUTING.md)"
+  echo "(gh не установлен — задачи в Miro; для работы агента с PR установи gh и выполни: gh auth login -h github.com -s repo, см. CONTRIBUTING.md)"
 elif ! gh auth status >/dev/null 2>&1; then
   echo "(gh не авторизован — для работы с PR выполни: gh auth login -h github.com -s repo; задачи смотри в Miro)"
 else

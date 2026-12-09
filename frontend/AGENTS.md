@@ -5,19 +5,19 @@
 
 Можно менять: всё, кроме `backend/` и `team/status/backend.md` (см. [team/scopes.conf](../team/scopes.conf)).
 
-## Статус `2b01d02` и что делать прямо сейчас (Шаг `2.3`)
+## Статус `2b01d02` и что делать прямо сейчас (Шаг `2.4` — объединение до `14.12`, далее полировка `14–18.12`)
 
 - **Готово на backend (`main 2b01d02` — Backend API Freeze):** заморожены все **`46` операций `/api/v1` на `33` путях** в [contracts/openapi.json](../contracts/openapi.json), `16` таблиц БД (`Alembic 0001–0004`), все `10` режимов ИИ-тренера (`live GigaChat-2-Pro E01–E08 PASS`), команды `5–7` человек и серверный `workspace 320:3`.
-- **Твой фокус прямо сейчас (Шаг `2.3`, локальная стыковка):**
+- **Твой фокус прямо сейчас (до Feature Freeze `14.12`):**
   1. Подключить все **`17` экранов `0:1`**, **`6` разделов `320:3`** и 3 компактных потока («Материалы и анализ», «Встречи Daily/Demo/Retro», «Команда 5–7 чел.») к локальному `/api/v1` (`backend/.env`: `LLM_PROVIDER=mock`, см. [README.md](README.md)).
   2. Закрыть локальный **12-шаговый браузерный E2E** (и модули Волны 2 + `F5`) без подмен и без тихого фолбэка в `localStorage`.
-  3. **Запросить правки в Шаг `2.4` + дать решение по предложению `IKR ↔ Research`:** если всплывут баги/расхождения DTO — открыть Issue/написать `backend`; отдельно подтвердить, вписываются ли опциональные `ikr.data.product_concept` (`1:708`) и `research_plan.data.research_title` (`92:212`) в текущее окно стыковки `11–13.12`.
-  4. Оформить `docs/decisions/0003-frontend-stack.md` (по [шаблону ADR](../docs/decisions/0000-template.md)).
+  3. **Запросить фиксы у backend + дать решение по `IKR ↔ Research`:** если всплывут баги/расхождения DTO — открыть Issue/написать `backend`; отдельно до `14.12` подтвердить, вписываются ли опциональные `ikr.data.product_concept` (`1:708`) и `research_plan.data.research_title` (`92:212`) до заморозки.
+  4. Оформить `docs/decisions/0003-frontend-stack.md` (по [шаблону ADR](../docs/decisions/0000-template.md)). *(С `14.12` — только полировка UI.)*
 
 ## Стек, проверки и источники истины
 
 - **Стек:** `React 19`, `TypeScript 5.9`, `Vite 7` (`frontend/package.json`). Перед коммитом: `npm run build` (`tsc --noEmit && vite build`) из `frontend/` и `.\scripts\check-scope.ps1` → `OK`.
-- **Источники истины:** HTTP DTO — [contracts/openapi.json](../contracts/openapi.json); схемы `ArtifactResponse.data` — [backend/app/schemas/artifact.py](../backend/app/schemas/artifact.py) и [backend/docs/ai-engineer-package-v2.md](../backend/docs/ai-engineer-package-v2.md); чеклист стыковки SPA — [backend/docs/backend-architecture-and-plan.md](../backend/docs/backend-architecture-and-plan.md) (§§`2.1`, `2.2`, `6.1`); макеты — [design/figma-links.md](../design/figma-links.md) и [contracts/ui-sitemap.md](../contracts/ui-sitemap.md) (канон `USM 92:632`; `294:684` исключён).
+- **Источники истины:** HTTP DTO — [contracts/openapi.json](../contracts/openapi.json); схемы `ArtifactResponse.data` — [backend/app/schemas/artifact.py](../backend/app/schemas/artifact.py) и [backend/docs/ai-engineer-package-v2.md](../backend/docs/ai-engineer-package-v2.md); чеклист стыковки SPA — [backend/docs/backend-architecture-and-plan.md](../backend/docs/backend-architecture-and-plan.md) (§§`2.1`, `2.2`, `6.1`); макеты — [Figma `0:1` + `320:3`](https://www.figma.com/design/Wc8RsitxHTpMnLFvn39kFY/Untitled?node-id=0-1) (канон `USM 92:632`; `294:684` исключён).
 
 ## Обязательные инварианты интеграции с backend
 

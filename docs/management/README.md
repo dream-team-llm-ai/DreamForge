@@ -3,8 +3,8 @@
 > [!NOTE]
 > Рабочая папка роли `teamlead` (@kirillku-02) в ветке `dev/docs`. Правила для ИИ-агента — в [AGENTS.md](AGENTS.md).
 
-- **Задачи:** [Доска Miro (задачи команды)](https://miro.com/app/board/uXjVEHRi8WA=/)
-- **Файлы Sprint 0:** `sprint-plan.md`, `meetings.md`, `risks.md`
+- **Задачи и канбан:** [Доска Miro](https://miro.com/app/board/uXjVEHRi8WA=/)
+- **Фокус:** координация Feature Freeze `14.12`, слоты пилота `14–18.12` (`>= 3` команды по `5–7` чел.) и защита `19.12` (заметки в `docs/management/`).
 
 ## Как сдать результат
 1. **На сайте GitHub:** открой файл в `docs/management/` → карандаш → сохрани изменения в `dev/docs`.
