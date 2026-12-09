@@ -3,8 +3,8 @@
 > [!NOTE]
 > Рабочая папка роли `design` (@shtukaturka228) в ветке `dev/docs`. Правила для ИИ-агента — в [AGENTS.md](AGENTS.md).
 
-- **Задачи:** [Доска Miro (задачи команды)](https://miro.com/app/board/uXjVEHRi8WA=/)
-- **Файлы Sprint 0:** `style.md`, `figma-links.md`, папка `sketches/`, а также карта экранов [contracts/ui-sitemap.md](../contracts/ui-sitemap.md)
+- **Задачи:** [Доска Miro](https://miro.com/app/board/uXjVEHRi8WA=/) (до `14.12` Feature Freeze, далее полировка `14–18.12`)
+- **Макеты:** [Figma (`0:1` 17 экранов + `320:3` логика)](https://www.figma.com/design/Wc8RsitxHTpMnLFvn39kFY/Untitled?node-id=0-1), сюда (`design/`) можно сохранять наброски и заметки по дизайну.
 
 ## Как сдать результат
 1. **На сайте GitHub:** открой `.md`-файл → карандаш (или «Add file → Upload files» для картинок/набросков до 10 МБ) → сохрани в `dev/docs`.

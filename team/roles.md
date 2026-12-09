@@ -8,7 +8,7 @@
 | backend | код | `dev/backend` | `backend` | всё, кроме `frontend/` и `team/status/frontend.md` | Денис (@Gupkagrop) |
 | frontend | код | `dev/frontend` | `frontend` | всё, кроме `backend/` и `team/status/backend.md` | @adoroannegare, @shtukaturka228 |
 | ai | документы | `dev/ai` | `ai` | `ai/`, `backend/data/prompts/` (`.txt/.json/.md`), `contracts/backend-ai.md`, `docs/decisions/` | @salkaroo |
-| design | документы | `dev/docs` (общая, опц.) | `design` | `design/`, `contracts/ui-sitemap.md` | @shtukaturka228 |
+| design | документы | `dev/docs` (общая, опц.) | `design` | `design/` | @shtukaturka228 |
 | analytics | документы | `dev/docs` (общая, опц.) | `analytics` | `docs/product/` | @kwistren |
 | teamlead | документы | `dev/docs` (общая, опц.) | `teamlead` | `docs/management/`, `docs/decisions/` | @kirillku-02 |
 
