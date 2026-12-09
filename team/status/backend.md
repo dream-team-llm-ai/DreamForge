@@ -329,3 +329,8 @@
   - **`@shtukaturka228` (`design`)**: закрыть UX 3 компактных потоков, 2 кейса `320:3` и размещение `product_concept` (`1:708` vs `92:422`) + `research_title` (`92:212`);
   - **`@kwistren`, `@kirillku-02`**: зафиксировать `10/10` + 3 метрики (`>= 80%`) в `mvp-scope.md`, обновить `risks.md`/`sprint-plan.md`, набрать `>= 3` команды `5–7` чел. и утвердить `ADR 0005`.
 - Дальше: Шаг `2.3` (локальная стыковка UI ↔ API и ревью промптов) → Шаг `2.4` (фиксы) → выкат на VPS и пилот.
+
+## 2026-12-09 (maint: выделена отдельная ветка `dev/ai` для роли AI) — `maint/dev-ai-branch` — Agent: Antigravity (оператор: @Gupkagrop)
+- Сделано: для роли `ai` (`@salkaroo`) выделена отдельная ветка `dev/ai` (`team/scopes.conf`, `scripts/check-scope.sh`, `scripts/setup.sh`, `scripts/team-sync.sh`, `team/roles.md`, `AGENTS.md`, `CONTRIBUTING.md`, `.github/copilot-instructions.md`, `ai/*`, `team/status/ai.md`, `backend/data/prompts/README.md`, `contracts/backend-ai.md`, `ADR 0005`); `dev/docs` (`design`, `analytics`, `teamlead`) полностью изолирована от `ai/`, `backend/data/prompts/`, `contracts/backend-ai.md` и `team/status/ai.md`.
+- Нужно от других: **`@salkaroo` (`ai`)** — работать в новой ветке `dev/ai` (`.\scripts\setup.ps1 ai` или на сайте GitHub).
+- Дальше: Шаг `2.3` (локальная стыковка UI ↔ API, ревью промптов в `dev/ai` и `ADR 0004`) → Шаг `2.4`.
