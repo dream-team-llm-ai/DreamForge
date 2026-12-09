@@ -342,3 +342,7 @@
   - обновлён [`scripts/setup.sh`](../../scripts/setup.sh) (`dev/ai` оставляет видимой `backend/docs/` для чтения спецификации AI-инженером) и [`scripts/team-sync.sh`](../../scripts/team-sync.sh), актуализированы все входные доки ролей.
 - Нужно от других: **`@salkaroo` (`ai`)** — работать в ветке `dev/ai` над `backend/data/prompts/`, `ADR 0004` и рубриками `R1–R5` до `14.12`; **`@adoroannegare` (`frontend`)** + **`@shtukaturka228` (`design`)** — стыковка в `2.4` и решение по `IKR/Research`.
 - Дальше: Шаг `2.3` → Шаг `2.4` (до `14.12` Feature Freeze) → полировка и пилот (`14–18.12`).
+
+## 2026-12-09 (очистка плана бэкенда до задач роли `backend`) — `dev/backend` — Agent: Antigravity (оператор: @Gupkagrop)
+- Сделано: в [`backend-architecture-and-plan.md`](../../backend/docs/backend-architecture-and-plan.md) убраны задачи `frontend`, `ai`, `design`, `analytics` и `teamlead` — оставлены строго задачи роли `backend` (Шаги `2.3` до объединения, `2.4` фиксы до `14.12` Feature Freeze, выкат/нагрузка VPS и restore `14–18.12`, техподдержка `19.12` и бэклог Post-MVP).
+- Дальше: Шаг `2.3` (приёмка PR из `dev/ai`, локальный стенд, условный `IKR/Research`) → Шаг `2.4` до `14.12`.
