@@ -15,10 +15,10 @@ from app.api.deps import (
 from app.core.errors import COMMON_ERROR_RESPONSES
 from app.core.rate_limit import extract_client_ip
 from app.core.security import CurrentUserDep
-from app.schemas.artifact import ArtifactModule
 from app.schemas.dialog import (
     DialogCreateRequest,
     DialogDetailOut,
+    DialogModule,
     DialogOut,
     FirstMessageRequest,
     SendMessageRequest,
@@ -81,7 +81,7 @@ async def get_project_dialog_detail(
 @router.get("/projects/{project_id}/modules/{module}/dialog")
 async def get_or_create_project_module_dialog(
     project_id: str,
-    module: ArtifactModule,
+    module: DialogModule,
     user: CurrentUserDep,
     session_factory: SessionFactoryDep,
     settings: SettingsDep,

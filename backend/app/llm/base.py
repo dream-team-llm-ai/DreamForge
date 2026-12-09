@@ -137,6 +137,7 @@ class LLMRequest:
     mode: TrainerMode
     user_message: str
     active_field: str | None = None
+    target_id: str | None = None
     requested_material_ids: list[str] = field(default_factory=list)
     available_materials: list[MaterialCatalogItem] = field(default_factory=list)
     # Используется только провайдером при имитации чтения get_materials, не для системного промпта.

@@ -7,10 +7,10 @@ import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from functools import lru_cache
-from typing import Any
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from app.core.errors import AppError
 from app.schemas.artifact import (
@@ -34,7 +34,32 @@ from app.schemas.artifact import (
     UsmTask,
     validate_artifact_data,
 )
-from app.schemas.dialog import AIEnvelope, DraftPayload, EvidenceQuote, TrainerMode
+from app.schemas.backlog import (
+    BacklogDraftItem,
+    BacklogDraftPatch,
+    BacklogDuplicateWarning,
+    find_duplicate_title_warnings,
+)
+from app.schemas.dialog import (
+    AIEnvelope,
+    DraftPayload,
+    DraftTargetKind,
+    EvidenceQuote,
+    TrainerMode,
+)
+from app.schemas.sprint import (
+    ImplementationPlanItem,
+    SprintDraftPatch,
+    SprintItemCapacityInput,
+    TeamAvailability,
+    TeamMemberAvailability,
+    compute_sprint_capacity,
+)
+from app.schemas.team_review import (
+    ReviewImprovementItem,
+    TeamReviewDraftPatch,
+    TeamReviewItemsData,
+)
 
 _VALID_SOURCE_CODE_RE = re.compile(r"^[A-Z][0-9]{2,4}$")
 _SOURCE_CODE_TOKEN_RE = re.compile(r"\b([MR][0-9]{2,4})\b", re.IGNORECASE)
@@ -66,6 +91,25 @@ _ALLOWED_ARTIFACT_LOC_KEYS: dict[ArtifactModule, frozenset[str]] = {
         | set(UsmRole.model_fields.keys())
         | set(UsmGoal.model_fields.keys())
         | set(UsmTask.model_fields.keys())
+    ),
+}
+
+_ALLOWED_DOMAIN_PATCH_LOC_KEYS: dict[str, frozenset[str]] = {
+    "backlog": frozenset(
+        set(BacklogDraftPatch.model_fields.keys())
+        | set(BacklogDraftItem.model_fields.keys())
+        | set(BacklogDuplicateWarning.model_fields.keys())
+    ),
+    "sprint": frozenset(
+        set(SprintDraftPatch.model_fields.keys())
+        | set(TeamAvailability.model_fields.keys())
+        | set(TeamMemberAvailability.model_fields.keys())
+        | set(ImplementationPlanItem.model_fields.keys())
+    ),
+    "team_review": frozenset(
+        set(TeamReviewDraftPatch.model_fields.keys())
+        | set(TeamReviewItemsData.model_fields.keys())
+        | set(ReviewImprovementItem.model_fields.keys())
     ),
 }
 
@@ -537,12 +581,248 @@ def _validate_list_diff_guard(
             )
 
 
+def _parse_domain_patch_model[PatchModelT: BaseModel](
+    model_cls: type[PatchModelT],
+    raw_patch: dict[str, Any],
+    *,
+    allowed_keys: frozenset[str],
+) -> PatchModelT:
+    """Валидирует AI-патч для backlog/sprint/team_review и санитизирует ValidationError."""
+    try:
+        return model_cls.model_validate(raw_patch)
+    except ValidationError as exc:
+        raise AppError(
+            code="LLM_INVALID_JSON",
+            message="Черновик доменного модуля не прошёл валидацию схемы",
+            status_code=502,
+            details=_sanitize_validation_errors(exc.errors(), allowed_keys=allowed_keys),
+        ) from exc
+
+
+def _coerce_float_or_none(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value)
+
+
+def _coerce_int_or_none(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return int(value)
+
+
+def _validate_domain_draft(
+    draft: DraftPayload,
+    expected_kind: Literal["backlog", "sprint", "team_review"],
+    current_artifact_data: dict[str, Any],
+) -> None:
+    """Валидирует multi-target AI-патч для backlog, sprint и team_review с защитой 0 PII."""
+    if draft.scope != "full" or draft.target_field is not None or draft.target_label is not None:
+        raise AppError(
+            code="LLM_INVALID_JSON",
+            message=(
+                "Для модулей backlog/sprint/team_review допускается только "
+                "scope='full' без target_field"
+            ),
+            status_code=502,
+            details={
+                "reason": "invalid_full_draft_target",
+                "violations": ["INVALID_FULL_DRAFT_TARGET"],
+            },
+        )
+    if not draft.patch:
+        raise AppError(
+            code="LLM_INVALID_JSON",
+            message="Черновик со scope='full' не должен содержать пустой patch",
+            status_code=502,
+            details={
+                "reason": "empty_full_draft_patch",
+                "violations": ["EMPTY_FULL_DRAFT_PATCH"],
+            },
+        )
+
+    allowed_keys = _ALLOWED_DOMAIN_PATCH_LOC_KEYS[expected_kind]
+
+    if expected_kind == "backlog":
+        backlog_patch = _parse_domain_patch_model(
+            BacklogDraftPatch, draft.patch, allowed_keys=allowed_keys
+        )
+        for item in backlog_patch.items:
+            if item.assignee_user_id is not None:
+                raise AppError(
+                    code="LLM_INVALID_JSON",
+                    message="ИИ-черновик бэклога не должен назначать assignee_user_id (0 PII)",
+                    status_code=502,
+                    details={"reason": "disallowed_user_id", "violations": ["DISALLOWED_USER_ID"]},
+                )
+        raw_existing_items = current_artifact_data.get("items")
+        existing_items: list[Mapping[str, Any]] = (
+            [row for row in raw_existing_items if isinstance(row, Mapping)]
+            if isinstance(raw_existing_items, list)
+            else []
+        )
+        known_ids = {
+            row["id"] for row in existing_items if isinstance(row.get("id"), str) and row["id"]
+        }
+        for item in backlog_patch.items:
+            if item.id is not None and item.id not in known_ids:
+                raise AppError(
+                    code="LLM_INVALID_JSON",
+                    message="Черновик бэклога сослался на несуществующий id задачи",
+                    status_code=502,
+                    details={
+                        "reason": "unknown_backlog_item_id",
+                        "violations": ["UNKNOWN_BACKLOG_ITEM_ID"],
+                    },
+                )
+        backlog_patch.duplicate_warnings = find_duplicate_title_warnings(
+            backlog_patch.items, existing_items
+        )
+        draft.patch = backlog_patch.model_dump(mode="json")
+        return
+
+    if expected_kind == "sprint":
+        raw_ids = draft.patch.get("backlog_item_ids")
+        if isinstance(raw_ids, list):
+            seen_ids: set[str] = set()
+            for raw_id in raw_ids:
+                if isinstance(raw_id, str):
+                    cleaned = raw_id.strip()
+                    if cleaned in seen_ids:
+                        raise AppError(
+                            code="LLM_INVALID_JSON",
+                            message="Черновик спринта содержит повторяющийся backlog_item_id",
+                            status_code=502,
+                            details={
+                                "reason": "duplicate_backlog_item_id",
+                                "violations": ["DUPLICATE_BACKLOG_ITEM_ID"],
+                            },
+                        )
+                    if cleaned:
+                        seen_ids.add(cleaned)
+
+        sprint_patch = _parse_domain_patch_model(
+            SprintDraftPatch, draft.patch, allowed_keys=allowed_keys
+        )
+        if sprint_patch.team_availability.members or any(
+            step.assignee_user_id is not None for step in sprint_patch.implementation_plan
+        ):
+            raise AppError(
+                code="LLM_INVALID_JSON",
+                message="ИИ-черновик спринта не должен содержать user_id участников (0 PII)",
+                status_code=502,
+                details={"reason": "disallowed_user_id", "violations": ["DISALLOWED_USER_ID"]},
+            )
+
+        raw_backlog_items = current_artifact_data.get("backlog_items")
+        backlog_by_id: dict[str, SprintItemCapacityInput] = {}
+        if isinstance(raw_backlog_items, list):
+            for row in raw_backlog_items:
+                if not isinstance(row, Mapping):
+                    continue
+                raw_id = row.get("id")
+                if isinstance(raw_id, str) and raw_id:
+                    backlog_by_id[raw_id] = SprintItemCapacityInput(
+                        id=raw_id,
+                        estimate_hours=_coerce_float_or_none(row.get("estimate_hours")),
+                        story_points=_coerce_int_or_none(row.get("story_points")),
+                    )
+
+        selected_inputs: list[SprintItemCapacityInput] = []
+        for item_id in sprint_patch.backlog_item_ids:
+            found = backlog_by_id.get(item_id)
+            if found is None:
+                raise AppError(
+                    code="LLM_INVALID_JSON",
+                    message="Черновик спринта сослался на несуществующий backlog_item_id",
+                    status_code=502,
+                    details={
+                        "reason": "unknown_backlog_item_id",
+                        "violations": ["UNKNOWN_BACKLOG_ITEM_ID"],
+                    },
+                )
+            selected_inputs.append(found)
+
+        # Если capacity_limit не задан, используем сохранённые числа текущего спринта (без user_id).
+        effective_availability = sprint_patch.team_availability
+        effective_limit = sprint_patch.capacity_limit
+        current_sprint_raw = current_artifact_data.get("sprint")
+        if (
+            isinstance(current_sprint_raw, Mapping)
+            and sprint_patch.capacity_unit == "hours"
+            and effective_limit is None
+        ):
+            reserve_hours = effective_availability.reserve_hours
+            if reserve_hours == 0.0:
+                saved_reserve = _coerce_float_or_none(current_sprint_raw.get("reserve_hours"))
+                if saved_reserve is not None and saved_reserve >= 0.0:
+                    reserve_hours = saved_reserve
+            saved_raw_hours = _coerce_float_or_none(current_sprint_raw.get("raw_member_hours"))
+            saved_limit = _coerce_float_or_none(current_sprint_raw.get("capacity_limit"))
+            if saved_raw_hours is not None and saved_raw_hours > 0.0:
+                effective_limit = round(max(0.0, saved_raw_hours - reserve_hours), 2)
+            elif (
+                current_sprint_raw.get("capacity_unit") == "hours"
+                and saved_limit is not None
+                and saved_limit > 0.0
+            ):
+                effective_limit = round(saved_limit, 2)
+
+        capacity = compute_sprint_capacity(
+            capacity_unit=sprint_patch.capacity_unit,
+            capacity_limit=effective_limit,
+            team_availability=effective_availability,
+            items=selected_inputs,
+        )
+        if capacity.over_capacity:
+            raise AppError(
+                code="LLM_INVALID_JSON",
+                message="План спринта превышает доступную ёмкость команды",
+                status_code=502,
+                details={
+                    "reason": "sprint_capacity_exceeded",
+                    "violations": ["SPRINT_CAPACITY_EXCEEDED"],
+                },
+            )
+        draft.patch = sprint_patch.model_dump(mode="json")
+        return
+
+    review_patch = _parse_domain_patch_model(
+        TeamReviewDraftPatch, draft.patch, allowed_keys=allowed_keys
+    )
+    if any(item.owner_user_id is not None for item in review_patch.items.improvements):
+        raise AppError(
+            code="LLM_INVALID_JSON",
+            message="ИИ-черновик встречи не должен содержать owner_user_id (0 PII)",
+            status_code=502,
+            details={"reason": "disallowed_user_id", "violations": ["DISALLOWED_USER_ID"]},
+        )
+    if review_patch.sprint_id is not None:
+        raw_sprint_ids = current_artifact_data.get("sprint_ids")
+        known_sprints = (
+            {sid for sid in raw_sprint_ids if isinstance(sid, str) and sid}
+            if isinstance(raw_sprint_ids, list)
+            else set()
+        )
+        if review_patch.sprint_id not in known_sprints:
+            raise AppError(
+                code="LLM_INVALID_JSON",
+                message="Черновик встречи сослался на несуществующий sprint_id",
+                status_code=502,
+                details={
+                    "reason": "unknown_sprint_id",
+                    "violations": ["UNKNOWN_SPRINT_ID"],
+                },
+            )
+    draft.patch = review_patch.model_dump(mode="json")
+
+
 def _validate_draft(
     draft: DraftPayload,
     requested_mode: TrainerMode,
     current_artifact_data: dict[str, Any],
 ) -> None:
-    """Проверяет согласованность черновика с режимом, схемой артефакта и diff-гардом."""
+    """Проверяет согласованность черновика с режимом, target_kind, схемой и diff-гардом."""
     if draft.artifact_type != requested_mode:
         raise AppError(
             code="LLM_INVALID_JSON",
@@ -554,7 +834,39 @@ def _validate_draft(
             },
         )
 
-    allowed_keys = ARTIFACT_TOP_LEVEL_KEYS[draft.artifact_type]
+    expected_kind: DraftTargetKind = (
+        "artifact"
+        if draft.artifact_type in ARTIFACT_SCHEMA_MAP
+        else cast(Literal["backlog", "sprint", "team_review"], draft.artifact_type)
+    )
+    if draft.target_kind is None:
+        draft.target_kind = expected_kind
+    elif draft.target_kind != expected_kind:
+        raise AppError(
+            code="LLM_INVALID_JSON",
+            message="Поле target_kind в черновике не соответствует режиму диалога",
+            status_code=502,
+            details={"reason": "target_kind_mismatch", "violations": ["TARGET_KIND_MISMATCH"]},
+        )
+
+    if expected_kind in {"artifact", "backlog"} and draft.target_id is not None:
+        raise AppError(
+            code="LLM_INVALID_JSON",
+            message="Поле target_id должно быть null для данного типа черновика",
+            status_code=502,
+            details={"reason": "invalid_target_id", "violations": ["INVALID_TARGET_ID"]},
+        )
+
+    if expected_kind != "artifact":
+        _validate_domain_draft(
+            draft,
+            expected_kind,
+            current_artifact_data,
+        )
+        return
+
+    artifact_module = cast(ArtifactModule, draft.artifact_type)
+    allowed_keys = ARTIFACT_TOP_LEVEL_KEYS[artifact_module]
     candidate_data = copy.deepcopy(current_artifact_data)
 
     if draft.scope == "field":
@@ -575,10 +887,10 @@ def _validate_draft(
             )
         old_value = current_artifact_data.get(target_field)
         new_value = draft.patch[target_field]
-        if draft.artifact_type == "story_map" and target_field == "roles":
+        if artifact_module == "story_map" and target_field == "roles":
             _validate_story_map_diff_guard(old_value, new_value)
         else:
-            _validate_list_diff_guard(draft.artifact_type, target_field, old_value, new_value)
+            _validate_list_diff_guard(artifact_module, target_field, old_value, new_value)
         candidate_data[target_field] = copy.deepcopy(new_value)
     else:
         if draft.target_field is not None or draft.target_label is not None:
@@ -603,11 +915,11 @@ def _validate_draft(
             )
         for key, new_value in draft.patch.items():
             if key in allowed_keys:
-                if draft.artifact_type == "story_map" and key == "roles":
+                if artifact_module == "story_map" and key == "roles":
                     _validate_story_map_diff_guard(current_artifact_data.get(key), new_value)
                 else:
                     _validate_list_diff_guard(
-                        draft.artifact_type,
+                        artifact_module,
                         key,
                         current_artifact_data.get(key),
                         new_value,
@@ -615,13 +927,13 @@ def _validate_draft(
         candidate_data.update(copy.deepcopy(draft.patch))
 
     try:
-        validate_artifact_data(draft.artifact_type, candidate_data)
+        validate_artifact_data(artifact_module, candidate_data)
     except AppError as exc:
         raw_errors = exc.details.get("errors") if isinstance(exc.details, dict) else None
         if isinstance(raw_errors, list):
             redacted_details = _sanitize_validation_errors(
                 raw_errors,
-                allowed_keys=_ALLOWED_ARTIFACT_LOC_KEYS[draft.artifact_type],
+                allowed_keys=_ALLOWED_ARTIFACT_LOC_KEYS[artifact_module],
             )
         else:
             redacted_details = {
@@ -796,12 +1108,26 @@ def parse_and_validate_envelope(
     try:
         decoded_obj, end_idx = decoder.raw_decode(cleaned)
     except json.JSONDecodeError as exc:
-        raise AppError(
-            code="LLM_INVALID_JSON",
-            message="Модель вернула некорректный JSON",
-            status_code=502,
-            details={"reason": "invalid_json", "violations": ["INVALID_JSON"]},
-        ) from exc
+        # GigaChat иногда опускает ровно одну финальную `}` у 4-уровневого вложенного JSON.
+        healed = False
+        if exc.pos == len(cleaned) and cleaned.startswith("{") and cleaned.endswith("}"):
+            candidate = f"{cleaned}}}"
+            try:
+                decoded_obj, candidate_end = decoder.raw_decode(candidate)
+            except json.JSONDecodeError:
+                pass
+            else:
+                if candidate_end == len(candidate):
+                    cleaned = candidate
+                    end_idx = candidate_end
+                    healed = True
+        if not healed:
+            raise AppError(
+                code="LLM_INVALID_JSON",
+                message="Модель вернула некорректный JSON",
+                status_code=502,
+                details={"reason": "invalid_json", "violations": ["INVALID_JSON"]},
+            ) from exc
 
     if cleaned[end_idx:].strip():
         raise AppError(

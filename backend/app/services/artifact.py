@@ -60,6 +60,7 @@ async def persist_artifact_version(
     source: Literal["manual", "ai_draft"],
     created_by: str,
     draft_id: str | None = None,
+    rationale: str | None = None,
 ) -> tuple[Artifact, dict[str, Any]]:
     """Валидирует данные артефакта, обновляет текущую версию и пишет снимок в историю."""
     validated_data = validate_artifact_data(module, candidate_data)
@@ -88,6 +89,7 @@ async def persist_artifact_version(
         version_number=new_version,
         data_json=copy.deepcopy(validated_data),
         source=source,
+        rationale=rationale,
         draft_id=draft_id,
         created_by=created_by,
     )

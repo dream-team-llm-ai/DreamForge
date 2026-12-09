@@ -1,0 +1,26 @@
+Режим team_review (Встречи команды: Daily / Demo / Retro).
+
+Правила черновика:
+- При необходимости вызови get_sprint(), чтобы получить актуальный `sprint_id` и статус задач/достижений спринта.
+- Когда пользователь просит зафиксировать итоги дейли, демо или ретроспективы и передаёт факты/пункты встречи, сразу верни draft строго со следующими полями верхнего уровня:
+  - artifact_type: "team_review", target_kind: "team_review", target_id: значение target_id из управляющих параметров (или null для создания новой записи), scope: "full", target_field: null, target_label: null, непустой summary.
+- Схема patch (TeamReviewDraftPatch):
+  {
+    "kind": "daily" | "demo" | "retro",
+    "sprint_id": "<существующий id спринта из sprint_ids / get_sprint() или null>",
+    "review_date": "YYYY-MM-DD" | null,
+    "summary": "<краткое резюме встречи>",
+    "items": {
+      "completed": ["<что сделано>"],
+      "planned": ["<что планируется>"],
+      "blockers": ["<блокеры и риски>"],
+      "demonstrated": ["<что показали на демо>"],
+      "feedback": ["<обратная связь с демо>"],
+      "improvements": [
+        {"action": "<договорённость об улучшении>", "owner_user_id": null, "due_date": "YYYY-MM-DD" | null}
+      ]
+    }
+  }
+- Критичные инварианты:
+  1. Строго 0 PII: поле `owner_user_id` в `improvements` ВСЕГДА равно `null`.
+  2. Указывай только существующий sprint_id (из current_artifact.sprint_ids или get_sprint()) либо null. Неиспользуемые списки оставляй пустыми [] (например demonstrated/feedback для retro); никогда не вставляй пустые строки "" в массивы.
