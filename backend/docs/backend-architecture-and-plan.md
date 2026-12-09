@@ -147,7 +147,7 @@ backend/
 ### Шаг `2.3` (`9–11.12`) — задачи `backend` до объединения с `frontend`
 1. **Приёмка и контрольный прогон промптов (`backend/data/prompts/`):** после входящего PR из `dev/ai` прогнать `pytest backend\tests\test_parser.py`, `run_evals.py --provider mock` (`E01–E12`) и live `GigaChat-2-Pro`, провести ревью и влить PR в `main`.
 2. **Локальный стенд для стыковки:** поддерживать воспроизводимый запуск (`backend/.env`, `alembic upgrade head` → `python -m app.seed` → `uvicorn --workers 1` на `127.0.0.1:8000`) и `smoke.hurl` (`20/20`).
-3. **Условный микро-PR `IKR ↔ Research` *(только после входящего ОК от `design` и `frontend`)*:** опциональные `ikr.data.product_concept` (`null`), `research_plan.data.research_title` (`""`, `<= 200`) и `confirmed_ikr` в `mode=research_plan` (`0` миграций БД, `0` новых маршрутов; статус `done` не блокируется, `extra="forbid"` + field-guard, передача строго в `messages[-1]` с `nonce`/S4 без сброса `messages[0]`).
+3. **Условный микро-PR `IKR ↔ Research` *(только после входящего ОК от `design` и `frontend`)*:** опциональный `research_plan.data.research_title` (`""`, `<= 200`) и `confirmed_ikr` в `mode=research_plan` (существующие подтверждённые уровни и воронка ИКР; `0` миграций БД, `0` новых маршрутов; статус `done` не блокируется, `extra="forbid"` + field-guard, передача строго в `messages[-1]` с `nonce`/S4 без сброса `messages[0]`). *(7-польная карточка `ikr.data.product_concept` отсечена как дубль `Lean Canvas 92:422`.)*
 
 ### Шаг `2.4` (до `14.12` Feature Freeze) — задачи `backend` при объединении с `frontend`
 1. **Реактивные фиксы `backend`:** точечные исправления расхождений DTO, статусов, краевой валидации, ошибок `404`/`409`/`429` и парсера/контекста по замечаниям смежных ролей.
