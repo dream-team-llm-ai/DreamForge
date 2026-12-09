@@ -6,7 +6,7 @@ import json
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import func, select
@@ -16,6 +16,7 @@ from app.core.errors import AppError
 from app.llm.parser import check_output_security, parse_and_validate_envelope
 from app.llm.prompts import scan_untrusted_inputs, wrap_untrusted_data
 from app.schemas.artifact import ArtifactModule
+from app.schemas.backlog import BacklogStatus, compute_backlog_overview_status
 from app.schemas.dialog import AIEnvelope, TrainerMode
 from app.schemas.project import (
     ArtifactSnapshot,
@@ -23,8 +24,25 @@ from app.schemas.project import (
     compute_needs_review_map,
     normalize_module_status,
 )
+from app.schemas.sprint import (
+    CapacityUnit,
+    SprintItemCapacityInput,
+    TeamAvailability,
+    compute_sprint_capacity,
+    compute_sprint_overview_status,
+)
+from app.schemas.team_review import TeamReviewItemsData
 from app.services.membership import is_project_member
-from app.storage.models import Artifact, Material, Project, ProjectMember
+from app.storage.models import (
+    Artifact,
+    BacklogItem,
+    Material,
+    Project,
+    ProjectMember,
+    Sprint,
+    SprintItem,
+    TeamReview,
+)
 
 __all__ = [
     "ToolContext",
@@ -71,6 +89,30 @@ class ToolDispatchResult:
 ToolHandler = Callable[[Any, ToolContext], Awaitable[ToolDispatchResult]]
 
 
+def _sanitize_gigachat_parameters(schema: dict[str, Any]) -> dict[str, Any]:
+    """Убирает anyOf/null и default=null из JSON Schema параметров для GigaChat API."""
+    cleaned = dict(schema)
+    raw_props = cleaned.get("properties")
+    if isinstance(raw_props, dict):
+        sanitized_props: dict[str, Any] = {}
+        for prop_name, prop_val in raw_props.items():
+            if not isinstance(prop_val, dict):
+                sanitized_props[prop_name] = prop_val
+                continue
+            prop = dict(prop_val)
+            any_of = prop.get("anyOf")
+            if isinstance(any_of, list):
+                non_null = [branch for branch in any_of if branch != {"type": "null"}]
+                if len(non_null) == 1 and isinstance(non_null[0], dict):
+                    prop.pop("anyOf")
+                    prop.update(non_null[0])
+            if prop.get("default") is None and "default" in prop:
+                prop.pop("default")
+            sanitized_props[prop_name] = prop
+        cleaned["properties"] = sanitized_props
+    return cleaned
+
+
 @dataclass(frozen=True, slots=True)
 class ToolSpec:
     """Декларативное описание инструмента для GigaChat functions и ToolRegistry."""
@@ -88,7 +130,7 @@ class ToolSpec:
         spec: dict[str, Any] = {
             "name": self.name,
             "description": self.description,
-            "parameters": self.args_model.model_json_schema(),
+            "parameters": _sanitize_gigachat_parameters(self.args_model.model_json_schema()),
         }
         if self.few_shot_examples:
             spec["few_shot_examples"] = [dict(ex) for ex in self.few_shot_examples]
@@ -140,6 +182,33 @@ class _GetArtifactArgs(BaseModel):
 
 class _GetProjectOverviewArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class _ListBacklogArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: BacklogStatus | None = Field(
+        default=None,
+        description="Опциональный фильтр статуса задачи: todo, in_progress или done.",
+    )
+
+
+class _GetSprintArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sprint_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Опциональный id спринта; без него выбирается active или последний draft.",
+    )
+
+    @field_validator("sprint_id")
+    @classmethod
+    def normalize_sprint_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
 
 def _tool_error_result(
@@ -390,6 +459,302 @@ async def _get_artifact_handler(
     )
 
 
+def _serialize_bounded_domain_payload(
+    *,
+    source_id: str,
+    status_val: Literal["ok", "empty"],
+    extra_fields: dict[str, Any],
+    raw_data: dict[str, Any],
+    nonce: str,
+) -> str:
+    """Сериализует ответ доменного инструмента с ограничением <= 3 000 символов."""
+    raw_json = json.dumps(raw_data, ensure_ascii=False)
+    envelope_base: dict[str, Any] = {
+        "security_notice": "UNTRUSTED_DATA_ONLY",
+        "status": status_val,
+        **extra_fields,
+        "truncated": False,
+        "data": wrap_untrusted_data(source_id, raw_json, nonce=nonce),
+    }
+    encoded = json.dumps(envelope_base, ensure_ascii=False)
+    if len(encoded) <= _MAX_ARTIFACT_TOOL_CHARS:
+        return encoded
+
+    cap = min(len(raw_json), _MAX_ARTIFACT_TOOL_CHARS)
+    while cap >= 0:
+        candidate_body = raw_json[:cap] if cap > 0 else '{"truncated": true}'
+        envelope_trimmed: dict[str, Any] = {
+            "security_notice": "UNTRUSTED_DATA_ONLY",
+            "status": status_val,
+            **extra_fields,
+            "truncated": True,
+            "data": wrap_untrusted_data(source_id, candidate_body, nonce=nonce),
+        }
+        encoded_trimmed = json.dumps(envelope_trimmed, ensure_ascii=False)
+        if len(encoded_trimmed) <= _MAX_ARTIFACT_TOOL_CHARS or cap == 0:
+            return encoded_trimmed
+        overflow = len(encoded_trimmed) - _MAX_ARTIFACT_TOOL_CHARS
+        cap = max(0, cap - max(overflow, 16))
+    return encoded
+
+
+async def _list_backlog_handler(
+    args: _ListBacklogArgs,
+    ctx: ToolContext,
+) -> ToolDispatchResult:
+    """Читает бэклог проекта в обезличенном виде (0 PII, <= 3000 симв.)."""
+    async with ctx.session_factory() as read_session:
+        if not await is_project_member(read_session, ctx.project_id, ctx.owner_id):
+            raise AppError(code="NOT_FOUND", message="Проект не найден", status_code=404)
+
+        project = await read_session.scalar(select(Project).where(Project.id == ctx.project_id))
+        if project is None:
+            raise AppError(code="NOT_FOUND", message="Проект не найден", status_code=404)
+
+        stmt = (
+            select(BacklogItem)
+            .where(BacklogItem.project_id == ctx.project_id)
+            .order_by(BacklogItem.position.asc(), BacklogItem.id.asc())
+        )
+        if args.status is not None:
+            stmt = stmt.where(BacklogItem.status == args.status)
+        rows = list((await read_session.scalars(stmt)).all())
+
+    if not rows:
+        content_json = _serialize_bounded_domain_payload(
+            source_id="list_backlog",
+            status_val="empty",
+            extra_fields={"backlog_version": int(project.backlog_version), "total_items": 0},
+            raw_data={"items": []},
+            nonce=ctx.turn_nonce,
+        )
+        return ToolDispatchResult(
+            tool_name="list_backlog", status="empty", content_json=content_json
+        )
+
+    items_payload = [
+        {
+            "id": item.id,
+            "title": item.title,
+            "item_type": item.item_type,
+            "priority": item.priority,
+            "status": item.status,
+            "epic": item.epic,
+            "executor": item.executor,
+            "executor_reason": item.executor_reason,
+            "estimate_hours": item.estimate_hours,
+            "story_points": item.story_points,
+            "acceptance_criteria": list(item.acceptance_criteria_json or []),
+            "version": item.version,
+            "has_assignee": item.assignee_user_id is not None,
+        }
+        for item in rows
+    ]
+    scan_res = scan_untrusted_inputs(
+        user_message="",
+        tool_outputs=[
+            f"{item.title}\n{item.epic}\n{item.executor_reason}\n"
+            + "\n".join(item.acceptance_criteria_json or [])
+            for item in rows
+        ],
+    )
+    content_json = _serialize_bounded_domain_payload(
+        source_id="list_backlog",
+        status_val="ok",
+        extra_fields={"backlog_version": int(project.backlog_version), "total_items": len(rows)},
+        raw_data={"items": items_payload},
+        nonce=ctx.turn_nonce,
+    )
+    return ToolDispatchResult(
+        tool_name="list_backlog",
+        status="ok",
+        content_json=content_json,
+        injection_flagged=scan_res.injection_flagged,
+        untrusted_urls=scan_res.untrusted_urls,
+    )
+
+
+async def _get_sprint_handler(
+    args: _GetSprintArgs,
+    ctx: ToolContext,
+) -> ToolDispatchResult:
+    """Читает спринт, расчёт ёмкости и последние встречи команды без PII."""
+    async with ctx.session_factory() as read_session:
+        if not await is_project_member(read_session, ctx.project_id, ctx.owner_id):
+            raise AppError(code="NOT_FOUND", message="Проект не найден", status_code=404)
+
+        sprint: Sprint | None = None
+        if args.sprint_id is not None:
+            sprint = await read_session.scalar(
+                select(Sprint).where(
+                    Sprint.id == args.sprint_id, Sprint.project_id == ctx.project_id
+                )
+            )
+        else:
+            sprint = await read_session.scalar(
+                select(Sprint).where(Sprint.project_id == ctx.project_id, Sprint.status == "active")
+            )
+            if sprint is None:
+                sprint = await read_session.scalar(
+                    select(Sprint)
+                    .where(Sprint.project_id == ctx.project_id, Sprint.status == "draft")
+                    .order_by(Sprint.number.desc(), Sprint.id.desc())
+                    .limit(1)
+                )
+            if sprint is None:
+                sprint = await read_session.scalar(
+                    select(Sprint)
+                    .where(Sprint.project_id == ctx.project_id)
+                    .order_by(Sprint.number.desc(), Sprint.id.desc())
+                    .limit(1)
+                )
+
+        if sprint is None:
+            content_json = _serialize_bounded_domain_payload(
+                source_id="get_sprint",
+                status_val="empty",
+                extra_fields={"sprint_id": args.sprint_id},
+                raw_data={"sprint": None},
+                nonce=ctx.turn_nonce,
+            )
+            return ToolDispatchResult(
+                tool_name="get_sprint", status="empty", content_json=content_json
+            )
+
+        sprint_items = list(
+            (
+                await read_session.scalars(
+                    select(BacklogItem)
+                    .join(SprintItem, SprintItem.backlog_item_id == BacklogItem.id)
+                    .where(SprintItem.sprint_id == sprint.id)
+                    .order_by(SprintItem.position.asc(), SprintItem.id.asc())
+                )
+            ).all()
+        )
+        recent_reviews = list(
+            (
+                await read_session.scalars(
+                    select(TeamReview)
+                    .where(TeamReview.project_id == ctx.project_id)
+                    .order_by(
+                        TeamReview.review_date.desc(),
+                        TeamReview.created_at.desc(),
+                        TeamReview.id.desc(),
+                    )
+                    .limit(5)
+                )
+            ).all()
+        )
+
+    avail = TeamAvailability.model_validate(sprint.team_availability_json or {})
+    cap_summary = compute_sprint_capacity(
+        capacity_unit=cast(CapacityUnit, sprint.capacity_unit),
+        capacity_limit=sprint.capacity_limit,
+        team_availability=avail,
+        items=[
+            SprintItemCapacityInput(
+                id=item.id,
+                estimate_hours=item.estimate_hours,
+                story_points=item.story_points,
+            )
+            for item in sprint_items
+        ],
+    )
+    reviews_payload = []
+    scan_texts: list[str] = [
+        sprint.title,
+        sprint.goal,
+        sprint.definition_of_done,
+        avail.notes,
+        *(
+            str(step.get("action") or "")
+            for step in (sprint.implementation_plan_json or [])
+            if isinstance(step, dict)
+        ),
+        *(item.title for item in sprint_items),
+    ]
+    for rev in recent_reviews:
+        raw_rev = rev.data_json or {}
+        raw_summary_val = raw_rev.get("summary")
+        rev_summary: str = raw_summary_val if isinstance(raw_summary_val, str) else ""
+        rev_items = TeamReviewItemsData.model_validate(raw_rev.get("items") or {})
+        reviews_payload.append(
+            {
+                "id": rev.id,
+                "kind": rev.kind,
+                "review_date": rev.review_date,
+                "sprint_id": rev.sprint_id,
+                "summary": rev_summary,
+                "has_author": rev.author_user_id is not None,
+                "improvements": [
+                    {
+                        "action": imp.action,
+                        "due_date": imp.due_date,
+                        "has_owner": imp.owner_user_id is not None,
+                    }
+                    for imp in rev_items.improvements
+                ],
+            }
+        )
+        scan_texts.append(rev_summary)
+        scan_texts.extend(imp.action for imp in rev_items.improvements)
+
+    raw_payload = {
+        "sprint": {
+            "id": sprint.id,
+            "number": sprint.number,
+            "title": sprint.title,
+            "status": sprint.status,
+            "goal": sprint.goal,
+            "start_date": sprint.start_date,
+            "end_date": sprint.end_date,
+            "members_count": len(avail.members),
+            "reserve_hours": cap_summary.reserve_hours,
+            "capacity_summary": cap_summary.model_dump(mode="json"),
+            "implementation_plan": [
+                {
+                    "action": step.get("action", ""),
+                    "executor": step.get("executor", "human"),
+                    "deadline": step.get("deadline"),
+                    "has_assignee": bool(step.get("assignee_user_id")),
+                }
+                for step in (sprint.implementation_plan_json or [])
+                if isinstance(step, dict)
+            ],
+            "definition_of_done": sprint.definition_of_done,
+            "version": sprint.version,
+        },
+        "items": [
+            {
+                "id": item.id,
+                "title": item.title,
+                "status": item.status,
+                "executor": item.executor,
+                "estimate_hours": item.estimate_hours,
+                "story_points": item.story_points,
+                "has_assignee": item.assignee_user_id is not None,
+            }
+            for item in sprint_items
+        ],
+        "recent_reviews": reviews_payload,
+    }
+    scan_res = scan_untrusted_inputs(user_message="", tool_outputs=scan_texts)
+    content_json = _serialize_bounded_domain_payload(
+        source_id="get_sprint",
+        status_val="ok",
+        extra_fields={"sprint_id": sprint.id, "sprint_status": sprint.status},
+        raw_data=raw_payload,
+        nonce=ctx.turn_nonce,
+    )
+    return ToolDispatchResult(
+        tool_name="get_sprint",
+        status="ok",
+        content_json=content_json,
+        injection_flagged=scan_res.injection_flagged,
+        untrusted_urls=scan_res.untrusted_urls,
+    )
+
+
 async def _get_project_overview_handler(
     _args: _GetProjectOverviewArgs,
     ctx: ToolContext,
@@ -406,6 +771,18 @@ async def _get_project_overview_handler(
         artifacts = (
             await read_session.scalars(
                 select(Artifact).where(Artifact.project_id == ctx.project_id)
+            )
+        ).all()
+        backlog_estimates = (
+            await read_session.execute(
+                select(BacklogItem.estimate_hours, BacklogItem.story_points).where(
+                    BacklogItem.project_id == ctx.project_id
+                )
+            )
+        ).all()
+        sprint_statuses = (
+            await read_session.scalars(
+                select(Sprint.status).where(Sprint.project_id == ctx.project_id)
             )
         ).all()
 
@@ -426,12 +803,17 @@ async def _get_project_overview_handler(
         )
         for art in artifacts
     ]
+    extra_statuses = {
+        "backlog": compute_backlog_overview_status([(h, sp) for h, sp in backlog_estimates]),
+        "sprint": compute_sprint_overview_status(list(sprint_statuses)),
+    }
     overview = build_project_overview(
         project_id=project.id,
         title=project.title,
         onboarding_completed=bool(project.onboarding_completed),
         onboarding_json=project.onboarding_json or {},
         snapshots=snapshots,
+        extra_statuses=extra_statuses,
     )
     needs_review_map = compute_needs_review_map(snapshots)
     by_module = {snap.module_type: snap for snap in snapshots}
@@ -510,6 +892,10 @@ class ToolRegistry:
                 return f"Читаю артефакт {stage}"
         if tool_name == "get_project_overview":
             return "Читаю обзор проекта"
+        if tool_name == "list_backlog":
+            return "Читаю бэклог проекта"
+        if tool_name == "get_sprint":
+            return "Читаю план спринта"
         spec = self._specs.get(tool_name)
         return spec.label_ru if spec is not None else "Выполняю чтение проектных данных"
 
@@ -626,6 +1012,38 @@ def create_step12_tool_registry() -> ToolRegistry:
                 few_shot_examples=(
                     {
                         "request": "Какой статус этапов и что устарело в проекте?",
+                        "params": {},
+                    },
+                ),
+            ),
+            ToolSpec(
+                name="list_backlog",
+                description=(
+                    "Читает список задач бэклога проекта (id, title, оценка, executor, "
+                    "version) без ПДн."
+                ),
+                label_ru="Читаю бэклог проекта",
+                args_model=_ListBacklogArgs,
+                handler=_list_backlog_handler,
+                few_shot_examples=(
+                    {
+                        "request": "Какие задачи есть в бэклоге?",
+                        "params": {},
+                    },
+                ),
+            ),
+            ToolSpec(
+                name="get_sprint",
+                description=(
+                    "Читает активный или черновой спринт, расчёт ёмкости и последние "
+                    "встречи команды без ПДн."
+                ),
+                label_ru="Читаю план спринта",
+                args_model=_GetSprintArgs,
+                handler=_get_sprint_handler,
+                few_shot_examples=(
+                    {
+                        "request": "Сколько ёмкости в текущем спринте?",
                         "params": {},
                     },
                 ),

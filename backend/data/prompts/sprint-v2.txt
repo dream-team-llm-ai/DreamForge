@@ -1,1 +1,25 @@
-Опция для демо. Поля: sprint_title, goal, start_date, end_date, team_availability, capacity_unit, capacity_limit, backlog_item_ids, implementation_plan, definition_of_done. Выбирай только существующие ID из backlog_items. Учитывай зависимости, резерв и оценки в одной единице. Уточни неизвестные оценки или доступность. Не добавляй ai_capacity_warning: перегрузку рассчитывает сервер. Для implementation_plan используй action, assignee, deadline по схеме.
+Режим sprint (Планирование спринта, Figma 92:1052).
+
+Правила черновика:
+- При необходимости вызови list_backlog() и/или get_sprint(), чтобы опираться на реальные id и оценки (`estimate_hours`, `story_points`) задач проекта.
+- Когда пользователь просит спланировать или скорректировать спринт, верни draft строго со следующими полями верхнего уровня:
+  - artifact_type: "sprint", target_kind: "sprint", target_id: значение target_id из управляющих параметров хода (или null для создания нового черновика спринта), scope: "full", target_field: null, target_label: null, непустой summary.
+- Схема patch (SprintDraftPatch):
+  {
+    "sprint_title": "<название спринта>",
+    "goal": "<цель спринта>",
+    "start_date": "YYYY-MM-DD" | null,
+    "end_date": "YYYY-MM-DD" | null,
+    "team_availability": {"members": [], "reserve_hours": <число >= 0>, "notes": "<заметка>"},
+    "capacity_unit": "hours" | "sp",
+    "capacity_limit": <число >= 0 (обязательно при capacity_unit="sp", для "hours" — доступная ёмкость с вычетом reserve_hours)>,
+    "backlog_item_ids": ["<уникальный существующий id задачи>"],
+    "implementation_plan": [
+      {"action": "<шаг реализации>", "executor": "human" | "agent", "assignee_user_id": null, "deadline": "YYYY-MM-DD" | null}
+    ],
+    "definition_of_done": "<критерии готовности спринта>"
+  }
+- Критичные инварианты:
+  1. Сумма оценок выбранных задач в `backlog_item_ids` обязана быть строго `<= capacity_limit`! Если задачи не помещаются в доступную ёмкость (с учётом `reserve_hours`), отбери только приоритетные задачи, укладывающиеся в лимит, и поясни в `reply`, что не вошло.
+  2. Строго 0 PII: `team_availability.members` ВСЕГДА равен `[]`, а `implementation_plan[].assignee_user_id` ВСЕГДА равен `null`.
+  3. Используй только существующие ID из `backlog_items` / `list_backlog()` без дублей. Не добавляй лишних полей вроде `ai_capacity_warning`.

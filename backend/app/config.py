@@ -72,6 +72,9 @@ class Settings(BaseSettings):
     max_projects_per_user: int = Field(default=20, ge=1, le=1000)
     max_materials_per_project: int = Field(default=100, ge=1, le=10000)
     max_dialogs_per_project: int = Field(default=100, ge=1, le=10000)
+    max_backlog_items_per_project: int = Field(default=200, ge=1, le=5000)
+    max_sprints_per_project: int = Field(default=50, ge=1, le=1000)
+    max_team_reviews_per_project: int = Field(default=100, ge=1, le=2000)
     log_format: Literal["text", "json"] = "text"
 
     @field_validator(

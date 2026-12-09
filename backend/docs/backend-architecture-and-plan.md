@@ -127,7 +127,7 @@ backend/
 │   ├── test_harness_foundation.py # (Волна 1.2) Инварианты Settings/GigaChat CA/prod TLS и ToolRegistry
 │   ├── test_run_evals.py        # (Волна 1.2–2.1) CLI eval-раннер run_evals.py и отчётность mock/gigachat
 │   ├── test_wave2_materials_overview.py # (Волна 2.1) PATCH /materials, 7-модульный overview, needs_review, персистентность SQLite при рестарте
-│   └── smoke.hurl               # HTTP smoke-прогон (10/10) против живого uvicorn --workers 1 --port 8000 (итого 148 pytest в Волне 2.1)
+│   └── smoke.hurl               # HTTP smoke-прогон (20/20: Stage 1 + Wave 2.2) против живого uvicorn --workers 1 --port 8000 (итого 172 pytest в Волне 2.2)
 ├── .env.example                 # Только шаблон переменных (без реальных ключей и сертификатов)
 ├── pyproject.toml               # ruff, pytest, mypy
 ├── requirements.txt
@@ -140,7 +140,7 @@ backend/
 
 ---
 
-## 5. Схема базы данных (`12` таблиц SQLite WAL + Alembic `0001`–`0003` готовы в Волнах 1.1–2.1)
+## 5. Схема базы данных (`16` таблиц SQLite WAL + Alembic `0001`–`0004` готовы в Волнах 1.1–2.2)
 
 | Таблица | Колонки и ограничения | Ключевые детали |
 |---|---|---|
@@ -161,7 +161,7 @@ backend/
 | `agent_runs` *(Stage 1 → команда Волна 1.1)* | `turn_id (PK)`, `project_id`, `dialog_id`, `owner_id`, `client_message_id`, `attempt_no`, `active_stage`, `provider`, `model_id`, `prompt_version`, `status`, `model_requests_cnt`, `repair_triggered`, `injection_flagged`, `queue_wait_ms`, `total_duration_ms`, `error_code`, `created_at`, `finished_at`, `UNIQUE(dialog_id, owner_id, client_message_id, attempt_no)`, partial unique `uq_agent_runs_running (dialog_id)`, covering `ix_agent_runs_budget_global` / `ix_agent_runs_budget_user` | Идемпотентность на `(dialog_id, owner_id, client_message_id)` + не более 1 активной генерации на общий диалог + анти-обход бюджета S1; **reaper** переводит зависший `running > 75 с` в `failed` |
 | Отдельные `agent_steps`, `ai_call_logs`, `project_memory` *(Post-MVP)* | Отдельные таблицы трасс и междиалоговой памяти | На пилоте `19.12` достаточны `agent_runs` + `messages.meta_json` + JSON-логи |
 
-**Регламент Alembic и инварианты БД:** (1) **Alembic (`alembic==1.20.1`) подключён в Волне 1.1**: `0001_stage1_baseline` точно воспроизводит `9` таблиц Stage 1, `0002_wave1_teams_workspace_dialogs` добавляет `project_members` (с backfill владельцев), `project_workspace`, `user_preferences`, `dialogs.last_activity_at`, `messages.author_user_id` (`ON DELETE RESTRICT`) и covering-индексы бюджета (`12` таблиц), а `0003_wave2_materials_research` (Волна 2.1) расширяет `materials` (`status` с backfill `'conducted'`, `conducted_at`, `plan_action_ref`, `created_by` `ON DELETE SET NULL`, без `server_default`); существующая БД Stage 1 перед миграцией маркируется `alembic stamp 0001_stage1_baseline` после сверки и резервной копии; (2) на пустой БД и на копии базы Stage 1 проверены `upgrade` (`PRAGMA foreign_key_check == []`, FK, индексы) и `alembic check` (включён в CI); (3) на VPS миграции запускаются отдельным шагом `alembic upgrade head && alembic check` до старта приложения (`create_all()` отключён при `LLM_ENV=prod`); (4) при изменении JSON-колонок присваивать новый `dict`/`list` и хранить все даты строго в **UTC**.
+**Регламент Alembic и инварианты БД:** (1) **Alembic (`alembic==1.20.1`) подключён в Волне 1.1**: `0001_stage1_baseline` точно воспроизводит `9` таблиц Stage 1, `0002_wave1_teams_workspace_dialogs` добавляет `project_members` (с backfill владельцев), `project_workspace`, `user_preferences`, `dialogs.last_activity_at`, `messages.author_user_id` (`ON DELETE RESTRICT`) и covering-индексы бюджета (`12` таблиц), `0003_wave2_materials_research` (Волна 2.1) расширяет `materials` (`status` с backfill `'conducted'`, `conducted_at`, `plan_action_ref`, `created_by` `ON DELETE SET NULL`, без `server_default`), а `0004_wave2_backlog_sprints_reviews` (Волна 2.2) добавляет `backlog_items`, `sprints` (partial unique `uq_sprints_project_active`), `sprint_items`, `team_reviews` (`16` таблиц) + `artifact_versions.rationale` и `ai_drafts.target_kind`/`target_id` (`backfill='artifact'`); существующая БД Stage 1 перед миграцией маркируется `alembic stamp 0001_stage1_baseline` после сверки и резервной копии; (2) на пустой БД и на копии базы Stage 1 проверены `upgrade` (`PRAGMA foreign_key_check == []`, FK, индексы) и `alembic check` (включён в CI); (3) на VPS миграции запускаются отдельным шагом `alembic upgrade head && alembic check` до старта приложения (`create_all()` отключён при `LLM_ENV=prod`); (4) при изменении JSON-колонок присваивать новый `dict`/`list` и хранить все даты строго в **UTC**.
 
 ---
 
@@ -169,7 +169,7 @@ backend/
 
 Все защищённые маршруты требуют `Authorization: Bearer <jwt>` (`HTTPBearer`, вход `POST /api/v1/auth/login` принимает JSON `{email, password}` без `python-multipart`; в `LLM_ENV=dev` в Swagger `/docs` токен вставляется через Authorize, а в `LLM_ENV=prod` маршруты `/docs`, `/redoc` и `/openapi.json` отключены) и проверяют членство в проекте через единый сервис доступа (`get_accessible_project` по `project_members`; **доступ не-участника всегда возвращает `404 NOT_FOUND`**, не `403`, а принадлежность каждого переданного ID цели/участника/материала/задачи/спринта перепроверяется в транзакции). Канонический контракт для frontend — автогенерируемый **`contracts/openapi.json`** (со стабильными `operationId` через `generate_unique_id_function` и snapshot-тестом в `pytest`), Vite dev-proxy направляет `/api → http://127.0.0.1:8000`. 4 глобальных error-handler'а (`AppError`, `422 RequestValidationError`, `404/405 HTTPException`, `500 Exception`) гарантируют единый `ErrorResponse`.
 
-### Реализовано в Stage 1 + Волнах 1.1–2.1 (`30` операций на `22` путях — готово на `dev/backend`) + расширения Волны 2.2 до `19.12`:
+### Реализовано в Stage 1 + Волнах 1.1–2.2 (`46` операций — **Backend API Freeze**, готово на `dev/backend`):
 - **Служебные и Auth *(Stage 1 + S2/S3 hardening Волна 1.1)*:**
   - `GET /api/v1/health` → `{"status": "ok", "llm_provider": "...", "db": "ok"}`
   - `POST /api/v1/auth/register` (`{name, email, password >= 8, invite_code?}`), `POST /api/v1/auth/login`, `GET /api/v1/auth/me`
@@ -323,11 +323,11 @@ backend/
     4. поправка `compute_artifact_status("research_plan")` по живому Figma `92:212` («Гипотезы» — `Необязательный раздел`): заполнение остальных 5 разделов даёт `done` без блокировки пустыми гипотезами (+ обновление релевантного теста в `backend/tests/test_artifacts_drafts.py`);
     5. расширение `get_artifact` на 6 модулей, расчёт всех 7 модулей в `GET /overview`, явный `pytest`-тест персистентности при пересоздании `engine`/`create_app` на том же SQLite-файле и прогон `pytest` + `Hurl`.
   - **Приёмка и сенсоры Шага 2.1 (выполнено):** Alembic `0003_wave2_materials_research`, [`contracts/openapi.json`](../../contracts/openapi.json) (`30` операций), промпты `canvas-v2.txt` / `story_map-v2.txt` / `research_analysis-v2.txt` + `system-v2.1.txt`, `148 pytest`, `ruff`, `mypy --strict`, `alembic check`, `smoke.hurl` (`10/10`), `run_evals --provider mock` (`6/6 PASS`) и live `GigaChat-2-Pro` (`E03,E05` → `2/2 PASS`, `repair_triggered=False`).
-- [ ] **2.2. `11.12` (чисто Backend → Backend API Freeze) — Бэклог, Спринты, Встречи, multi-target HITL и заморозка контракта:**
-  - **`Бэклог продукта` (`92:842`, треб. 7):** `backlog_items` (`story|task|bug|improvement`), CRUD, поиск/фильтры (`q/type/priority/status`), атомарный `/reorder`, `executor: human|agent`, `AgentBrief`, `list_backlog()`, AI `upsert_items` строго по `id`+ревизии с `duplicate_warnings`;
+- [x] **2.2. `11.12` (выполнено на `dev/backend`, чисто Backend → Backend API Freeze) — Бэклог, Спринты, Встречи, multi-target HITL и заморозка контракта:**
+  - **`Бэклог продукта` (`92:842`, треб. 7):** `backlog_items` (`story|task|bug|improvement`), CRUD, поиск/фильтры (`q/type/priority/status/assignee_user_id/executor`), атомарный `/reorder`, `executor: human|agent`, `AgentBrief`, `list_backlog()`, AI `upsert_items` строго по `id`+ревизии с `duplicate_warnings`;
   - **`Спринты` (`92:1052`, треб. 8):** `sprints` + `sprint_items`, численная доступность + резерв + опц. `notes`, детерминированная проверка ёмкости при `apply` и `/start`, `/complete`, `get_sprint()`, режим `sprint`;
-  - **`Daily/Demo/Retro` (треб. 9) и multi-target HITL:** `team_reviews` + `GET/POST/PATCH /team-reviews` + режим `team_review`; расширение `ai_drafts` (`target_kind`, `target_id`, композитный `base_revisions_json`) + опциональное `rationale` при `apply` (без поломки пустого тела);
-  - **Backend API Freeze (`11.12`):** финальный экспорт `contracts/openapi.json` (`docs(contracts): ...`), мердж `dev/backend → main` с `alembic upgrade head` тестами на пустой БД и копии Stage 1, API/LLM-прогон `E01–E12` и всех сенсоров.
+  - **`Daily/Demo/Retro` (треб. 9) и multi-target HITL:** `team_reviews` + `GET/POST/PATCH /team-reviews` + режим `team_review`; расширение `ai_drafts` (`target_kind`, `target_id`, композитный `base_revisions_json`) + опциональное `rationale` при `apply` (без поломки пустого тела/`{}`);
+  - **Приёмка и сенсоры Шага 2.2 (выполнено):** Alembic `0004_wave2_backlog_sprints_reviews` (`16` таблиц), замороженный [`contracts/openapi.json`](../../contracts/openapi.json) (`46` операций — Backend API Freeze), промпты `backlog-v2.txt` / `sprint-v2.txt` / `team_review-v2.txt` + `system-v2.1.txt`, `172 pytest`, `ruff`, `mypy --strict`, `alembic check`, `smoke.hurl` (`20/20`), `run_evals --provider mock` (`10/10 PASS`: `E01–E08,E11,E12`) и live `GigaChat-2-Pro` (`E01,E04,E06,E07` → `4/4 PASS`, `repair_triggered=False`).
 - [ ] **2.3. `11.12 (вечер) – 13.12` (середина → конец Волны 2) — Привязка Vite SPA (`dev/frontend`) к полному `/api/v1` + E2E на VPS:**
   - подключение всех 17 фреймов `0:1`, 6 разделов `320:3` и 3 компактных потоков в `frontend` к замороженному `/api/v1` (строго без тихого фолбэка в `localStorage`); точечный багфикс стыковки со стороны `backend`;
   - закрытие браузерных `E11`/`E12` и единый итоговый прогон **`E01–E12`** по всем 10 режимам (с фиксацией наблюдаемого счёта и протокола 3 метрик).

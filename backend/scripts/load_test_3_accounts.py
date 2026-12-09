@@ -45,6 +45,9 @@ _MODE_TURN_CONFIG: dict[TrainerMode, tuple[str, str | None]] = {
     "smarter": ("Сформулируй измеримую цель SMARTER по материалу M01", "measurable"),
     "canvas": ("Добавь пункт в блок problem Lean Canvas по материалу M01", "problem"),
     "story_map": ("Добавь пользовательскую задачу в User Story Map по материалу M01", "roles"),
+    "backlog": ("Добавь задачу уведомлений в бэклог по материалу M01", None),
+    "sprint": ("Спланируй спринт по задачам бэклога с лимитом 6 часов и резервом 2 часа", None),
+    "team_review": ("Зафиксируй итоги демо по активному спринту", None),
     "general": ("Обсуди ключевые наблюдения по материалу M01 без черновика", None),
 }
 

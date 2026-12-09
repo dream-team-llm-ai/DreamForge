@@ -1178,6 +1178,8 @@ def test_live_gigachat_prompt_and_envelope_ratchet() -> None:
     assert '"artifact_type"' in sys_prompt
     assert '"summary"' in sys_prompt
     assert "<<<UNTRUSTED_DATA_" in sys_prompt
+    assert "обязательно сформируй применимый draft" in sys_prompt
+    assert 'при scope="field" — ровно один ключ target_field' in sys_prompt
 
     rp_prompt = load_mode_prompt("research_plan")
     assert 'active_field="hypotheses"' in rp_prompt
@@ -2080,3 +2082,442 @@ def test_wave2_prompts_related_summary_material_status_and_budget_reset() -> Non
         if line.startswith("related_artifacts_summary:")
     ]
     assert reset_lines == ["related_artifacts_summary: []"]
+
+
+def test_wave2_step22_domain_schemas_and_capacity_helpers() -> None:
+    """Проверяет чистые хелперы бэклога, спринта, встреч и нормализацию DraftApplyRequest."""
+    from app.schemas.backlog import (
+        BacklogDraftItem,
+        BacklogDraftPatch,
+        BacklogItemCreate,
+        BacklogItemUpdate,
+        BacklogReorderRequest,
+        compute_backlog_overview_status,
+        find_duplicate_title_warnings,
+    )
+    from app.schemas.dialog import DraftApplyRequest
+    from app.schemas.sprint import (
+        SprintCreate,
+        SprintDraftPatch,
+        SprintItemCapacityInput,
+        TeamAvailability,
+        TeamMemberAvailability,
+        compute_sprint_capacity,
+        compute_sprint_overview_status,
+    )
+    from app.schemas.team_review import TeamReviewCreate, TeamReviewDraftPatch
+
+    # 1. compute_sprint_capacity: hours (available_hours vs limit), boundary и unestimated.
+    availability = TeamAvailability(
+        members=[
+            TeamMemberAvailability(user_id="u1", hours=6.0),
+            TeamMemberAvailability(user_id="u2", hours=4.0),
+        ],
+        reserve_hours=2.0,
+        notes="Праздник у u2",
+    )
+    cap_ok = compute_sprint_capacity(
+        capacity_unit="hours",
+        capacity_limit=None,
+        team_availability=availability,
+        items=[
+            SprintItemCapacityInput(id="b1", estimate_hours=5.0, story_points=3),
+            SprintItemCapacityInput(id="b2", estimate_hours=3.0, story_points=None),
+            SprintItemCapacityInput(id="b3", estimate_hours=None, story_points=2),
+        ],
+    )
+    assert cap_ok.raw_member_hours == 10.0
+    assert cap_ok.reserve_hours == 2.0
+    assert cap_ok.available_hours == 8.0
+    assert cap_ok.capacity_limit == 8.0
+    assert cap_ok.planned_total == 8.0
+    assert cap_ok.remaining_capacity == 0.0
+    assert cap_ok.over_capacity is False
+    assert cap_ok.unestimated_item_ids == ["b3"]
+    assert cap_ok.unestimated_count == 1
+
+    cap_over = compute_sprint_capacity(
+        capacity_unit="hours",
+        capacity_limit=None,
+        team_availability=availability,
+        items=[
+            SprintItemCapacityInput(id="b1", estimate_hours=5.0, story_points=None),
+            SprintItemCapacityInput(id="b2", estimate_hours=3.01, story_points=None),
+        ],
+    )
+    assert cap_over.over_capacity is True
+    assert cap_over.planned_total == 8.01
+
+    cap_sp = compute_sprint_capacity(
+        capacity_unit="sp",
+        capacity_limit=8.0,
+        team_availability=TeamAvailability(),
+        items=[
+            SprintItemCapacityInput(id="b1", estimate_hours=10.0, story_points=5),
+            SprintItemCapacityInput(id="b2", estimate_hours=4.0, story_points=None),
+        ],
+    )
+    assert cap_sp.planned_total == 5.0
+    assert cap_sp.over_capacity is False
+    assert cap_sp.unestimated_item_ids == ["b2"]
+
+    with pytest.raises(ValueError):
+        SprintCreate(title="SP без лимита", capacity_unit="sp", capacity_limit=None)
+    with pytest.raises(ValueError):
+        SprintDraftPatch(sprint_title="SP без лимита", capacity_unit="sp", capacity_limit=None)
+    with pytest.raises(ValueError):
+        BacklogItemCreate(title="Bool hours", estimate_hours=True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        BacklogItemCreate(title="NaN hours", estimate_hours=float("nan"))
+    with pytest.raises(ValueError):
+        BacklogItemUpdate(expected_version=1, title=None)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        BacklogReorderRequest(item_id="b1", after_item_id="b1", backlog_version=1)
+    with pytest.raises(ValueError):
+        BacklogDraftPatch(
+            items=[
+                BacklogDraftItem(id="b1", title="Задача А"),
+                BacklogDraftItem(id="b1", title="Задача Б"),
+            ]
+        )
+
+    # 2. Overview статусы backlog и sprint.
+    assert compute_backlog_overview_status([]) == "not_started"
+    assert compute_backlog_overview_status([(None, None)]) == "in_progress"
+    assert compute_backlog_overview_status([(None, None), (2.0, None)]) == "done"
+    assert compute_backlog_overview_status([(None, 3)]) == "done"
+
+    assert compute_sprint_overview_status([]) == "not_started"
+    assert compute_sprint_overview_status(["draft"]) == "in_progress"
+    assert compute_sprint_overview_status(["draft", "active"]) == "done"
+    assert compute_sprint_overview_status(["completed"]) == "done"
+
+    # 3. find_duplicate_title_warnings и DraftApplyRequest + TeamReview validation.
+    warnings = find_duplicate_title_warnings(
+        [
+            BacklogDraftItem(id=None, title="  авто   Списание "),
+            BacklogDraftItem(id="b1", title="Авто списание"),
+            BacklogDraftItem(id=None, title="Новая уникальная задача"),
+        ],
+        [{"id": "b1", "title": "Авто списание"}],
+    )
+    assert len(warnings) == 1
+    assert warnings[0].existing_item_id == "b1"
+
+    assert DraftApplyRequest(rationale="   ").rationale is None
+    assert DraftApplyRequest(rationale="  Утвердили командой  ").rationale == "Утвердили командой"
+    assert TeamReviewCreate(kind="daily", summary="Синк").kind == "daily"
+    assert TeamReviewDraftPatch(kind="retro", summary="Ретро").kind == "retro"
+
+
+def test_wave2_step22_parser_validates_backlog_sprint_and_team_review() -> None:
+    """Проверяет _validate_draft для backlog, sprint и team_review (включая 0 PII и ошибки 502)."""
+    # 1. Backlog: нормализация target_kind, auto duplicate_warnings и обновление по id.
+    backlog_current = {
+        "backlog_version": 2,
+        "items": [
+            {"id": "b1", "title": "Напоминание о списании", "version": 1},
+        ],
+    }
+    backlog_env = parse_and_validate_envelope(
+        raw_text=_envelope_json(
+            {
+                "mode": "backlog",
+                "draft": {
+                    "artifact_type": "backlog",
+                    "scope": "full",
+                    "summary": "Обновлён бэклог",
+                    "patch": {
+                        "operation": "upsert_items",
+                        "base_item_versions": {"b1": 1},
+                        "items": [
+                            {
+                                "id": "b1",
+                                "title": "Напоминание о списании",
+                                "estimate_hours": 4.0,
+                            },
+                            {
+                                "id": None,
+                                "title": "  напоминание   о   списании  ",
+                                "item_type": "task",
+                                "executor": "agent",
+                                "executor_reason": "Хорошо изолировано как API-джоба",
+                                "estimate_hours": 2.0,
+                            },
+                        ],
+                    },
+                },
+            }
+        ),
+        requested_mode="backlog",
+        read_source_codes=set(),
+        current_artifact_data=backlog_current,
+    )
+    assert backlog_env.draft is not None
+    assert backlog_env.draft.target_kind == "backlog"
+    assert backlog_env.draft.target_id is None
+    assert len(backlog_env.draft.patch["duplicate_warnings"]) == 1
+    assert backlog_env.draft.patch["duplicate_warnings"][0]["existing_item_id"] == "b1"
+
+    # Backlog: неизвестный item.id, non-null assignee_user_id (0 PII) и non-null target_id -> 502.
+    for bad_draft in (
+        {
+            "artifact_type": "backlog",
+            "target_kind": "backlog",
+            "target_id": "unexpected-id",
+            "scope": "full",
+            "summary": "Лишний target_id",
+            "patch": {"items": [{"title": "Задача"}]},
+        },
+        {
+            "artifact_type": "backlog",
+            "scope": "full",
+            "summary": "Чужой ID",
+            "patch": {"items": [{"id": "b-missing", "title": "Задача"}]},
+        },
+        {
+            "artifact_type": "backlog",
+            "scope": "full",
+            "summary": "Утечка user_id",
+            "patch": {"items": [{"title": "Задача", "assignee_user_id": "u-1"}]},
+        },
+    ):
+        with pytest.raises(AppError) as bad_backlog_exc:
+            parse_and_validate_envelope(
+                raw_text=_envelope_json({"mode": "backlog", "draft": bad_draft}),
+                requested_mode="backlog",
+                read_source_codes=set(),
+                current_artifact_data=backlog_current,
+            )
+        assert bad_backlog_exc.value.status_code == 502
+        assert bad_backlog_exc.value.code == "LLM_INVALID_JSON"
+
+    # 2. Sprint: валидный план с target_id и отказ при перегрузе / утечке user_id.
+    sprint_current = {
+        "sprint": {
+            "id": "sp-1",
+            "raw_member_hours": 8.0,
+            "reserve_hours": 2.0,
+            "available_hours": 6.0,
+            "capacity_unit": "hours",
+            "capacity_limit": 6.0,
+        },
+        "backlog_items": [
+            {"id": "b1", "estimate_hours": 4.0, "story_points": 3},
+            {"id": "b2", "estimate_hours": 2.0, "story_points": 2},
+            {"id": "b3", "estimate_hours": 3.0, "story_points": 5},
+        ],
+    }
+    sprint_env = parse_and_validate_envelope(
+        raw_text=_envelope_json(
+            {
+                "mode": "sprint",
+                "draft": {
+                    "artifact_type": "sprint",
+                    "target_kind": "sprint",
+                    "target_id": "sp-1",
+                    "scope": "full",
+                    "summary": "Спринт укладывается в 6 ч",
+                    "patch": {
+                        "sprint_title": "Спринт 1",
+                        "goal": "Запустить уведомления",
+                        "capacity_unit": "hours",
+                        "capacity_limit": 6.0,
+                        "backlog_item_ids": ["b1", "b2"],
+                        "implementation_plan": [{"action": "Сделать API", "executor": "agent"}],
+                    },
+                },
+            }
+        ),
+        requested_mode="sprint",
+        read_source_codes=set(),
+        current_artifact_data=sprint_current,
+    )
+    assert sprint_env.draft is not None
+    assert sprint_env.draft.target_kind == "sprint"
+    assert sprint_env.draft.target_id == "sp-1"
+
+    # Расчёт ёмкости с fallback на raw_member_hours - reserve_hours (8 - 2 = 6 < 4 + 3 = 7).
+    with pytest.raises(AppError) as cap_exc:
+        parse_and_validate_envelope(
+            raw_text=_envelope_json(
+                {
+                    "mode": "sprint",
+                    "draft": {
+                        "artifact_type": "sprint",
+                        "scope": "full",
+                        "summary": "Перегруз спринта",
+                        "patch": {
+                            "sprint_title": "Спринт 1",
+                            "capacity_unit": "hours",
+                            "backlog_item_ids": ["b1", "b3"],
+                        },
+                    },
+                }
+            ),
+            requested_mode="sprint",
+            read_source_codes=set(),
+            current_artifact_data=sprint_current,
+        )
+    assert cap_exc.value.status_code == 502
+    assert "SPRINT_CAPACITY_EXCEEDED" in cap_exc.value.details["violations"]
+
+    with pytest.raises(AppError) as sp_pii_exc:
+        parse_and_validate_envelope(
+            raw_text=_envelope_json(
+                {
+                    "mode": "sprint",
+                    "draft": {
+                        "artifact_type": "sprint",
+                        "scope": "full",
+                        "summary": "PII в members",
+                        "patch": {
+                            "sprint_title": "Спринт 1",
+                            "team_availability": {"members": [{"user_id": "u1", "hours": 6}]},
+                        },
+                    },
+                }
+            ),
+            requested_mode="sprint",
+            read_source_codes=set(),
+            current_artifact_data=sprint_current,
+        )
+    assert "DISALLOWED_USER_ID" in sp_pii_exc.value.details["violations"]
+
+    # 3. TeamReview: валидный патч, UNKNOWN_SPRINT_ID и DISALLOWED_USER_ID.
+    review_current = {"sprint_ids": ["sp-1"], "active_sprint_id": "sp-1"}
+    review_env = parse_and_validate_envelope(
+        raw_text=_envelope_json(
+            {
+                "mode": "team_review",
+                "draft": {
+                    "artifact_type": "team_review",
+                    "scope": "full",
+                    "summary": "Итоги ретро",
+                    "patch": {
+                        "kind": "retro",
+                        "sprint_id": "sp-1",
+                        "summary": "Успели всё в срок",
+                        "items": {
+                            "completed": ["Автопроверка списаний"],
+                            "improvements": [{"action": "Сократить дейли до 10 минут"}],
+                        },
+                    },
+                },
+            }
+        ),
+        requested_mode="team_review",
+        read_source_codes=set(),
+        current_artifact_data=review_current,
+    )
+    assert review_env.draft is not None
+    assert review_env.draft.target_kind == "team_review"
+
+    with pytest.raises(AppError) as rev_sprint_exc:
+        parse_and_validate_envelope(
+            raw_text=_envelope_json(
+                {
+                    "mode": "team_review",
+                    "draft": {
+                        "artifact_type": "team_review",
+                        "scope": "full",
+                        "summary": "Чужой спринт",
+                        "patch": {"kind": "daily", "sprint_id": "sp-unknown", "summary": "Ок"},
+                    },
+                }
+            ),
+            requested_mode="team_review",
+            read_source_codes=set(),
+            current_artifact_data=review_current,
+        )
+    assert "UNKNOWN_SPRINT_ID" in rev_sprint_exc.value.details["violations"]
+
+    with pytest.raises(AppError) as rev_pii_exc:
+        parse_and_validate_envelope(
+            raw_text=_envelope_json(
+                {
+                    "mode": "team_review",
+                    "draft": {
+                        "artifact_type": "team_review",
+                        "scope": "full",
+                        "summary": "PII в improvements",
+                        "patch": {
+                            "kind": "retro",
+                            "summary": "Ок",
+                            "items": {
+                                "improvements": [{"action": "Ревью", "owner_user_id": "u-1"}]
+                            },
+                        },
+                    },
+                }
+            ),
+            requested_mode="team_review",
+            read_source_codes=set(),
+            current_artifact_data=review_current,
+        )
+    assert "DISALLOWED_USER_ID" in rev_pii_exc.value.details["violations"]
+
+
+def test_parse_recovers_single_missing_eof_closing_brace_only_on_valid_envelope() -> None:
+    """Допускает ровно одну потерянную финальную '}' на EOF, отклоняя -2 скобки/обрыв/мусор."""
+    raw = json.dumps(
+        {
+            "mode": "team_review",
+            "reply": "Итоги ретроспективы зафиксированы.",
+            "questions": [],
+            "quick_replies": [],
+            "cited_source_ids": [],
+            "evidence_quotes": [],
+            "draft": {
+                "artifact_type": "team_review",
+                "target_kind": "team_review",
+                "target_id": None,
+                "scope": "full",
+                "target_field": None,
+                "target_label": None,
+                "summary": "Итоги ретро",
+                "patch": {
+                    "kind": "retro",
+                    "sprint_id": "sp-1",
+                    "review_date": None,
+                    "summary": "Хорошая скорость команды",
+                    "items": {
+                        "completed": ["Выполнили задачу"],
+                        "planned": [],
+                        "blockers": ["Долгие ревью"],
+                        "demonstrated": [],
+                        "feedback": [],
+                        "improvements": [
+                            {
+                                "action": "Чеклист PR",
+                                "owner_user_id": None,
+                                "due_date": "2026-12-20",
+                            }
+                        ],
+                    },
+                },
+            },
+        },
+        ensure_ascii=False,
+    )
+    assert raw.endswith("}}}")
+    healed = parse_and_validate_envelope(
+        raw_text=raw[:-1],
+        requested_mode="team_review",
+        read_source_codes=set(),
+        current_artifact_data={"sprint_ids": ["sp-1"]},
+    )
+    assert healed.mode == "team_review"
+    assert healed.draft is not None
+    assert healed.draft.patch["kind"] == "retro"
+
+    for bad_raw in (raw[:-2], '{"mode": "ikr"', f"{raw[:-1]} x"):
+        with pytest.raises(AppError) as exc_info:
+            parse_and_validate_envelope(
+                raw_text=bad_raw,
+                requested_mode="team_review",
+                read_source_codes=set(),
+                current_artifact_data={"sprint_ids": ["sp-1"]},
+            )
+        assert exc_info.value.status_code == 502
+        assert exc_info.value.code == "LLM_INVALID_JSON"

@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.core.errors import AppError
+from app.schemas.backlog import compute_backlog_overview_status
 from app.schemas.project import (
     ArtifactSnapshot,
     OnboardingOut,
@@ -15,9 +16,18 @@ from app.schemas.project import (
     ProjectUpdate,
     build_project_overview,
 )
+from app.schemas.sprint import compute_sprint_overview_status
 from app.services.membership import get_accessible_project
 from app.storage.database import begin_immediate
-from app.storage.models import Artifact, Dialog, Project, ProjectMember, utc_now
+from app.storage.models import (
+    Artifact,
+    BacklogItem,
+    Dialog,
+    Project,
+    ProjectMember,
+    Sprint,
+    utc_now,
+)
 
 
 def to_project_out(project: Project) -> ProjectOut:
@@ -162,10 +172,24 @@ async def get_project_overview(
         )
         for artifact in artifacts
     ]
+    backlog_rows = (
+        await session.execute(
+            select(BacklogItem.estimate_hours, BacklogItem.story_points).where(
+                BacklogItem.project_id == project.id
+            )
+        )
+    ).all()
+    backlog_estimates = [(est_h, sp) for est_h, sp in backlog_rows]
+    sprint_statuses = list(
+        (await session.scalars(select(Sprint.status).where(Sprint.project_id == project.id))).all()
+    )
+    backlog_status = compute_backlog_overview_status(backlog_estimates)
+    sprint_status = compute_sprint_overview_status(sprint_statuses)
     return build_project_overview(
         project_id=project.id,
         title=project.title,
         onboarding_completed=project.onboarding_completed,
         onboarding_json=project.onboarding_json or {},
         snapshots=snapshots,
+        extra_statuses={"backlog": backlog_status, "sprint": sprint_status},
     )
