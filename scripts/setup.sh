@@ -26,7 +26,8 @@ fi
 case "$ROLE" in
   backend) BRANCH="dev/backend"; SPARSE_MODE="full" ;;
   frontend) BRANCH="dev/frontend"; SPARSE_MODE="full" ;;
-  ai|design|analytics|teamlead) BRANCH="dev/docs" ;;
+  ai) BRANCH="dev/ai" ;;
+  design|analytics|teamlead) BRANCH="dev/docs" ;;
   *)
     echo "Неизвестная роль: '$ROLE'. Допустимые: backend, frontend, ai, design, analytics, teamlead."
     exit 1
@@ -58,25 +59,29 @@ else
 fi
 
 git merge origin/main --no-edit
-if [ "$BRANCH" = "dev/docs" ] && git rev-parse --verify --quiet origin/dev/docs >/dev/null; then
-  git merge origin/dev/docs --no-edit
+if { [ "$BRANCH" = "dev/docs" ] || [ "$BRANCH" = "dev/ai" ]; } && git rev-parse --verify --quiet "origin/$BRANCH" >/dev/null; then
+  git merge "origin/$BRANCH" --no-edit
 fi
 
-if [ "$BRANCH" = "dev/docs" ] && [ "$SPARSE_MODE" != "full" ]; then
+if { [ "$BRANCH" = "dev/docs" ] || [ "$BRANCH" = "dev/ai" ]; } && [ "$SPARSE_MODE" != "full" ]; then
   COMMON_DIRS=(contracts docs/decisions team scripts .githooks .cursor)
-  if [ "$SPARSE_MODE" = "only-me" ]; then
+  if [ "$BRANCH" = "dev/ai" ]; then
+    ROLE_DIRS=(ai backend/data/prompts)
+    HIDDEN_MSG="backend/ (кроме backend/data/prompts/), frontend/, design/, docs/product/, docs/management/, .github/, .vscode/"
+  elif [ "$SPARSE_MODE" = "only-me" ]; then
     case "$ROLE" in
-      ai) ROLE_DIRS=(ai backend/data/prompts) ;;
       design) ROLE_DIRS=(design) ;;
       analytics) ROLE_DIRS=(docs/product) ;;
       teamlead) ROLE_DIRS=(docs/management) ;;
     esac
+    HIDDEN_MSG="backend/, frontend/, ai/, чужие папки docs, .github/, .vscode/"
   else
-    ROLE_DIRS=(ai backend/data/prompts design docs/product docs/management)
+    ROLE_DIRS=(design docs/product docs/management)
+    HIDDEN_MSG="backend/, frontend/, ai/, .github/, .vscode/"
   fi
   git sparse-checkout init --cone
   git sparse-checkout set "${ROLE_DIRS[@]}" "${COMMON_DIRS[@]}"
-  echo "Включён упрощённый вид (sparse-checkout) для $BRANCH: скрыты backend/ (кроме backend/data/prompts/), frontend/, .github/, .vscode/."
+  echo "Включён упрощённый вид (sparse-checkout) для $BRANCH: скрыты $HIDDEN_MSG."
   echo "(Вернуть все папки: git sparse-checkout disable)"
 fi
 

@@ -1,7 +1,7 @@
 # Промпты ИИ-тренера (`backend/data/prompts/` — единый SSOT)
 
 > [!NOTE]
-> Единый канонический каталог промптов v2.1 (все **10 режимов** MVP) и кейсов `T01–T09` (`json-first-v2.json`) для `backend/app/llm/prompts.py`. Редактируется напрямую ролями `ai` (`dev/docs`, **только `.txt/.json/.md`**) и `backend` (`dev/backend`).
+> Единый канонический каталог промптов v2.1 (все **10 режимов** MVP) и кейсов `T01–T09` (`json-first-v2.json`) для `backend/app/llm/prompts.py`. Редактируется напрямую ролями `ai` (`dev/ai`, **только `.txt/.json/.md`**) и `backend` (`dev/backend`).
 
 ## Состав (`v2.1`, Волны 1–2)
 
@@ -10,5 +10,5 @@
 - `json-first-v2.json` — синтетические кейсы `T01–T09`.
 
 ## Проверка изменений
-- `.\scripts\check-scope.ps1` (в `dev/docs` разрешены только `.txt/.json/.md`).
+- `.\scripts\check-scope.ps1` (в `dev/ai` разрешены только `.txt/.json/.md`).
 - `.\backend\.venv\Scripts\pytest.exe backend\tests\test_parser.py -q` и `.\backend\.venv\Scripts\python.exe backend\scripts\run_evals.py --provider mock --cases E01,E02,E03,E04,E05,E06,E07,E08,E11,E12`.
