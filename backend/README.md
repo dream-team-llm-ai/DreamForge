@@ -6,7 +6,7 @@
 - **Задачи:** [Доска Miro](https://miro.com/app/board/uXjVEHRi8WA=/)
 - **Документация и контракты:** [план и архитектура](docs/backend-architecture-and-plan.md) · [пакет AI-агента](docs/ai-engineer-package-v2.md) · [contracts/backend-ai.md](../contracts/backend-ai.md) · [contracts/openapi.json](../contracts/openapi.json) (`46` операций — **Backend API Freeze**) · [ADR 0002](../docs/decisions/0002-backend-stack.md) · [ADR 0005](../docs/decisions/0005-llm-json-contract-and-providers.md) · [VPS-деплой (отложено)](../deploy/README.md)
 
-## Быстрый старт (локальный контур для Шагов `2.3`–`2.4`)
+## Быстрый старт (локальный контур для Шагов `2.3`–`2.4`, до `14.12` Freeze)
 
 1. Подготовь `backend/.env` из [`.env.example`](.env.example): `JWT_SECRET >= 32` байт (без `change-me*`), `LLM_PROVIDER=mock` (или `gigachat` + `GIGACHAT_AUTH_KEY`, `GIGACHAT_MODEL=GigaChat-2-Pro`), `LLM_ENV=dev`.
 2. Примени миграции, прогони идемпотентный сид («Сканер подписок» + `M01`) и запусти сервер **из папки `backend/`**:

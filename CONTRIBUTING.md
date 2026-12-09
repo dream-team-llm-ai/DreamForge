@@ -62,4 +62,4 @@
 
 ## Связанные документы
 
-[README.md](README.md) · [AGENTS.md](AGENTS.md) · [team/roles.md](team/roles.md) · [team/scopes.conf](team/scopes.conf) · [team/sprints/sprint-0.md](team/sprints/sprint-0.md) · [SECURITY.md](SECURITY.md)
+[README.md](README.md) · [AGENTS.md](AGENTS.md) · [team/roles.md](team/roles.md) · [team/scopes.conf](team/scopes.conf) · [SECURITY.md](SECURITY.md)
