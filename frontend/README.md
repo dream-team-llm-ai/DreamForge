@@ -7,8 +7,8 @@
 - **Стек:** `React 19`, `TypeScript 5.9`, `Vite 7` (`package.json`; оформить `docs/decisions/0003-frontend-stack.md`).
 - **Контракты и база (`main 2b01d02` — Backend API Freeze):**
   - Замороженный HTTP-контракт (`/api/v1`, **`46` операций на `33` путях**): [contracts/openapi.json](../contracts/openapi.json)
-  - Чеклист стыковки SPA, `320:3` и `17` экранов `0:1` (Шаг `2.3` локально → фиксы `2.4`): [backend/docs/backend-architecture-and-plan.md](../backend/docs/backend-architecture-and-plan.md) (§§`2.1`, `2.2`, `6.1`)
-  - Контракт ИИ-агента: [ADR 0002](../docs/decisions/0002-backend-stack.md) · [ADR 0005](../docs/decisions/0005-llm-json-contract-and-providers.md)
+  - Чеклист стыковки SPA, `320:3` и `17` экранов `0:1` (Шаг `2.4` до `14.12`, далее полировка `14–18.12`): [backend/docs/backend-architecture-and-plan.md](../backend/docs/backend-architecture-and-plan.md) (§§`2.1`, `2.2`, `6.1`)
+  - Макеты: [Figma `0:1` + `320:3`](https://www.figma.com/design/Wc8RsitxHTpMnLFvn39kFY/Untitled?node-id=0-1) · Контракт ИИ: [ADR 0002](../docs/decisions/0002-backend-stack.md) · [ADR 0005](../docs/decisions/0005-llm-json-contract-and-providers.md)
 
 ## Локальная стыковка с backend (2 терминала)
 
@@ -28,4 +28,4 @@
 
 ## Старт с ИИ-агентом
 1. Один раз: `.\scripts\setup.ps1 frontend` (Windows) или `bash scripts/setup.sh frontend`.
-2. Запрос агенту: `Моя роль — frontend. Прочитай AGENTS.md, frontend/AGENTS.md и contracts/openapi.json, сделай синхронизацию и помоги с задачей Шага 2.3.`
+2. Запрос агенту: `Моя роль — frontend. Прочитай AGENTS.md, frontend/AGENTS.md и contracts/openapi.json, сделай синхронизацию и помоги с задачей Шага 2.4.`

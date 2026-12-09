@@ -5,7 +5,6 @@
 
 - [openapi.json](openapi.json) — канонический HTTP-контракт `backend ↔ frontend` (`/api/v1`, автогенерируется через `backend/app/export_openapi.py`; редактор — `backend`, потребитель — `frontend`)
 - [backend-ai.md](backend-ai.md) — обмен между сервером и ИИ-тренером (редактор — `backend`, согласующий — `ai`)
-- [ui-sitemap.md](ui-sitemap.md) — разделы меню и страницы (редактор — `design`, согласующий — `frontend`)
 
 ## Правила
 

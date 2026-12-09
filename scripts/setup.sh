@@ -66,8 +66,8 @@ fi
 if { [ "$BRANCH" = "dev/docs" ] || [ "$BRANCH" = "dev/ai" ]; } && [ "$SPARSE_MODE" != "full" ]; then
   COMMON_DIRS=(contracts docs/decisions team scripts .githooks .cursor)
   if [ "$BRANCH" = "dev/ai" ]; then
-    ROLE_DIRS=(ai backend/data/prompts)
-    HIDDEN_MSG="backend/ (кроме backend/data/prompts/), frontend/, design/, docs/product/, docs/management/, .github/, .vscode/"
+    ROLE_DIRS=(ai backend/data/prompts backend/docs)
+    HIDDEN_MSG="backend/ (кроме backend/data/prompts/ и backend/docs/), frontend/, design/, docs/product/, docs/management/, .github/, .vscode/"
   elif [ "$SPARSE_MODE" = "only-me" ]; then
     case "$ROLE" in
       design) ROLE_DIRS=(design) ;;

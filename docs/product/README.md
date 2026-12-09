@@ -3,8 +3,8 @@
 > [!NOTE]
 > Рабочая папка роли `analytics` (@kwistren) в ветке `dev/docs`. Правила для ИИ-агента — в [AGENTS.md](AGENTS.md).
 
-- **Задачи:** [Доска Miro (задачи команды)](https://miro.com/app/board/uXjVEHRi8WA=/)
-- **Файлы Sprint 0:** `target-audience.md`, `competitors.md`, `value-proposition.md`, `mvp-scope.md`
+- **Задачи:** [Доска Miro](https://miro.com/app/board/uXjVEHRi8WA=/)
+- **Фокус (`14.12 → 18.12`):** протокол 3 метрик (`>= 80%`) и обезличенные заметки пилотов `>= 3` команд (`docs/product/research/`).
 
 ## Как сдать результат
 1. **На сайте GitHub:** нажми на нужный `.md`-файл в этой папке → карандаш → сохрани изменения в `dev/docs` (обычное описание по-русски).
