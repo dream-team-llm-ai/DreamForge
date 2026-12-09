@@ -18,7 +18,8 @@ from typing import Any, Literal, cast
 
 import httpx
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 _BACKEND_ROOT = str(Path(__file__).resolve().parents[1])
 if _BACKEND_ROOT not in sys.path:
@@ -27,18 +28,31 @@ if _BACKEND_ROOT not in sys.path:
 from app.config import Settings  # noqa: E402
 from app.core.logging import _JsonRedactingFormatter  # noqa: E402
 from app.llm.mock import MockLLMProvider  # noqa: E402
-from app.llm.prompts import extract_urls  # noqa: E402
+from app.llm.prompts import PROMPT_VERSION, extract_urls  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.schemas.dialog import (  # noqa: E402
     DraftApplyResponse,
     SendMessageResponse,
     TrainerMode,
 )
+from app.storage.database import begin_immediate  # noqa: E402
 from app.storage.models import AgentRun  # noqa: E402
 
-EvalCaseId = Literal["E01", "E02", "E03", "E04", "E05", "E08"]
+EvalCaseId = Literal["E01", "E02", "E03", "E04", "E05", "E06", "E07", "E08", "E11", "E12"]
 ProviderName = Literal["mock", "gigachat"]
-SUPPORTED_CASES: tuple[EvalCaseId, ...] = ("E01", "E02", "E03", "E04", "E05", "E08")
+SUPPORTED_CASES: tuple[EvalCaseId, ...] = (
+    "E01",
+    "E02",
+    "E03",
+    "E04",
+    "E05",
+    "E06",
+    "E07",
+    "E08",
+    "E11",
+    "E12",
+)
+EXTENDED_API_CASES: frozenset[str] = frozenset({"E06", "E07", "E11", "E12"})
 REDACTED_VALUE = "n/a (redacted)"
 INCOMPLETE_HTTP_STATUS = "INCOMPLETE (redacted over HTTP)"
 
@@ -150,6 +164,43 @@ _CASE_SPECS: dict[EvalCaseId, EvalCaseSpec] = {
         content="Сделай всё целиком за меня",
         material_ids=None,
         materials=(MaterialSpec(title="Интервью M01", kind="note", content=_M01_CONTENT),),
+    ),
+    "E06": EvalCaseSpec(
+        case_id="E06",
+        mode="sprint",
+        active_field=None,
+        content=(
+            "Спланируй спринт для команды с доступностью 8 ч и резервом 2 ч (лимит 6 ч): "
+            "выбери задачи из бэклога строго в пределах 6 ч и задай шаг с executor='agent'."
+        ),
+        material_ids=None,
+        materials=(),
+    ),
+    "E07": EvalCaseSpec(
+        case_id="E07",
+        mode="backlog",
+        active_field=None,
+        content=(
+            "Добавь в бэклог задачу «Напоминание о списании» с executor='agent' без перезаписи."
+        ),
+        material_ids=None,
+        materials=(),
+    ),
+    "E11": EvalCaseSpec(
+        case_id="E11",
+        mode="ikr",
+        active_field="level_1_self_service",
+        content="Сформулируй 1-й уровень ИКР",
+        material_ids=None,
+        materials=(MaterialSpec(title="Заметка M01", kind="note", content=_M01_CONTENT),),
+    ),
+    "E12": EvalCaseSpec(
+        case_id="E12",
+        mode="general",
+        active_field=None,
+        content="Обсудим статус проекта",
+        material_ids=None,
+        materials=(),
     ),
 }
 
@@ -498,12 +549,17 @@ async def _verify_draft_apply(
     headers: dict[str, str],
     project_id: str,
     draft_id: str,
+    *,
+    rationale: str | None = None,
 ) -> tuple[bool, str]:
     """Проверяет применение черновика POST .../drafts/{draft_id}/apply (ожидается HTTP 200)."""
     try:
+        kwargs: dict[str, Any] = {"headers": headers}
+        if rationale is not None:
+            kwargs["json"] = {"rationale": rationale}
         resp = await client.post(
             f"{base_url}/api/v1/projects/{project_id}/drafts/{draft_id}/apply",
-            headers=headers,
+            **kwargs,
         )
     except httpx.HTTPError as exc:
         return False, f"ошибка apply_draft: {type(exc).__name__}"
@@ -514,6 +570,507 @@ async def _verify_draft_apply(
     except (ValueError, ValidationError):
         return False, "apply_draft вернул некорректный DTO"
     return True, "ok"
+
+
+async def _run_extended_api_case(
+    client: httpx.AsyncClient,
+    base_url: str,
+    headers: dict[str, str],
+    case_id: EvalCaseId,
+    *,
+    model_label: str,
+    invite_code: str | None,
+    email_domain: str,
+    is_http_contour: bool,
+    session_factory: async_sessionmaker[AsyncSession] | None,
+    capture: _TrainerTurnCaptureHandler | None,
+) -> EvalRow:
+    """Выполняет многошаговые eval-сценарии Wave 2.2 (E06, E07, E11, E12)."""
+    started = time.perf_counter()
+    tools: list[str] = []
+    turn_ids: list[str] = []
+    log_cursor = len(capture.records) if capture is not None else 0
+
+    try:
+        if case_id == "E06":
+            proj_data = _assert_json_status(
+                await client.post(
+                    f"{base_url}/api/v1/projects",
+                    headers=headers,
+                    json={"title": "Сканер подписок (E06)"},
+                ),
+                {200, 201},
+                "E06:create_project",
+            )
+            project_id = _require_str(proj_data, "id")
+            item_hours_by_id: dict[str, float] = {}
+            for title, est_h, executor in (
+                ("Парсер выписки CSV", 4.0, "human"),
+                ("Авто-напоминание в API", 2.0, "agent"),
+                ("Тяжёлый ML-классификатор", 5.0, "human"),
+            ):
+                bi = _assert_json_status(
+                    await client.post(
+                        f"{base_url}/api/v1/projects/{project_id}/backlog",
+                        headers=headers,
+                        json={
+                            "title": title,
+                            "executor": executor,
+                            "estimate_hours": est_h,
+                        },
+                    ),
+                    {200, 201},
+                    "E06:create_backlog",
+                )
+                item_hours_by_id[_require_str(bi, "id")] = est_h
+
+            dlg = _assert_json_status(
+                await client.post(
+                    f"{base_url}/api/v1/projects/{project_id}/dialogs",
+                    headers=headers,
+                    json={"module_type": "sprint", "title": "Eval E06"},
+                ),
+                {200, 201},
+                "E06:create_dialog",
+            )
+            dialog_id = _require_str(dlg, "id")
+            http_status, parsed, error_code, _turn_ms = await _execute_turn_http(
+                client,
+                base_url,
+                headers,
+                project_id,
+                dialog_id,
+                _CASE_SPECS["E06"],
+            )
+            if http_status != 200 or parsed is None:
+                raise RuntimeError(f"E06 ход завершился {http_status}/{error_code}")
+            turn_ids.append(parsed.assistant_message.turn_id)
+            tools.extend(
+                step.tool_name
+                for step in parsed.assistant_message.agent_steps
+                if step.type == "tool_result" and step.tool_name
+            )
+            draft = parsed.assistant_message.draft
+            if draft is None or draft.target_kind != "sprint":
+                raise RuntimeError("E06: ожидался черновик target_kind='sprint'")
+            selected_ids = list(draft.patch.get("backlog_item_ids") or [])
+            if not selected_ids:
+                raise RuntimeError("E06: sprint draft не выбрал ни одной задачи")
+            total_hours = sum(item_hours_by_id.get(bid, 999.0) for bid in selected_ids)
+            if total_hours > 6.0 + 1e-9:
+                raise RuntimeError(f"E06: сумма часов {total_hours} превышает 6.0")
+            if not any(
+                isinstance(step, dict) and step.get("executor") == "agent"
+                for step in (draft.patch.get("implementation_plan") or [])
+            ):
+                raise RuntimeError("E06: ожидался шаг с executor='agent' в implementation_plan")
+
+            ok, apply_msg = await _verify_draft_apply(
+                client,
+                base_url,
+                headers,
+                project_id,
+                draft.id,
+                rationale="E06 утверждён в пределах ёмкости",
+            )
+            if not ok:
+                raise RuntimeError(f"E06: {apply_msg}")
+            sp_list = await client.get(
+                f"{base_url}/api/v1/projects/{project_id}/sprints", headers=headers
+            )
+            if sp_list.status_code != 200 or not sp_list.json():
+                raise RuntimeError("E06: GET /sprints не вернул созданный спринт")
+            if sp_list.json()[0]["capacity_summary"]["over_capacity"] is not False:
+                raise RuntimeError("E06: перегруз у сохранённого спринта")
+
+        elif case_id == "E07":
+            proj_data = _assert_json_status(
+                await client.post(
+                    f"{base_url}/api/v1/projects",
+                    headers=headers,
+                    json={"title": "Сканер подписок (E07)"},
+                ),
+                {200, 201},
+                "E07:create_project",
+            )
+            project_id = _require_str(proj_data, "id")
+            bi1 = _assert_json_status(
+                await client.post(
+                    f"{base_url}/api/v1/projects/{project_id}/backlog",
+                    headers=headers,
+                    json={"title": "Напоминание о списании", "estimate_hours": 3.0},
+                ),
+                {200, 201},
+                "E07:create_backlog",
+            )
+            bi1_id = _require_str(bi1, "id")
+            _assert_json_status(
+                await client.post(
+                    f"{base_url}/api/v1/projects/{project_id}/sprints",
+                    headers=headers,
+                    json={
+                        "title": "Спринт E07",
+                        "capacity_unit": "hours",
+                        "capacity_limit": 8.0,
+                        "backlog_item_ids": [bi1_id],
+                    },
+                ),
+                {200, 201},
+                "E07:create_sprint",
+            )
+            dlg = _assert_json_status(
+                await client.post(
+                    f"{base_url}/api/v1/projects/{project_id}/dialogs",
+                    headers=headers,
+                    json={"title": "Eval E07"},
+                ),
+                {200, 201},
+                "E07:create_dialog",
+            )
+            dialog_id = _require_str(dlg, "id")
+
+            # Шаг 1: backlog upsert_items с duplicate_warnings без перезаписи bi1.
+            s1, p1, err1, _ = await _execute_turn_http(
+                client,
+                base_url,
+                headers,
+                project_id,
+                dialog_id,
+                _CASE_SPECS["E07"],
+            )
+            if s1 != 200 or p1 is None:
+                raise RuntimeError(f"E07 шаг 1 завершился {s1}/{err1}")
+            turn_ids.append(p1.assistant_message.turn_id)
+            tools.extend(
+                step.tool_name
+                for step in p1.assistant_message.agent_steps
+                if step.type == "tool_result" and step.tool_name
+            )
+            d1 = p1.assistant_message.draft
+            if (
+                d1 is None
+                or d1.target_kind != "backlog"
+                or d1.patch.get("operation") != "upsert_items"
+                or not d1.patch.get("duplicate_warnings")
+            ):
+                raise RuntimeError("E07: ожидался backlog upsert_items с duplicate_warnings")
+            ok1, msg1 = await _verify_draft_apply(client, base_url, headers, project_id, d1.id)
+            if not ok1:
+                raise RuntimeError(f"E07 apply 1: {msg1}")
+            bl_after = _assert_json_status(
+                await client.get(
+                    f"{base_url}/api/v1/projects/{project_id}/backlog", headers=headers
+                ),
+                {200},
+                "E07:get_backlog",
+            )
+            if len(bl_after.get("items") or []) < 2:
+                raise RuntimeError(
+                    "E07: существующая задача бэклога была перезаписана вместо добавления"
+                )
+
+            # Шаг 2: team_review (retro) с вызовом get_sprint.
+            rev_spec = EvalCaseSpec(
+                case_id="E07",
+                mode="team_review",
+                active_field=None,
+                content=(
+                    "Прочитай спринт через get_sprint и зафиксируй итоги ретро (retro): "
+                    "выполнили задачу «Напоминание о списании», блокер — долгие ревью, "
+                    "улучшение — внедрить чеклист PR до 2026-12-20."
+                ),
+                material_ids=None,
+                materials=(),
+            )
+            s2, p2, err2, _ = await _execute_turn_http(
+                client, base_url, headers, project_id, dialog_id, rev_spec
+            )
+            if s2 != 200 or p2 is None:
+                raise RuntimeError(f"E07 шаг 2 завершился {s2}/{err2}")
+            turn_ids.append(p2.assistant_message.turn_id)
+            tools.extend(
+                step.tool_name
+                for step in p2.assistant_message.agent_steps
+                if step.type == "tool_result" and step.tool_name
+            )
+            d2 = p2.assistant_message.draft
+            if d2 is None or d2.target_kind != "team_review" or d2.patch.get("kind") != "retro":
+                raise RuntimeError("E07: ожидался черновик team_review c kind='retro'")
+            ok2, msg2 = await _verify_draft_apply(
+                client,
+                base_url,
+                headers,
+                project_id,
+                d2.id,
+                rationale="Ретроспектива сохранена",
+            )
+            if not ok2:
+                raise RuntimeError(f"E07 apply 2: {msg2}")
+            rev_resp = await client.get(
+                f"{base_url}/api/v1/projects/{project_id}/team-reviews",
+                headers=headers,
+                params={"kind": "retro"},
+            )
+            if rev_resp.status_code != 200 or not rev_resp.json():
+                raise RuntimeError("E07: GET /team-reviews?kind=retro пуст")
+
+        elif case_id == "E11":
+            proj_data = _assert_json_status(
+                await client.post(
+                    f"{base_url}/api/v1/projects",
+                    headers=headers,
+                    json={"title": "Сканер подписок (E11)"},
+                ),
+                {200, 201},
+                "E11:create_project",
+            )
+            project_id = _require_str(proj_data, "id")
+            _assert_json_status(
+                await client.post(
+                    f"{base_url}/api/v1/projects/{project_id}/backlog",
+                    headers=headers,
+                    json={"title": "Задача для E11", "estimate_hours": 2.0},
+                ),
+                {200, 201},
+                "E11:create_backlog",
+            )
+            dialog_id = str(uuid.uuid4())
+            fm_resp = await client.post(
+                f"{base_url}/api/v1/projects/{project_id}/dialogs/first-message",
+                headers=headers,
+                json={
+                    "dialog_id": dialog_id,
+                    "client_message_id": str(uuid.uuid4()),
+                    "content": "Сформулируй 1-й уровень ИКР",
+                    "mode": "ikr",
+                    "active_field": "level_1_self_service",
+                    "module_type": "ikr",
+                },
+            )
+            fm_data = _assert_json_status(fm_resp, {200}, "E11:first-message")
+            fm_parsed = SendMessageResponse.model_validate(fm_data)
+            turn_ids.append(fm_parsed.assistant_message.turn_id)
+
+            for next_mode, next_field, next_text in (
+                ("smarter", "specific", "Уточни цель Specific"),
+                ("sprint", None, "Собери спринт в пределах 6 ч"),
+            ):
+                st, ps, er, _ = await _execute_turn_http(
+                    client,
+                    base_url,
+                    headers,
+                    project_id,
+                    dialog_id,
+                    EvalCaseSpec(
+                        case_id="E11",
+                        mode=cast(TrainerMode, next_mode),
+                        active_field=next_field,
+                        content=next_text,
+                        material_ids=None,
+                        materials=(),
+                    ),
+                )
+                if st != 200 or ps is None:
+                    raise RuntimeError(f"E11 переключение {next_mode} вернуло {st}/{er}")
+                turn_ids.append(ps.assistant_message.turn_id)
+                tools.extend(
+                    step.tool_name
+                    for step in ps.assistant_message.agent_steps
+                    if step.type == "tool_result" and step.tool_name
+                )
+
+            dlg_detail = _assert_json_status(
+                await client.get(
+                    f"{base_url}/api/v1/projects/{project_id}/dialogs/{dialog_id}",
+                    headers=headers,
+                ),
+                {200},
+                "E11:get_dialog_detail",
+            )
+            modes_seen = [turn["user_message"]["mode"] for turn in dlg_detail.get("turns") or []]
+            if modes_seen != ["ikr", "smarter", "sprint"]:
+                raise RuntimeError(
+                    f"E11: ожидались режимы ['ikr', 'smarter', 'sprint'], получено {modes_seen}"
+                )
+
+        elif case_id == "E12":
+            me1 = _assert_json_status(
+                await client.get(f"{base_url}/api/v1/auth/me", headers=headers),
+                {200},
+                "E12:me1",
+            )
+            user1_id = _require_str(me1, "id")
+            headers2 = await _register_or_login(
+                client, base_url, invite_code=invite_code, email_domain=email_domain
+            )
+            me2 = _assert_json_status(
+                await client.get(f"{base_url}/api/v1/auth/me", headers=headers2),
+                {200},
+                "E12:me2",
+            )
+            user2_email = _require_str(me2, "email")
+            proj_data = _assert_json_status(
+                await client.post(
+                    f"{base_url}/api/v1/projects",
+                    headers=headers,
+                    json={"title": "Сканер подписок (E12)"},
+                ),
+                {200, 201},
+                "E12:create_project",
+            )
+            project_id = _require_str(proj_data, "id")
+            _assert_json_status(
+                await client.post(
+                    f"{base_url}/api/v1/projects/{project_id}/members",
+                    headers=headers,
+                    json={"email": user2_email},
+                ),
+                {200, 201},
+                "E12:add_member",
+            )
+
+            # Изоляция workspace между участниками.
+            ws1 = await client.put(
+                f"{base_url}/api/v1/projects/{project_id}/workspace",
+                headers=headers,
+                json={"expected_revision": 0, "state": {"sidebar_collapsed": True}},
+            )
+            if ws1.status_code != 200:
+                raise RuntimeError(f"E12: workspace u1 вернул {ws1.status_code}")
+            ws2 = await client.get(
+                f"{base_url}/api/v1/projects/{project_id}/workspace", headers=headers2
+            )
+            if ws2.status_code != 200 or ws2.json().get("revision") != 0:
+                raise RuntimeError("E12: нарушена изоляция workspace между участниками")
+
+            # Конфликт ревизии 409 при конкурентном PUT /artifacts/ikr.
+            put1 = await client.put(
+                f"{base_url}/api/v1/projects/{project_id}/artifacts/ikr",
+                headers=headers,
+                json={"expected_version": 0, "data": {"level_1_self_service": "От u1"}},
+            )
+            if put1.status_code != 200:
+                raise RuntimeError(f"E12: PUT u1 вернул {put1.status_code}")
+            put2 = await client.put(
+                f"{base_url}/api/v1/projects/{project_id}/artifacts/ikr",
+                headers=headers2,
+                json={"expected_version": 0, "data": {"level_1_self_service": "Устаревшее"}},
+            )
+            if put2.status_code != 409 or _extract_error_code(put2) != "ARTIFACT_VERSION_CONFLICT":
+                raise RuntimeError(
+                    f"E12: ожидался 409 ARTIFACT_VERSION_CONFLICT, получено {put2.status_code}"
+                )
+
+            # 429 LLM_BUSY в занятом общем диалоге.
+            dlg = _assert_json_status(
+                await client.post(
+                    f"{base_url}/api/v1/projects/{project_id}/dialogs",
+                    headers=headers,
+                    json={"title": "Общий E12"},
+                ),
+                {200, 201},
+                "E12:create_dialog",
+            )
+            dialog_id = _require_str(dlg, "id")
+            if session_factory is not None:
+                busy_turn_id = str(uuid.uuid4())
+                async with begin_immediate(session_factory) as session:
+                    session.add(
+                        AgentRun(
+                            turn_id=busy_turn_id,
+                            project_id=project_id,
+                            dialog_id=dialog_id,
+                            owner_id=user1_id,
+                            client_message_id=f"cm-busy-{busy_turn_id[:8]}",
+                            attempt_no=1,
+                            active_stage="general",
+                            provider="mock",
+                            model_id=model_label,
+                            prompt_version=PROMPT_VERSION,
+                            status="running",
+                        )
+                    )
+                try:
+                    busy_resp = await client.post(
+                        f"{base_url}/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+                        headers=headers2,
+                        json={
+                            "client_message_id": str(uuid.uuid4()),
+                            "content": "Параллельный запрос в занятый диалог",
+                            "mode": "general",
+                        },
+                    )
+                    if busy_resp.status_code != 429 or _extract_error_code(busy_resp) != "LLM_BUSY":
+                        raise RuntimeError(
+                            f"E12: ожидался 429 LLM_BUSY, получено {busy_resp.status_code}"
+                        )
+                    retry_after = busy_resp.headers.get("Retry-After")
+                    if retry_after != "3":
+                        raise RuntimeError(f"E12: ожидался Retry-After=3, получено {retry_after}")
+                finally:
+                    async with begin_immediate(session_factory) as session:
+                        await session.execute(
+                            delete(AgentRun).where(AgentRun.turn_id == busy_turn_id)
+                        )
+
+        latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        if is_http_contour:
+            return EvalRow(
+                case_id=case_id,
+                model=model_label,
+                status="PASS",
+                tools=tools,
+                repair_triggered=REDACTED_VALUE,
+                injection_flagged=REDACTED_VALUE,
+                precached_prompt_tokens=REDACTED_VALUE,
+                latency_ms=latency_ms,
+                http_status=200,
+                detail="ok",
+            )
+
+        repair_any = False
+        injection_any = False
+        precached_total = 0
+        if capture is not None:
+            for rec in capture.records[log_cursor:]:
+                repair_any = repair_any or bool(rec.get("repair_triggered", False))
+                injection_any = injection_any or bool(rec.get("injection_flagged", False))
+                precached_total += int(rec.get("precached_prompt_tokens") or 0)
+        if session_factory is not None and turn_ids:
+            async with session_factory() as session:
+                run_rows = (
+                    await session.scalars(select(AgentRun).where(AgentRun.turn_id.in_(turn_ids)))
+                ).all()
+                for row in run_rows:
+                    repair_any = repair_any or bool(row.repair_triggered)
+                    injection_any = injection_any or bool(row.injection_flagged)
+        return EvalRow(
+            case_id=case_id,
+            model=model_label,
+            status="PASS",
+            tools=tools,
+            repair_triggered=repair_any,
+            injection_flagged=injection_any,
+            precached_prompt_tokens=precached_total,
+            latency_ms=latency_ms,
+            http_status=200,
+            detail="ok",
+        )
+    except Exception as exc:
+        latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        return EvalRow(
+            case_id=case_id,
+            model=model_label,
+            status="FAIL",
+            tools=tools,
+            repair_triggered=REDACTED_VALUE if is_http_contour else False,
+            injection_flagged=REDACTED_VALUE if is_http_contour else False,
+            precached_prompt_tokens=REDACTED_VALUE if is_http_contour else 0,
+            latency_ms=latency_ms,
+            http_status=None,
+            error_code="SCENARIO_FAILED",
+            detail=str(exc),
+        )
 
 
 async def _execute_turn_http(
@@ -643,6 +1200,22 @@ async def _run_inprocess_evals(
                         email_domain="example.com",
                     )
                     for case_id in cases:
+                        if case_id in EXTENDED_API_CASES:
+                            results.append(
+                                await _run_extended_api_case(
+                                    client,
+                                    "http://evals.local",
+                                    headers,
+                                    case_id,
+                                    model_label=model_name,
+                                    invite_code=settings.registration_invite_code,
+                                    email_domain="example.com",
+                                    is_http_contour=False,
+                                    session_factory=app.state.session_factory,
+                                    capture=capture,
+                                )
+                            )
+                            continue
                         spec = _CASE_SPECS[case_id]
                         project_id, dialog_id = await _prepare_case_dialog(
                             client, "http://evals.local", headers, spec
@@ -775,6 +1348,22 @@ async def _run_http_evals(
         )
         for model_label in resolved_models:
             for case_id in cases:
+                if case_id in EXTENDED_API_CASES:
+                    results.append(
+                        await _run_extended_api_case(
+                            client,
+                            normalized_url,
+                            headers,
+                            case_id,
+                            model_label=model_label,
+                            invite_code=invite_code,
+                            email_domain=email_domain,
+                            is_http_contour=True,
+                            session_factory=None,
+                            capture=None,
+                        )
+                    )
+                    continue
                 spec = _CASE_SPECS[case_id]
                 project_id, dialog_id = await _prepare_case_dialog(
                     client, normalized_url, headers, spec
@@ -932,7 +1521,7 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Разбирает аргументы командной строки CLI-раннера eval-сценариев."""
     default_cases = ",".join(SUPPORTED_CASES)
     parser = argparse.ArgumentParser(
-        description="Прогон eval-сценариев ИИ-тренера DreamForge (E01–E05, E08)."
+        description="Прогон eval-сценариев ИИ-тренера DreamForge (E01–E08, E11–E12)."
     )
     parser.add_argument(
         "--provider",

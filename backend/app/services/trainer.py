@@ -6,7 +6,7 @@ import copy
 import logging
 from dataclasses import dataclass
 from datetime import UTC, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.engine import CursorResult
@@ -28,8 +28,9 @@ from app.llm.base import (
 )
 from app.llm.gateway import LLMGateway
 from app.llm.prompts import PROMPT_VERSION
-from app.schemas.artifact import ARTIFACT_TOP_LEVEL_KEYS, ArtifactModule
+from app.schemas.artifact import ARTIFACT_TOP_LEVEL_KEYS
 from app.schemas.dialog import (
+    DialogModule,
     FirstMessageRequest,
     SendMessageRequest,
     SendMessageResponse,
@@ -37,6 +38,13 @@ from app.schemas.dialog import (
     UserMessageOut,
 )
 from app.schemas.project import ArtifactSnapshot, build_related_artifacts_summary
+from app.schemas.sprint import (
+    CapacityUnit,
+    SprintItemCapacityInput,
+    TeamAvailability,
+    compute_sprint_capacity,
+)
+from app.schemas.team_review import TeamReviewItemsData
 from app.services.dialog import (
     default_dialog_title,
     enforce_dialog_quota,
@@ -50,9 +58,14 @@ from app.storage.models import (
     AgentRun,
     AiDraft,
     Artifact,
+    BacklogItem,
     Dialog,
     Material,
     Message,
+    Project,
+    Sprint,
+    SprintItem,
+    TeamReview,
     User,
     generate_uuid,
     utc_now,
@@ -69,7 +82,7 @@ class _MembershipRevokedError(Exception):
 @dataclass(frozen=True, slots=True)
 class _FirstMessageDialogSpec:
     title: str | None
-    module_type: ArtifactModule | None
+    module_type: DialogModule | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +91,252 @@ class _TurnLookupResult:
 
     status: Literal["absent", "completed", "retryable"]
     response: SendMessageResponse | None = None
+
+
+async def _load_trainer_target_context(
+    session: AsyncSession,
+    *,
+    project: Project,
+    norm_mode: TrainerMode,
+    norm_target_id: str | None,
+    project_artifacts: list[Artifact],
+    validate_target_existence: bool = True,
+) -> tuple[str | None, dict[str, Any], int, dict[str, Any]]:
+    """Собирает target_id, base_revisions, версию и полный 0-PII current_artifact_data."""
+    project_id = project.id
+    if norm_mode == "backlog":
+        backlog_rows = list(
+            (
+                await session.scalars(
+                    select(BacklogItem)
+                    .where(BacklogItem.project_id == project_id)
+                    .order_by(BacklogItem.position.asc(), BacklogItem.id.asc())
+                )
+            ).all()
+        )
+        items_payload = [
+            {
+                "id": item.id,
+                "title": item.title,
+                "item_type": item.item_type,
+                "priority": item.priority,
+                "status": item.status,
+                "epic": item.epic,
+                "executor": item.executor,
+                "executor_reason": item.executor_reason,
+                "estimate_hours": item.estimate_hours,
+                "story_points": item.story_points,
+                "acceptance_criteria": list(item.acceptance_criteria_json or []),
+                "version": item.version,
+                "has_assignee": item.assignee_user_id is not None,
+            }
+            for item in backlog_rows
+        ]
+        base_revisions: dict[str, Any] = {
+            "backlog_version": int(project.backlog_version),
+            "items": {item.id: int(item.version) for item in backlog_rows},
+        }
+        data: dict[str, Any] = {
+            "backlog_version": int(project.backlog_version),
+            "items": items_payload,
+        }
+        return None, base_revisions, int(project.backlog_version), data
+
+    if norm_mode == "sprint":
+        target_sprint: Sprint | None = None
+        if norm_target_id is not None:
+            target_sprint = await session.scalar(
+                select(Sprint).where(Sprint.id == norm_target_id, Sprint.project_id == project_id)
+            )
+            if target_sprint is None and validate_target_existence:
+                raise AppError(
+                    code="NOT_FOUND",
+                    message="Указанный спринт не найден в проекте",
+                    status_code=404,
+                )
+        else:
+            target_sprint = await session.scalar(
+                select(Sprint).where(Sprint.project_id == project_id, Sprint.status == "active")
+            )
+            if target_sprint is None:
+                target_sprint = await session.scalar(
+                    select(Sprint)
+                    .where(Sprint.project_id == project_id, Sprint.status == "draft")
+                    .order_by(Sprint.number.desc(), Sprint.id.desc())
+                    .limit(1)
+                )
+
+        backlog_rows = list(
+            (
+                await session.scalars(
+                    select(BacklogItem)
+                    .where(BacklogItem.project_id == project_id)
+                    .order_by(BacklogItem.position.asc(), BacklogItem.id.asc())
+                )
+            ).all()
+        )
+        backlog_by_id = {item.id: item for item in backlog_rows}
+        resolved_sprint_id = target_sprint.id if target_sprint is not None else None
+        sprint_ver = int(target_sprint.version) if target_sprint is not None else 0
+
+        sprint_payload: dict[str, Any] | None = None
+        if target_sprint is not None:
+            sprint_item_ids = list(
+                (
+                    await session.scalars(
+                        select(SprintItem.backlog_item_id)
+                        .where(SprintItem.sprint_id == target_sprint.id)
+                        .order_by(SprintItem.position.asc(), SprintItem.id.asc())
+                    )
+                ).all()
+            )
+            selected_items = [backlog_by_id[bid] for bid in sprint_item_ids if bid in backlog_by_id]
+            avail = TeamAvailability.model_validate(target_sprint.team_availability_json or {})
+            cap_summary = compute_sprint_capacity(
+                capacity_unit=cast(CapacityUnit, target_sprint.capacity_unit),
+                capacity_limit=target_sprint.capacity_limit,
+                team_availability=avail,
+                items=[
+                    SprintItemCapacityInput(
+                        id=item.id,
+                        estimate_hours=item.estimate_hours,
+                        story_points=item.story_points,
+                    )
+                    for item in selected_items
+                ],
+            )
+            sprint_payload = {
+                "id": target_sprint.id,
+                "number": target_sprint.number,
+                "title": target_sprint.title,
+                "status": target_sprint.status,
+                "goal": target_sprint.goal,
+                "start_date": target_sprint.start_date,
+                "end_date": target_sprint.end_date,
+                "capacity_unit": target_sprint.capacity_unit,
+                "capacity_limit": target_sprint.capacity_limit,
+                "raw_member_hours": cap_summary.raw_member_hours,
+                "available_hours": cap_summary.available_hours,
+                "reserve_hours": cap_summary.reserve_hours,
+                "members_count": len(avail.members),
+                "capacity_summary": cap_summary.model_dump(mode="json"),
+                "backlog_item_ids": sprint_item_ids,
+                "implementation_plan": [
+                    {
+                        "action": step.get("action", ""),
+                        "executor": step.get("executor", "human"),
+                        "deadline": step.get("deadline"),
+                        "has_assignee": bool(step.get("assignee_user_id")),
+                    }
+                    for step in (target_sprint.implementation_plan_json or [])
+                    if isinstance(step, dict)
+                ],
+                "definition_of_done": target_sprint.definition_of_done,
+                "version": target_sprint.version,
+            }
+
+        backlog_summary = [
+            {
+                "id": item.id,
+                "title": item.title,
+                "item_type": item.item_type,
+                "priority": item.priority,
+                "status": item.status,
+                "executor": item.executor,
+                "estimate_hours": item.estimate_hours,
+                "story_points": item.story_points,
+                "has_assignee": item.assignee_user_id is not None,
+            }
+            for item in backlog_rows
+        ]
+        base_revisions = {
+            "sprint": sprint_ver,
+            "backlog_version": int(project.backlog_version),
+        }
+        return (
+            resolved_sprint_id,
+            base_revisions,
+            sprint_ver,
+            {"sprint": sprint_payload, "backlog_items": backlog_summary},
+        )
+
+    if norm_mode == "team_review":
+        target_review: TeamReview | None = None
+        if norm_target_id is not None:
+            target_review = await session.scalar(
+                select(TeamReview).where(
+                    TeamReview.id == norm_target_id, TeamReview.project_id == project_id
+                )
+            )
+            if target_review is None and validate_target_existence:
+                raise AppError(
+                    code="NOT_FOUND",
+                    message="Указанная запись встречи команды не найдена в проекте",
+                    status_code=404,
+                )
+
+        sprint_rows = (
+            await session.execute(
+                select(Sprint.id, Sprint.status)
+                .where(Sprint.project_id == project_id)
+                .order_by(Sprint.number.desc(), Sprint.id.desc())
+            )
+        ).all()
+        sprint_ids = [row[0] for row in sprint_rows]
+        active_sprint_id = next((row[0] for row in sprint_rows if row[1] == "active"), None)
+        resolved_review_id = target_review.id if target_review is not None else None
+        review_ver = int(target_review.version) if target_review is not None else 0
+
+        review_payload: dict[str, Any] | None = None
+        if target_review is not None:
+            raw_data = target_review.data_json or {}
+            items_parsed = TeamReviewItemsData.model_validate(raw_data.get("items") or {})
+            review_payload = {
+                "id": target_review.id,
+                "kind": target_review.kind,
+                "sprint_id": target_review.sprint_id,
+                "review_date": target_review.review_date,
+                "version": target_review.version,
+                "summary": raw_data.get("summary")
+                if isinstance(raw_data.get("summary"), str)
+                else "",
+                "items": {
+                    "completed": list(items_parsed.completed),
+                    "planned": list(items_parsed.planned),
+                    "blockers": list(items_parsed.blockers),
+                    "demonstrated": list(items_parsed.demonstrated),
+                    "feedback": list(items_parsed.feedback),
+                    "improvements": [
+                        {
+                            "action": imp.action,
+                            "due_date": imp.due_date,
+                            "has_owner": imp.owner_user_id is not None,
+                        }
+                        for imp in items_parsed.improvements
+                    ],
+                },
+            }
+
+        return (
+            resolved_review_id,
+            {"team_review": review_ver},
+            review_ver,
+            {
+                "review": review_payload,
+                "sprint_ids": sprint_ids,
+                "active_sprint_id": active_sprint_id,
+            },
+        )
+
+    current_version = 0
+    current_data: dict[str, Any] = {}
+    if norm_mode != "general":
+        for art in project_artifacts:
+            if art.module_type == norm_mode:
+                current_version = int(art.current_version)
+                current_data = copy.deepcopy(art.data_json)
+                break
+    return None, {"artifact": current_version}, current_version, current_data
 
 
 async def _validate_project_materials(
@@ -688,7 +947,7 @@ async def _execute_turn(
                         )
 
             if (
-                norm_mode != "general"
+                norm_mode in ARTIFACT_TOP_LEVEL_KEYS
                 and norm_active_field is not None
                 and norm_active_field not in ARTIFACT_TOP_LEVEL_KEYS[norm_mode]
             ):
@@ -700,6 +959,32 @@ async def _execute_turn(
                     ),
                     status_code=422,
                 )
+
+            if norm_target_id is not None:
+                if norm_mode == "sprint":
+                    sp_exists = await session.scalar(
+                        select(Sprint.id).where(
+                            Sprint.id == norm_target_id, Sprint.project_id == project_id
+                        )
+                    )
+                    if sp_exists is None:
+                        raise AppError(
+                            code="NOT_FOUND",
+                            message="Указанный спринт не найден в проекте",
+                            status_code=404,
+                        )
+                elif norm_mode == "team_review":
+                    rev_exists = await session.scalar(
+                        select(TeamReview.id).where(
+                            TeamReview.id == norm_target_id, TeamReview.project_id == project_id
+                        )
+                    )
+                    if rev_exists is None:
+                        raise AppError(
+                            code="NOT_FOUND",
+                            message="Указанная запись встречи не найдена в проекте",
+                            status_code=404,
+                        )
 
             await _validate_project_materials(session, project_id, norm_material_ids)
     except (TimeoutError, SQLAlchemyTimeoutError) as exc:
@@ -783,6 +1068,7 @@ async def _execute_locked_turn(
     user_msg_out: UserMessageOut | None = None
     base_revisions: dict[str, Any] = {"artifact": 0}
     current_artifact_data: dict[str, Any] = {}
+    resolved_target_id: str | None = None
     llm_request: LLMRequest | None = None
 
     remaining_p1 = deadline - loop.time()
@@ -947,29 +1233,39 @@ async def _execute_locked_turn(
                 )
                 session.add(run)
 
-                project_artifacts = (
-                    await session.scalars(select(Artifact).where(Artifact.project_id == project_id))
-                ).all()
-                snapshots: list[ArtifactSnapshot] = []
-                current_artifact_version = 0
-                for art in project_artifacts:
-                    snapshots.append(
-                        ArtifactSnapshot(
-                            module_type=art.module_type,
-                            status=art.status,
-                            version=int(art.current_version),
-                            updated_at=art.updated_at,
+                project_artifacts = list(
+                    (
+                        await session.scalars(
+                            select(Artifact).where(Artifact.project_id == project_id)
                         )
+                    ).all()
+                )
+                snapshots: list[ArtifactSnapshot] = [
+                    ArtifactSnapshot(
+                        module_type=art.module_type,
+                        status=art.status,
+                        version=int(art.current_version),
+                        updated_at=art.updated_at,
                     )
-                    if norm_mode != "general" and art.module_type == norm_mode:
-                        current_artifact_version = art.current_version
-                        current_artifact_data = copy.deepcopy(art.data_json)
+                    for art in project_artifacts
+                ]
 
                 related_artifacts_summary = build_related_artifacts_summary(
                     snapshots,
                     exclude_mode=norm_mode,
                 )
-                base_revisions = {"artifact": current_artifact_version}
+                (
+                    resolved_target_id,
+                    base_revisions,
+                    current_artifact_version,
+                    current_artifact_data,
+                ) = await _load_trainer_target_context(
+                    session,
+                    project=project,
+                    norm_mode=norm_mode,
+                    norm_target_id=norm_target_id,
+                    project_artifacts=project_artifacts,
+                )
 
                 catalog_rows = (
                     await session.execute(
@@ -1024,6 +1320,7 @@ async def _execute_locked_turn(
                     mode=norm_mode,
                     user_message=norm_content,
                     active_field=norm_active_field,
+                    target_id=resolved_target_id,
                     requested_material_ids=norm_material_ids,
                     available_materials=catalog,
                     current_artifact_data=copy.deepcopy(current_artifact_data),
@@ -1289,6 +1586,15 @@ async def _execute_locked_turn(
                     message_id=assistant_msg_id,
                     mode=norm_mode,
                     artifact_type=envelope.draft.artifact_type,
+                    target_kind=(
+                        envelope.draft.target_kind
+                        or (
+                            "artifact"
+                            if envelope.draft.artifact_type in ARTIFACT_TOP_LEVEL_KEYS
+                            else envelope.draft.artifact_type
+                        )
+                    ),
+                    target_id=resolved_target_id,
                     draft_scope=envelope.draft.scope,
                     target_field=envelope.draft.target_field,
                     target_label=envelope.draft.target_label,
