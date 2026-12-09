@@ -4,9 +4,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
-
-from app.schemas.artifact import ArtifactModule
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 TrainerMode = Literal[
     "general",
@@ -16,7 +14,23 @@ TrainerMode = Literal[
     "smarter",
     "canvas",
     "story_map",
+    "backlog",
+    "sprint",
+    "team_review",
 ]
+DraftArtifactType = Literal[
+    "ikr",
+    "research_plan",
+    "research_analysis",
+    "smarter",
+    "canvas",
+    "story_map",
+    "backlog",
+    "sprint",
+    "team_review",
+]
+DialogModule = DraftArtifactType
+DraftTargetKind = Literal["artifact", "backlog", "sprint", "team_review"]
 
 
 class EvidenceQuote(BaseModel):
@@ -27,14 +41,24 @@ class EvidenceQuote(BaseModel):
 
 
 class DraftPayload(BaseModel):
-    """Предлагаемый ИИ-тренером черновик изменения артефакта."""
+    """Предлагаемый ИИ-тренером черновик изменения артефакта или домена."""
 
-    artifact_type: ArtifactModule
+    artifact_type: DraftArtifactType
+    target_kind: DraftTargetKind | None = None
+    target_id: str | None = Field(default=None, max_length=64)
     scope: Literal["full", "field"]
     target_field: str | None = Field(default=None, max_length=100)
     target_label: str | None = Field(default=None, max_length=200)
     summary: str = Field(min_length=1, max_length=1000)
     patch: dict[str, Any]
+
+    @field_validator("target_id")
+    @classmethod
+    def strip_optional_target_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
 
 class AIEnvelope(BaseModel):
@@ -66,7 +90,7 @@ class AIEnvelope(BaseModel):
 class DialogCreateRequest(BaseModel):
     """Запрос на создание нового диалога с ИИ-тренером."""
 
-    module_type: ArtifactModule | None = None
+    module_type: DialogModule | None = None
     title: str | None = Field(default=None, max_length=255)
 
 
@@ -75,7 +99,7 @@ class DialogOut(BaseModel):
 
     id: str
     project_id: str
-    module_type: ArtifactModule | None = None
+    module_type: DialogModule | None = None
     title: str
     last_activity_at: datetime
     created_at: datetime
@@ -108,7 +132,7 @@ class FirstMessageRequest(SendMessageRequest):
 
     dialog_id: str = Field(min_length=1, max_length=64)
     title: str | None = Field(default=None, max_length=255)
-    module_type: ArtifactModule | None = None
+    module_type: DialogModule | None = None
 
     @field_validator("dialog_id")
     @classmethod
@@ -139,7 +163,9 @@ class DraftOut(BaseModel):
 
     id: str
     status: str
-    artifact_type: ArtifactModule
+    artifact_type: DraftArtifactType
+    target_kind: DraftTargetKind = "artifact"
+    target_id: str | None = None
     scope: Literal["full", "field"]
     target_field: str | None = None
     target_label: str | None = None
@@ -200,17 +226,34 @@ class DialogDetailOut(BaseModel):
 
     id: str
     title: str
-    module_type: ArtifactModule | None = None
+    module_type: DialogModule | None = None
     turns: list[TurnOut] = Field(default_factory=list)
 
 
+class DraftApplyRequest(BaseModel):
+    """Опциональное тело при применении черновика пользователем (однократный rationale)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rationale: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("rationale")
+    @classmethod
+    def normalize_rationale(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
 class DraftApplyResponse(BaseModel):
-    """Результат атомарного применения черновика к целевому артефакту."""
+    """Результат атомарного применения черновика к целевому артефакту или домену."""
 
     draft_status: Literal["applied"] = "applied"
     target: dict[str, str]
     artifact_version: int | None = None
     updated_data: dict[str, Any]
+    rationale: str | None = None
 
 
 class DraftDismissResponse(BaseModel):

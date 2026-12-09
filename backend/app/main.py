@@ -11,12 +11,15 @@ from fastapi.routing import APIRoute
 from app.api.v1 import (
     artifacts,
     auth,
+    backlog,
     dialogs,
     drafts,
     health,
     materials,
     members,
     projects,
+    sprints,
+    team_reviews,
     workspace,
 )
 from app.config import Settings, get_settings
@@ -139,6 +142,9 @@ def create_app(
         workspace.router,
         materials.router,
         artifacts.router,
+        backlog.router,
+        sprints.router,
+        team_reviews.router,
         dialogs.router,
         drafts.router,
     ):

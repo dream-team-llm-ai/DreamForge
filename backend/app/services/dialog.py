@@ -9,14 +9,16 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.core.errors import AppError
-from app.schemas.artifact import ArtifactModule
 from app.schemas.dialog import (
     AgentStepOut,
     AssistantMessageOut,
     DialogCreateRequest,
     DialogDetailOut,
+    DialogModule,
     DialogOut,
+    DraftArtifactType,
     DraftOut,
+    DraftTargetKind,
     EvidenceQuote,
     TrainerMode,
     TurnOut,
@@ -27,17 +29,20 @@ from app.storage.database import begin_immediate as begin_immediate
 from app.storage.database import begin_read_snapshot
 from app.storage.models import AgentRun, AiDraft, Dialog, Message, User, utc_now
 
-_DEFAULT_DIALOG_TITLES: dict[ArtifactModule, str] = {
+_DEFAULT_DIALOG_TITLES: dict[str, str] = {
     "ikr": "Диалог: ИКР",
     "research_plan": "Диалог: План исследования",
     "research_analysis": "Диалог: Анализ исследований",
     "smarter": "Диалог: SMARTER",
     "canvas": "Диалог: Lean Canvas",
     "story_map": "Диалог: User Story Map",
+    "backlog": "Диалог: Бэклог продукта",
+    "sprint": "Диалог: Спринт",
+    "team_review": "Диалог: Встреча команды",
 }
 
 
-def default_dialog_title(module_type: ArtifactModule | None) -> str:
+def default_dialog_title(module_type: DialogModule | None) -> str:
     """Возвращает человекочитаемый заголовок диалога по умолчанию."""
     if module_type is None:
         return "Свободный чат с ИИ-тренером"
@@ -49,7 +54,7 @@ def to_dialog_out(dialog: Dialog) -> DialogOut:
     return DialogOut(
         id=dialog.id,
         project_id=dialog.project_id,
-        module_type=cast(ArtifactModule | None, dialog.module_type),
+        module_type=cast(DialogModule | None, dialog.module_type),
         title=dialog.title,
         last_activity_at=dialog.last_activity_at,
         created_at=dialog.created_at,
@@ -81,7 +86,9 @@ def to_draft_out(draft: AiDraft) -> DraftOut:
     return DraftOut(
         id=draft.id,
         status=draft.status,
-        artifact_type=cast(ArtifactModule, draft.artifact_type),
+        artifact_type=cast(DraftArtifactType, draft.artifact_type),
+        target_kind=cast(DraftTargetKind, draft.target_kind),
+        target_id=draft.target_id,
         scope=cast(Literal["full", "field"], draft.draft_scope),
         target_field=draft.target_field,
         target_label=draft.target_label,
@@ -203,7 +210,7 @@ async def get_or_create_module_dialog(
     session_factory: async_sessionmaker[AsyncSession],
     project_id: str,
     user_id: str,
-    module: ArtifactModule,
+    module: DialogModule,
     settings: Settings | None = None,
 ) -> DialogOut:
     """Read-first поиск диалога модуля; открывает BEGIN IMMEDIATE только при отсутствии."""
@@ -339,6 +346,6 @@ async def get_dialog_detail(
         return DialogDetailOut(
             id=dialog.id,
             title=dialog.title,
-            module_type=cast(ArtifactModule | None, dialog.module_type),
+            module_type=cast(DialogModule | None, dialog.module_type),
             turns=turns,
         )

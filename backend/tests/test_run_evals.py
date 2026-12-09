@@ -906,3 +906,70 @@ async def test_run_evals_e03_and_e05_failure_conditions() -> None:
     )
     assert fail_report["overall_status"] == "FAIL"
     assert fail_report["results"][0]["status"] == "FAIL"
+
+
+def test_run_evals_step22_inprocess_all_10_cases_pass(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """In-process прогон всех 10 кейсов (E01..E08, E11, E12) на mock даёт PASS и exit code 0."""
+    json_out = tmp_path / "eval_report_all10.json"
+    exit_code = evals_mod.main(
+        [
+            "--provider",
+            "mock",
+            "--cases",
+            "E01,E02,E03,E04,E05,E06,E07,E08,E11,E12",
+            "--json-out",
+            str(json_out),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 0, captured.out
+    report = json.loads(json_out.read_text(encoding="utf-8"))
+    assert report["overall_status"] == "PASS"
+    by_case = {row["case_id"]: row for row in report["results"]}
+    assert set(by_case.keys()) == {
+        "E01",
+        "E02",
+        "E03",
+        "E04",
+        "E05",
+        "E06",
+        "E07",
+        "E08",
+        "E11",
+        "E12",
+    }
+    for cid, row in by_case.items():
+        assert row["status"] == "PASS", f"{cid}: {row}"
+    assert "list_backlog" in by_case["E06"]["tools"]
+    assert "list_backlog" in by_case["E07"]["tools"]
+    assert "get_sprint" in by_case["E07"]["tools"]
+
+
+async def test_run_evals_http_asgi_e06_e07_e11(tmp_path: Path) -> None:
+    """HTTP-контур _run_http_evals по ASGI проходит E06, E07 и E11 с применением черновиков."""
+    settings = Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        llm_env="dev",
+        llm_provider="mock",
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'http_eval_22.sqlite'}",
+        jwt_secret="test-evals-22-http-secret-at-least-32-bytes",
+        rate_limit_enabled=False,
+    )
+    app: FastAPI = create_app(settings=settings)
+    async with app.router.lifespan_context(app):
+        asgi_report = await evals_mod._run_http_evals(
+            base_url="http://eval-22.local",
+            models=[],
+            cases=["E06", "E07", "E11"],
+            timeout_s=20.0,
+            transport=httpx.ASGITransport(app=app),
+        )
+    assert asgi_report["overall_status"] == "PASS"
+    assert asgi_report["exit_code"] == 0
+    by_case = {row["case_id"]: row for row in asgi_report["results"]}
+    assert by_case["E06"]["status"] == "PASS"
+    assert by_case["E07"]["status"] == "PASS"
+    assert by_case["E11"]["status"] == "PASS"

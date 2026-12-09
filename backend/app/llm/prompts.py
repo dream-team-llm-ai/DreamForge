@@ -14,6 +14,7 @@ from typing import Any, Final
 
 from app.core.errors import AppError
 from app.llm.base import ChatCompletionRequest, LLMRequest, MaterialCatalogItem
+from app.schemas.artifact import ARTIFACT_TOP_LEVEL_KEYS
 from app.schemas.dialog import TrainerMode
 
 PROMPT_VERSION: Final[str] = "v2.1"
@@ -281,6 +282,28 @@ def _sanitize_related_artifacts_summary(
     return clean
 
 
+def _slice_current_artifact_for_prompt(
+    mode: TrainerMode,
+    data: dict[str, Any],
+) -> dict[str, Any]:
+    """Ограничивает большие списки в промпте без мутации request.current_artifact_data."""
+    if not data:
+        return {}
+    if mode == "backlog" and isinstance(data.get("items"), list) and len(data["items"]) > 50:
+        sliced = dict(data)
+        sliced["items"] = data["items"][:50]
+        return sliced
+    if (
+        mode == "sprint"
+        and isinstance(data.get("backlog_items"), list)
+        and len(data["backlog_items"]) > 100
+    ):
+        sliced = dict(data)
+        sliced["backlog_items"] = data["backlog_items"][:100]
+        return sliced
+    return data
+
+
 def build_initial_messages(
     request: LLMRequest,
     *,
@@ -307,7 +330,9 @@ def build_initial_messages(
             }
         )
 
-    effective_active_field = None if request.mode == "general" else request.active_field
+    effective_active_field = (
+        request.active_field if request.mode in ARTIFACT_TOP_LEVEL_KEYS else None
+    )
     stage_instruction = load_mode_prompt(request.mode)
     catalog_payload = [
         {
@@ -321,11 +346,15 @@ def build_initial_messages(
     ]
     summary_payload = _sanitize_related_artifacts_summary(request.related_artifacts_summary)
     summary_json = json.dumps(summary_payload, ensure_ascii=False, separators=(",", ":"))
+    prompt_artifact_data = _slice_current_artifact_for_prompt(
+        request.mode, request.current_artifact_data
+    )
 
     sections = [
         _CONTEXT_HEADER,
         f"mode: {request.mode}",
         f"active_field: {effective_active_field if effective_active_field else 'null'}",
+        f"target_id: {request.target_id if request.target_id else 'null'}",
         f"requested_material_ids: {json.dumps(request.requested_material_ids, ensure_ascii=False)}",
         f"current_artifact_version: {request.current_artifact_version}",
         f"related_artifacts_summary: {summary_json}",
@@ -352,7 +381,7 @@ def build_initial_messages(
         "current_artifact:",
         wrap_untrusted_data(
             "current_artifact",
-            json.dumps(request.current_artifact_data, ensure_ascii=False),
+            json.dumps(prompt_artifact_data, ensure_ascii=False),
             nonce=resolved_nonce,
         ),
         "user_message:",
@@ -670,7 +699,12 @@ def _compress_artifact_and_repair_step(
         if _measure_parts(messages, functions, response_format) <= max_chars:
             return
         msg = messages[idx]
-        if msg.get("role") == "function" and msg.get("name") == "get_artifact":
+        tool_name = msg.get("name")
+        if msg.get("role") == "function" and tool_name in {
+            "get_artifact",
+            "list_backlog",
+            "get_sprint",
+        }:
             raw_content = msg.get("content")
             if not isinstance(raw_content, str):
                 continue
@@ -681,6 +715,11 @@ def _compress_artifact_and_repair_step(
             if not isinstance(payload, dict) or "data" not in payload:
                 continue
             data_field = payload["data"]
+            source_id = (
+                f"artifact:{payload.get('stage', 'unknown')}"
+                if tool_name == "get_artifact"
+                else str(tool_name)
+            )
             if isinstance(data_field, str):
                 inner, was_wrapped, detected_nonce = _unwrap_untrusted_data(data_field, nonce)
                 for cap in (800, 250, 0):
@@ -692,7 +731,7 @@ def _compress_artifact_and_repair_step(
                     payload["truncated"] = True
                     payload["data"] = (
                         wrap_untrusted_data(
-                            f"artifact:{payload.get('stage', 'unknown')}",
+                            source_id,
                             shrunk_inner,
                             nonce=detected_nonce,
                         )

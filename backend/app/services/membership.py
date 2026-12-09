@@ -2,13 +2,14 @@
 
 from typing import Literal, cast
 
-from sqlalchemy import case, delete, func, select
+from sqlalchemy import case, delete, func, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.errors import AppError
 from app.schemas.membership import ProjectMemberAddRequest, ProjectMemberOut
 from app.storage.database import begin_immediate
-from app.storage.models import Project, ProjectMember, ProjectWorkspace, User
+from app.storage.models import BacklogItem, Project, ProjectMember, ProjectWorkspace, User, utc_now
 
 MAX_PROJECT_MEMBERS = 7
 
@@ -148,9 +149,9 @@ async def remove_project_member(
     actor_user_id: str,
     target_user_id: str,
 ) -> None:
-    """Удаляет участника (owner любого member, member только себя) и его project_workspace."""
+    """Удаляет участника (owner любого member, member только себя) и очищает его привязки."""
     async with begin_immediate(session_factory) as session:
-        _project, actor = await get_accessible_project(session, project_id, actor_user_id)
+        project, actor = await get_accessible_project(session, project_id, actor_user_id)
         if actor.role != "owner" and target_user_id != actor_user_id:
             raise AppError(
                 code="FORBIDDEN",
@@ -181,3 +182,22 @@ async def remove_project_member(
                 ProjectWorkspace.user_id == target_user_id,
             )
         )
+        now = utc_now()
+        unassign_result = await session.execute(
+            update(BacklogItem)
+            .where(
+                BacklogItem.project_id == project_id,
+                BacklogItem.assignee_user_id == target_user_id,
+            )
+            .values(
+                assignee_user_id=None,
+                version=BacklogItem.version + 1,
+                updated_at=now,
+            )
+        )
+        affected_items = (
+            int(unassign_result.rowcount or 0) if isinstance(unassign_result, CursorResult) else 0
+        )
+        if affected_items > 0:
+            project.backlog_version += 1
+            project.updated_at = now

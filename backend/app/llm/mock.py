@@ -129,6 +129,18 @@ _SECTION_BLOCK_RE = re.compile(
     r"<<<UNTRUSTED_DATA_([A-Za-z0-9_-]{6,})\s+source_id=([^>\r\n]+)>>>\n(.*?)\n<<<END_UNTRUSTED_DATA_\1>>>",
     flags=re.DOTALL,
 )
+_HOURS_RESERVE_RE = re.compile(
+    r"резерв[а-яё\s:=-]{0,20}(\d+(?:[.,]\d+)?)\s*(?:ч|час)",
+    flags=re.IGNORECASE,
+)
+_HOURS_AVAILABLE_RE = re.compile(
+    r"(?:доступн[а-яё]*|всего|команд[а-яё]*)[а-яё\s:=-]{0,20}(\d+(?:[.,]\d+)?)\s*(?:ч|час)",
+    flags=re.IGNORECASE,
+)
+_HOURS_LIMIT_RE = re.compile(
+    r"(?:лимит|ёмкост[ьяи]|пределах|<=|до)[а-яё\s:=-]{0,20}(\d+(?:[.,]\d+)?)\s*(?:ч|час)",
+    flags=re.IGNORECASE,
+)
 
 
 @dataclass(slots=True)
@@ -136,12 +148,17 @@ class _ParsedWireContext:
     mode: TrainerMode = "general"
     user_message: str = ""
     active_field: str | None = None
+    target_id: str | None = None
     requested_material_ids: list[str] = field(default_factory=list)
     available_materials: list[MaterialCatalogItem] = field(default_factory=list)
     current_artifact_data: dict[str, Any] = field(default_factory=dict)
     project_title: str = ""
     loaded_texts: dict[str, str] = field(default_factory=dict)
     get_materials_attempted: bool = False
+    list_backlog_attempted: bool = False
+    list_backlog_items: list[dict[str, Any]] = field(default_factory=list)
+    get_sprint_attempted: bool = False
+    loaded_sprint: dict[str, Any] | None = None
 
 
 def _unwrap_raw_nonce_text(raw: str) -> str:
@@ -164,6 +181,9 @@ def _parse_wire_context(request: ChatCompletionRequest) -> _ParsedWireContext:
             "smarter",
             "canvas",
             "story_map",
+            "backlog",
+            "sprint",
+            "team_review",
         }
     )
 
@@ -183,6 +203,9 @@ def _parse_wire_context(request: ChatCompletionRequest) -> _ParsedWireContext:
                 elif line.startswith("active_field: "):
                     raw_field = line[len("active_field: ") :].strip()
                     ctx.active_field = None if raw_field in {"", "null", "None"} else raw_field
+                elif line.startswith("target_id: "):
+                    raw_target = line[len("target_id: ") :].strip()
+                    ctx.target_id = None if raw_target in {"", "null", "None"} else raw_target
                 elif line.startswith("requested_material_ids: "):
                     raw_ids = line[len("requested_material_ids: ") :].strip()
                     try:
@@ -227,6 +250,38 @@ def _parse_wire_context(request: ChatCompletionRequest) -> _ParsedWireContext:
                             ctx.current_artifact_data = parsed_art
                     except json.JSONDecodeError:
                         pass
+
+        elif role == "function" and msg.get("name") == "list_backlog" and isinstance(content, str):
+            ctx.list_backlog_attempted = True
+            try:
+                fn_payload = json.loads(content)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(fn_payload, dict) and isinstance(fn_payload.get("data"), str):
+                inner_raw = _unwrap_raw_nonce_text(fn_payload["data"])
+                try:
+                    inner_obj = json.loads(inner_raw)
+                except json.JSONDecodeError:
+                    inner_obj = None
+                if isinstance(inner_obj, dict) and isinstance(inner_obj.get("items"), list):
+                    ctx.list_backlog_items = [
+                        row for row in inner_obj["items"] if isinstance(row, dict)
+                    ]
+
+        elif role == "function" and msg.get("name") == "get_sprint" and isinstance(content, str):
+            ctx.get_sprint_attempted = True
+            try:
+                fn_payload = json.loads(content)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(fn_payload, dict) and isinstance(fn_payload.get("data"), str):
+                inner_raw = _unwrap_raw_nonce_text(fn_payload["data"])
+                try:
+                    inner_obj = json.loads(inner_raw)
+                except json.JSONDecodeError:
+                    inner_obj = None
+                if isinstance(inner_obj, dict) and isinstance(inner_obj.get("sprint"), dict):
+                    ctx.loaded_sprint = inner_obj["sprint"]
 
         elif role == "function" and msg.get("name") == "get_materials" and isinstance(content, str):
             ctx.get_materials_attempted = True
@@ -309,7 +364,7 @@ def _resolve_mock_sources(
             )
             target_field = (
                 _select_target_field(ctx.mode, ctx.active_field, text_lower)
-                if ctx.mode != "general"
+                if ctx.mode in ARTIFACT_TOP_LEVEL_KEYS
                 else ctx.active_field
             )
             if (
@@ -1063,6 +1118,228 @@ def _build_field_patch(
     return label, f"Предложение для поля «{label}»", {target_field: values_sm[target_field]}
 
 
+def _parse_optional_hours(pattern: re.Pattern[str], text: str) -> float | None:
+    match = pattern.search(text)
+    if match is None:
+        return None
+    try:
+        return float(match.group(1).replace(",", "."))
+    except ValueError:
+        return None
+
+
+def _build_backlog_mock_patch(
+    existing_items: list[dict[str, Any]],
+    user_message: str,
+) -> dict[str, Any]:
+    """Формирует BackLogDraftPatch (0 PII) для сценариев бэклога и дублей."""
+    msg_cf = user_message.casefold()
+    matched_title: str | None = None
+    for row in existing_items:
+        raw_title = row.get("title")
+        if (
+            isinstance(raw_title, str)
+            and raw_title.strip()
+            and raw_title.strip().casefold() in msg_cf
+        ):
+            matched_title = raw_title.strip()
+            break
+
+    if existing_items and (
+        matched_title is not None or "дубл" in msg_cf or "без перезаписи" in msg_cf
+    ):
+        dup_title = matched_title or str(existing_items[0].get("title") or "Напоминание о списании")
+        return {
+            "operation": "upsert_items",
+            "base_item_versions": {},
+            "items": [
+                {
+                    "id": None,
+                    "title": dup_title,
+                    "item_type": "task",
+                    "priority": "high",
+                    "status": "todo",
+                    "epic": "Уведомления",
+                    "assignee_user_id": None,
+                    "executor": "agent",
+                    "executor_reason": "Подходит для детерминированной фоновой проверки агентом",
+                    "estimate_hours": 2.0,
+                    "story_points": None,
+                    "acceptance_criteria": ["Не перезаписывает существующую задачу при apply"],
+                }
+            ],
+        }
+
+    if existing_items:
+        first = existing_items[0]
+        first_id = str(first.get("id") or "")
+        first_ver = int(first.get("version") or 1)
+        first_title = str(first.get("title") or "Уточнённая задача")
+        if first_id:
+            return {
+                "operation": "upsert_items",
+                "base_item_versions": {first_id: first_ver},
+                "items": [
+                    {
+                        "id": first_id,
+                        "title": first_title,
+                        "item_type": str(first.get("item_type") or "story"),
+                        "priority": str(first.get("priority") or "high"),
+                        "status": str(first.get("status") or "todo"),
+                        "epic": str(first.get("epic") or ""),
+                        "assignee_user_id": None,
+                        "executor": str(first.get("executor") or "human"),
+                        "executor_reason": str(first.get("executor_reason") or ""),
+                        "estimate_hours": first.get("estimate_hours"),
+                        "story_points": first.get("story_points"),
+                        "acceptance_criteria": list(first.get("acceptance_criteria") or []),
+                    },
+                    {
+                        "id": None,
+                        "title": "Автоматическое уведомление о продлении",
+                        "item_type": "story",
+                        "priority": "high",
+                        "status": "todo",
+                        "epic": "Уведомления",
+                        "assignee_user_id": None,
+                        "executor": "agent",
+                        "executor_reason": "Изолированный API-модуль уведомлений для ИИ-агента",
+                        "estimate_hours": 3.0,
+                        "story_points": None,
+                        "acceptance_criteria": ["Отправка уведомления за 3 дня до списания"],
+                    },
+                ],
+            }
+
+    return {
+        "operation": "upsert_items",
+        "base_item_versions": {},
+        "items": [
+            {
+                "id": None,
+                "title": "Парсер банковской выписки",
+                "item_type": "story",
+                "priority": "high",
+                "status": "todo",
+                "epic": "Выписки",
+                "assignee_user_id": None,
+                "executor": "human",
+                "executor_reason": "Требуется разбор форматов выписок и edge cases",
+                "estimate_hours": 4.0,
+                "story_points": None,
+                "acceptance_criteria": ["Выделяет регулярные списания за месяц"],
+            }
+        ],
+    }
+
+
+def _build_sprint_mock_patch(
+    current_sprint: dict[str, Any] | None,
+    backlog_items: list[dict[str, Any]],
+    user_message: str,
+) -> dict[str, Any]:
+    """Формирует SprintDraftPatch с 0 PII и строгим соблюдением доступной ёмкости."""
+    reserve_hours = _parse_optional_hours(_HOURS_RESERVE_RE, user_message)
+    if reserve_hours is None and isinstance(current_sprint, dict):
+        raw_res = current_sprint.get("reserve_hours")
+        if isinstance(raw_res, int | float) and not isinstance(raw_res, bool):
+            reserve_hours = float(raw_res)
+    if reserve_hours is None:
+        reserve_hours = 2.0
+
+    explicit_limit = _parse_optional_hours(_HOURS_LIMIT_RE, user_message)
+    if explicit_limit is None:
+        total_avail = _parse_optional_hours(_HOURS_AVAILABLE_RE, user_message)
+        if total_avail is not None:
+            explicit_limit = round(max(0.0, total_avail - reserve_hours), 2)
+    if explicit_limit is None and isinstance(current_sprint, dict):
+        for key in ("available_hours", "capacity_limit"):
+            raw_lim = current_sprint.get(key)
+            if isinstance(raw_lim, int | float) and not isinstance(raw_lim, bool) and raw_lim > 0:
+                explicit_limit = float(raw_lim)
+                break
+    capacity_limit = explicit_limit if explicit_limit is not None else 6.0
+
+    selected_ids: list[str] = []
+    running_total = 0.0
+    for row in backlog_items:
+        item_id = row.get("id")
+        if not isinstance(item_id, str) or not item_id or item_id in selected_ids:
+            continue
+        raw_est = row.get("estimate_hours")
+        if isinstance(raw_est, bool) or not isinstance(raw_est, int | float):
+            continue
+        est = float(raw_est)
+        if running_total + est <= capacity_limit + 1e-9:
+            selected_ids.append(item_id)
+            running_total = round(running_total + est, 2)
+
+    sprint_title = (
+        str(current_sprint.get("title") or "Спринт 1")
+        if isinstance(current_sprint, dict)
+        else "Спринт 1"
+    )
+    return {
+        "sprint_title": sprint_title,
+        "goal": "Запустить ключевые задачи в пределах ёмкости команды",
+        "start_date": None,
+        "end_date": None,
+        "team_availability": {
+            "members": [],
+            "reserve_hours": round(reserve_hours, 2),
+            "notes": "",
+        },
+        "capacity_unit": "hours",
+        "capacity_limit": round(capacity_limit, 2),
+        "backlog_item_ids": selected_ids,
+        "implementation_plan": [
+            {
+                "action": "Выполнить автоматизируемые API-шаги с проверкой критериев приёмки",
+                "executor": "agent",
+                "assignee_user_id": None,
+                "deadline": None,
+            }
+        ],
+        "definition_of_done": "Критерии приёмки и автотесты выполнены",
+    }
+
+
+def _build_team_review_mock_patch(
+    *,
+    sprint_id: str | None,
+    text_lower: str,
+    project_title: str,
+) -> dict[str, Any]:
+    """Формирует TeamReviewDraftPatch (daily/demo/retro) без PII."""
+    if "демо" in text_lower or "demo" in text_lower:
+        kind = "demo"
+    elif "ретро" in text_lower or "retro" in text_lower:
+        kind = "retro"
+    else:
+        kind = "daily"
+
+    return {
+        "kind": kind,
+        "sprint_id": sprint_id,
+        "review_date": None,
+        "summary": f"Итоги встречи ({kind}) в проекте «{project_title}».",
+        "items": {
+            "completed": ["Завершены приоритетные задачи текущего этапа"],
+            "planned": ["Подготовить задачи следующего спринта"],
+            "blockers": [],
+            "demonstrated": ["Рабочий сценарий выявления подписок"] if kind == "demo" else [],
+            "feedback": ["Подтверждена ценность уведомлений о списании"] if kind == "demo" else [],
+            "improvements": [
+                {
+                    "action": "Фиксировать оценки часов до старта спринта",
+                    "owner_user_id": None,
+                    "due_date": None,
+                }
+            ],
+        },
+    }
+
+
 class MockLLMProvider:
     """Детерминированный сценарный mock-транспорт для тестов и локальной разработки."""
 
@@ -1221,8 +1498,8 @@ class MockLLMProvider:
                 }
             )
 
-        if ctx.mode != "general":
-            module_for_guard: ArtifactModule = ctx.mode
+        if ctx.mode in ARTIFACT_TOP_LEVEL_KEYS:
+            module_for_guard = ctx.mode
             target_field_guard = _select_target_field(
                 module_for_guard, ctx.active_field, text_lower
             )
@@ -1376,7 +1653,158 @@ class MockLLMProvider:
                 }
             )
 
-        module: ArtifactModule = ctx.mode
+        if ctx.mode == "backlog":
+            if request.function_call == "auto" and not ctx.list_backlog_attempted:
+                return ChatCompletionResponse(
+                    finish_reason="function_call",
+                    model_id=self.model_id,
+                    tool_call=ChatToolCall(
+                        name="list_backlog",
+                        arguments={},
+                        state_id="mock-backlog-1",
+                    ),
+                    functions_state_id="mock-backlog-1",
+                    usage=TokenUsage(prompt_tokens=130, completion_tokens=16, total_tokens=146),
+                )
+            existing_items = [
+                row
+                for row in (ctx.list_backlog_items or ctx.current_artifact_data.get("items") or [])
+                if isinstance(row, dict)
+            ]
+            patch_payload = _build_backlog_mock_patch(existing_items, ctx.user_message)
+            return self._stop_response(
+                {
+                    "mode": "backlog",
+                    "reply": (
+                        f"Подготовил изменения бэклога для проекта «{project_title}» "
+                        "(без автоперезаписи существующих задач)."
+                    ),
+                    "questions": ["Применим эти задачи в бэклог или скорректируем приоритет?"],
+                    "quick_replies": ["Добавить как новую задачу", "Уточнить оценки"],
+                    "cited_source_ids": cited_ids,
+                    "evidence_quotes": evidence_quotes,
+                    "draft": {
+                        "artifact_type": "backlog",
+                        "target_kind": "backlog",
+                        "target_id": None,
+                        "scope": "full",
+                        "target_field": None,
+                        "target_label": None,
+                        "summary": "Обновление бэклога продукта",
+                        "patch": patch_payload,
+                    },
+                }
+            )
+
+        if ctx.mode == "sprint":
+            if request.function_call == "auto" and not ctx.list_backlog_attempted:
+                return ChatCompletionResponse(
+                    finish_reason="function_call",
+                    model_id=self.model_id,
+                    tool_call=ChatToolCall(
+                        name="list_backlog",
+                        arguments={},
+                        state_id="mock-sprint-1",
+                    ),
+                    functions_state_id="mock-sprint-1",
+                    usage=TokenUsage(prompt_tokens=135, completion_tokens=16, total_tokens=151),
+                )
+            backlog_pool = [
+                row
+                for row in (
+                    ctx.list_backlog_items or ctx.current_artifact_data.get("backlog_items") or []
+                )
+                if isinstance(row, dict)
+            ]
+            patch_payload = _build_sprint_mock_patch(
+                ctx.current_artifact_data.get("sprint") or ctx.loaded_sprint,
+                backlog_pool,
+                ctx.user_message,
+            )
+            return self._stop_response(
+                {
+                    "mode": "sprint",
+                    "reply": (
+                        f"Сформировал план спринта в пределах доступной ёмкости "
+                        f"{patch_payload['capacity_limit']} ч (с резервом "
+                        f"{patch_payload['team_availability']['reserve_hours']} ч)."
+                    ),
+                    "questions": ["Утверждаем состав спринта или заменим одну из задач?"],
+                    "quick_replies": ["Утвердить спринт", "Скорректировать резерв"],
+                    "cited_source_ids": cited_ids,
+                    "evidence_quotes": evidence_quotes,
+                    "draft": {
+                        "artifact_type": "sprint",
+                        "target_kind": "sprint",
+                        "target_id": ctx.target_id,
+                        "scope": "full",
+                        "target_field": None,
+                        "target_label": None,
+                        "summary": "План спринта в рамках доступной ёмкости",
+                        "patch": patch_payload,
+                    },
+                }
+            )
+
+        if ctx.mode == "team_review":
+            if request.function_call == "auto" and not ctx.get_sprint_attempted:
+                return ChatCompletionResponse(
+                    finish_reason="function_call",
+                    model_id=self.model_id,
+                    tool_call=ChatToolCall(
+                        name="get_sprint",
+                        arguments={},
+                        state_id="mock-review-1",
+                    ),
+                    functions_state_id="mock-review-1",
+                    usage=TokenUsage(prompt_tokens=130, completion_tokens=16, total_tokens=146),
+                )
+            sprint_ids = [
+                str(sid)
+                for sid in (ctx.current_artifact_data.get("sprint_ids") or [])
+                if isinstance(sid, str) and sid
+            ]
+            loaded_id = (ctx.loaded_sprint or {}).get("id")
+            active_id = ctx.current_artifact_data.get("active_sprint_id")
+            sprint_id = (
+                str(loaded_id)
+                if isinstance(loaded_id, str) and loaded_id
+                else (
+                    str(active_id)
+                    if isinstance(active_id, str) and active_id
+                    else (sprint_ids[0] if sprint_ids else None)
+                )
+            )
+            patch_payload = _build_team_review_mock_patch(
+                sprint_id=sprint_id,
+                text_lower=text_lower,
+                project_title=project_title,
+            )
+            return self._stop_response(
+                {
+                    "mode": "team_review",
+                    "reply": (
+                        f"Зафиксировал итоги встречи ({patch_payload['kind']}) "
+                        f"по проекту «{project_title}»."
+                    ),
+                    "questions": ["Применим запись встречи или добавим ещё одно улучшение?"],
+                    "quick_replies": ["Сохранить итоги", "Добавить договорённость"],
+                    "cited_source_ids": cited_ids,
+                    "evidence_quotes": evidence_quotes,
+                    "draft": {
+                        "artifact_type": "team_review",
+                        "target_kind": "team_review",
+                        "target_id": ctx.target_id,
+                        "scope": "full",
+                        "target_field": None,
+                        "target_label": None,
+                        "summary": f"Итоги встречи команды ({patch_payload['kind']})",
+                        "patch": patch_payload,
+                    },
+                }
+            )
+
+        module = ctx.mode
         if module == "research_analysis" and ctx.active_field is None:
             full_patch = _build_research_analysis_full_patch(
                 ctx.current_artifact_data,

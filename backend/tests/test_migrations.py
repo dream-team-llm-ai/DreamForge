@@ -45,13 +45,19 @@ def test_alembic_upgrade_head_on_empty_db(tmp_path: Path) -> None:
             "messages",
             "ai_drafts",
             "agent_runs",
+            "backlog_items",
+            "sprints",
+            "sprint_items",
+            "team_reviews",
             "alembic_version",
         }.issubset(tables)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version == ("0003_wave2_materials_research",)
+        assert version == ("0004_wave2_backlog_sprints_reviews",)
 
-    # Проверяем обратимость 0003 -> 0002 -> head -> 0001 -> head и отсутствие дрейфа схемы.
+    # Проверяем обратимость 0004 -> 0003 -> head -> 0002 -> head -> 0001 -> head.
+    command.downgrade(cfg, "0003_wave2_materials_research")
+    command.upgrade(cfg, "head")
     command.downgrade(cfg, "0002_wave1_teams_workspace_dialogs")
     command.upgrade(cfg, "head")
     command.downgrade(cfg, "0001_stage1_baseline")
@@ -419,4 +425,198 @@ def test_alembic_upgrade_populated_stage1_preserves_drafts_and_constraints(
         assert conn.execute("SELECT created_by FROM materials WHERE id = 'mat-2'").fetchone() == (
             None,
         )
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+        # 0004: backfill target_kind='artifact', target_id=NULL и rationale=NULL.
+        assert conn.execute(
+            "SELECT target_kind, target_id FROM ai_drafts WHERE id = 'draft-1'"
+        ).fetchone() == ("artifact", None)
+        assert conn.execute(
+            "SELECT rationale FROM artifact_versions WHERE id = 'ver-1'"
+        ).fetchone() == (None,)
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO ai_drafts ("
+                "id, project_id, dialog_id, message_id, mode, artifact_type, draft_scope, "
+                "target_kind, summary, base_revisions_json, patch_json, "
+                "cited_source_ids_json, status, created_at"
+                ") VALUES ("
+                "'draft-null-kind', 'p1', 'd1', 'm-asst-1', 'ikr', 'ikr', 'full', "
+                "NULL, 'Плохой target_kind', '{}', '{}', '[]', 'pending', "
+                "'2026-12-01 11:10:00+00:00')"
+            )
+
+        # 0004: partial unique uq_sprints_project_active (1 active, draft разрешены).
+        for sp_id, sp_num in (("sp-draft-1", 1), ("sp-draft-2", 2)):
+            conn.execute(
+                "INSERT INTO sprints ("
+                "id, project_id, number, title, status, goal, team_availability_json, "
+                "capacity_unit, capacity_limit, implementation_plan_json, definition_of_done, "
+                "version, created_at, updated_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    sp_id,
+                    "p1",
+                    sp_num,
+                    f"Спринт {sp_num}",
+                    "draft",
+                    "",
+                    "{}",
+                    "hours",
+                    20.0,
+                    "[]",
+                    "",
+                    1,
+                    "2026-12-01 11:11:00+00:00",
+                    "2026-12-01 11:11:00+00:00",
+                ),
+            )
+        conn.execute(
+            "INSERT INTO sprints ("
+            "id, project_id, number, title, status, goal, team_availability_json, "
+            "capacity_unit, capacity_limit, implementation_plan_json, definition_of_done, "
+            "version, created_at, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "sp-active-1",
+                "p1",
+                3,
+                "Активный спринт",
+                "active",
+                "",
+                "{}",
+                "hours",
+                20.0,
+                "[]",
+                "",
+                1,
+                "2026-12-01 11:12:00+00:00",
+                "2026-12-01 11:12:00+00:00",
+            ),
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO sprints ("
+                "id, project_id, number, title, status, goal, team_availability_json, "
+                "capacity_unit, capacity_limit, implementation_plan_json, definition_of_done, "
+                "version, created_at, updated_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "sp-active-2",
+                    "p1",
+                    4,
+                    "Второй активный спринт",
+                    "active",
+                    "",
+                    "{}",
+                    "hours",
+                    20.0,
+                    "[]",
+                    "",
+                    1,
+                    "2026-12-01 11:13:00+00:00",
+                    "2026-12-01 11:13:00+00:00",
+                ),
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO sprints ("
+                "id, project_id, number, title, status, goal, team_availability_json, "
+                "capacity_unit, capacity_limit, implementation_plan_json, definition_of_done, "
+                "version, created_at, updated_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "sp-dup-num",
+                    "p1",
+                    3,
+                    "Дубль номера",
+                    "completed",
+                    "",
+                    "{}",
+                    "hours",
+                    20.0,
+                    "[]",
+                    "",
+                    1,
+                    "2026-12-01 11:14:00+00:00",
+                    "2026-12-01 11:14:00+00:00",
+                ),
+            )
+
+        # 0004: ON DELETE SET NULL на backlog_items.assignee_user_id и team_reviews (author/sprint),
+        #       плюс CASCADE удаление sprint_items и UNIQUE(sprint_id, backlog_item_id).
+        conn.execute(
+            "INSERT INTO users (id, name, email, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+            ("u4", "Исполнитель", "u4@example.com", "hash4", "2026-12-01 11:15:00+00:00"),
+        )
+        conn.execute(
+            "INSERT INTO backlog_items ("
+            "id, project_id, title, item_type, priority, status, epic, assignee_user_id, "
+            "executor, executor_reason, estimate_hours, story_points, acceptance_criteria_json, "
+            "position, version, created_at, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "bi-1",
+                "p1",
+                "Задача 1",
+                "story",
+                "high",
+                "todo",
+                "База",
+                "u4",
+                "human",
+                "",
+                4.5,
+                None,
+                "[]",
+                0,
+                1,
+                "2026-12-01 11:16:00+00:00",
+                "2026-12-01 11:16:00+00:00",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO sprint_items (id, sprint_id, backlog_item_id, position, added_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("si-1", "sp-draft-1", "bi-1", 0, "2026-12-01 11:17:00+00:00"),
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO sprint_items (id, sprint_id, backlog_item_id, position, added_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                ("si-dup", "sp-draft-1", "bi-1", 1, "2026-12-01 11:18:00+00:00"),
+            )
+        conn.execute(
+            "INSERT INTO team_reviews ("
+            "id, project_id, sprint_id, kind, review_date, author_user_id, version, "
+            "data_json, created_at, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "rev-1",
+                "p1",
+                "sp-draft-1",
+                "daily",
+                "2026-12-01",
+                "u4",
+                1,
+                '{"summary": "Ок", "items": {}}',
+                "2026-12-01 11:19:00+00:00",
+                "2026-12-01 11:19:00+00:00",
+            ),
+        )
+        conn.execute("DELETE FROM users WHERE id = 'u4'")
+        assert conn.execute(
+            "SELECT assignee_user_id FROM backlog_items WHERE id = 'bi-1'"
+        ).fetchone() == (None,)
+        assert conn.execute(
+            "SELECT author_user_id FROM team_reviews WHERE id = 'rev-1'"
+        ).fetchone() == (None,)
+
+        conn.execute("DELETE FROM sprints WHERE id = 'sp-draft-1'")
+        assert conn.execute("SELECT sprint_id FROM team_reviews WHERE id = 'rev-1'").fetchone() == (
+            None,
+        )
+        assert conn.execute(
+            "SELECT COUNT(*) FROM sprint_items WHERE sprint_id = 'sp-draft-1'"
+        ).fetchone() == (0,)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

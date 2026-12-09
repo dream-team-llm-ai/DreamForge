@@ -17,6 +17,22 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
     ("PATCH", "/api/v1/projects/{project_id}"),
     ("PUT", "/api/v1/projects/{project_id}/onboarding"),
     ("GET", "/api/v1/projects/{project_id}/overview"),
+    ("GET", "/api/v1/projects/{project_id}/backlog"),
+    ("POST", "/api/v1/projects/{project_id}/backlog"),
+    ("POST", "/api/v1/projects/{project_id}/backlog/reorder"),
+    ("PATCH", "/api/v1/projects/{project_id}/backlog/{item_id}"),
+    ("DELETE", "/api/v1/projects/{project_id}/backlog/{item_id}"),
+    ("POST", "/api/v1/projects/{project_id}/backlog/{item_id}/agent-brief"),
+    ("GET", "/api/v1/projects/{project_id}/sprints"),
+    ("POST", "/api/v1/projects/{project_id}/sprints"),
+    ("GET", "/api/v1/projects/{project_id}/sprints/{sprint_id}"),
+    ("PATCH", "/api/v1/projects/{project_id}/sprints/{sprint_id}"),
+    ("PUT", "/api/v1/projects/{project_id}/sprints/{sprint_id}/items"),
+    ("POST", "/api/v1/projects/{project_id}/sprints/{sprint_id}/start"),
+    ("POST", "/api/v1/projects/{project_id}/sprints/{sprint_id}/complete"),
+    ("GET", "/api/v1/projects/{project_id}/team-reviews"),
+    ("POST", "/api/v1/projects/{project_id}/team-reviews"),
+    ("PATCH", "/api/v1/projects/{project_id}/team-reviews/{review_id}"),
     ("GET", "/api/v1/projects/{project_id}/members"),
     ("POST", "/api/v1/projects/{project_id}/members"),
     ("DELETE", "/api/v1/projects/{project_id}/members/{user_id}"),
@@ -41,7 +57,7 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
 
 
 def test_openapi_matches_committed_snapshot(app: FastAPI) -> None:
-    """Проверяет актуальность contracts/openapi.json, ErrorResponse, Retry-After и 30 маршрутов."""
+    """Проверяет актуальность contracts/openapi.json, ErrorResponse, Retry-After и 46 маршрутов."""
     snapshot_path = default_openapi_path()
     assert snapshot_path.exists(), f"Не найден снимок OpenAPI: {snapshot_path}"
 
@@ -73,11 +89,91 @@ def test_openapi_matches_committed_snapshot(app: FastAPI) -> None:
     for nullable_field in ("conducted_at", "plan_action_ref"):
         assert "default" not in material_update_schema["properties"][nullable_field]
 
+    schemas = live_schema["components"]["schemas"]
+
+    backlog_update_schema = schemas["BacklogItemUpdate"]
+    assert backlog_update_schema.get("required") == ["expected_version"]
+    for field_name in (
+        "title",
+        "item_type",
+        "priority",
+        "status",
+        "epic",
+        "executor",
+        "executor_reason",
+        "acceptance_criteria",
+    ):
+        prop = backlog_update_schema["properties"][field_name]
+        assert "anyOf" not in prop
+        assert "default" not in prop
+        assert prop.get("type") != "null"
+    for nullable_field in ("assignee_user_id", "estimate_hours", "story_points"):
+        assert "default" not in backlog_update_schema["properties"][nullable_field]
+
+    sprint_update_schema = schemas["SprintUpdate"]
+    assert sprint_update_schema.get("required") == ["expected_version"]
+    for field_name in (
+        "title",
+        "goal",
+        "team_availability",
+        "capacity_unit",
+        "implementation_plan",
+        "definition_of_done",
+    ):
+        prop = sprint_update_schema["properties"][field_name]
+        assert "anyOf" not in prop
+        assert "default" not in prop
+        assert prop.get("type") != "null"
+    assert sprint_update_schema["properties"]["team_availability"] == {
+        "$ref": "#/components/schemas/TeamAvailability"
+    }
+    for nullable_field in ("start_date", "end_date", "capacity_limit"):
+        assert "default" not in sprint_update_schema["properties"][nullable_field]
+
+    review_update_schema = schemas["TeamReviewUpdate"]
+    assert review_update_schema.get("required") == ["expected_version"]
+    for field_name in ("kind", "review_date", "summary", "items"):
+        prop = review_update_schema["properties"][field_name]
+        assert "anyOf" not in prop
+        assert "default" not in prop
+        assert prop.get("type") != "null"
+    assert review_update_schema["properties"]["items"] == {
+        "$ref": "#/components/schemas/TeamReviewItemsData"
+    }
+    assert "default" not in review_update_schema["properties"]["sprint_id"]
+
+    draft_apply_schema = schemas["DraftApplyRequest"]
+    assert draft_apply_schema.get("required") in (None, [])
+    assert "rationale" in draft_apply_schema["properties"]
+    assert "default" not in draft_apply_schema["properties"]["rationale"]
+
+    draft_out_schema = schemas["DraftOut"]
+    target_kind_prop = draft_out_schema["properties"]["target_kind"]
+    assert target_kind_prop["default"] == "artifact"
+    assert target_kind_prop["enum"] == ["artifact", "backlog", "sprint", "team_review"]
+    assert "target_id" in draft_out_schema["properties"]
+    assert draft_out_schema["properties"]["artifact_type"]["enum"] == [
+        "ikr",
+        "research_plan",
+        "research_analysis",
+        "smarter",
+        "canvas",
+        "story_map",
+        "backlog",
+        "sprint",
+        "team_review",
+    ]
+
+    apply_op = live_schema["paths"]["/api/v1/projects/{project_id}/drafts/{draft_id}/apply"]["post"]
+    apply_body = apply_op.get("requestBody")
+    assert apply_body is not None
+    assert apply_body.get("required", False) is False
+
     actual_endpoints = {
         (method.upper(), path)
         for path, methods in live_schema["paths"].items()
         for method in methods
         if method.lower() in {"get", "post", "put", "patch", "delete"}
     }
-    assert len(actual_endpoints) == 30
+    assert len(actual_endpoints) == 46
     assert actual_endpoints == _EXPECTED_ENDPOINTS

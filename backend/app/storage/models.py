@@ -10,6 +10,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     Dialect,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -203,6 +204,7 @@ class ArtifactVersion(Base):
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     data_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     source: Mapped[str] = mapped_column(String(32), nullable=False)
+    rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
     draft_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("ai_drafts.id", ondelete="SET NULL"), nullable=True
     )
@@ -319,6 +321,8 @@ class AiDraft(Base):
     )
     mode: Mapped[str] = mapped_column(String(50), nullable=False)
     artifact_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    target_kind: Mapped[str] = mapped_column(String(32), default="artifact", nullable=False)
+    target_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     draft_scope: Mapped[str] = mapped_column(String(32), nullable=False)
     target_field: Mapped[str | None] = mapped_column(String(100), nullable=True)
     target_label: Mapped[str | None] = mapped_column(String(200), nullable=True)
@@ -388,3 +392,123 @@ class AgentRun(Base):
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+
+class BacklogItem(Base):
+    """Элемент продуктового бэклога проекта (92:842)."""
+
+    __tablename__ = "backlog_items"
+    __table_args__ = (Index("ix_backlog_items_project_pos", "project_id", "position", "id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    item_type: Mapped[str] = mapped_column(String(32), default="story", nullable=False)
+    priority: Mapped[str] = mapped_column(String(32), default="medium", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="todo", nullable=False)
+    epic: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    assignee_user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    executor: Mapped[str] = mapped_column(String(32), default="human", nullable=False)
+    executor_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    estimate_hours: Mapped[float | None] = mapped_column(Float, nullable=True)
+    story_points: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    acceptance_criteria_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    position: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class Sprint(Base):
+    """Спринт команды с ёмкостью, планом и не более чем 1 active-записью на проект."""
+
+    __tablename__ = "sprints"
+    __table_args__ = (
+        UniqueConstraint("project_id", "number", name="uq_sprints_project_number"),
+        Index(
+            "uq_sprints_project_active",
+            "project_id",
+            unique=True,
+            sqlite_where=text("status = 'active'"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    number: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="draft", nullable=False)
+    goal: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    start_date: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    end_date: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    team_availability_json: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, nullable=False
+    )
+    capacity_unit: Mapped[str] = mapped_column(String(16), default="hours", nullable=False)
+    capacity_limit: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    implementation_plan_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, default=list, nullable=False
+    )
+    definition_of_done: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class SprintItem(Base):
+    """Связь элемента бэклога со спринтом с фиксированным порядком."""
+
+    __tablename__ = "sprint_items"
+    __table_args__ = (
+        UniqueConstraint(
+            "sprint_id", "backlog_item_id", name="uq_sprint_items_sprint_backlog_item"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    sprint_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("sprints.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    backlog_item_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("backlog_items.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    position: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    added_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+
+
+class TeamReview(Base):
+    """Запись встречи команды (daily, demo, retro)."""
+
+    __tablename__ = "team_reviews"
+    __table_args__ = (
+        Index("ix_team_reviews_project_date", "project_id", "review_date", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    sprint_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("sprints.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    review_date: Mapped[str] = mapped_column(String(32), nullable=False)
+    author_user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    data_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
+    )
