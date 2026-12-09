@@ -5,9 +5,9 @@
 ![DB](https://img.shields.io/badge/DB-SQLite_WAL_%E2%86%92_PostgreSQL-4479A1?style=flat-square)
 ![LLM](https://img.shields.io/badge/LLM-GigaChat_%E2%86%92_Cloud.ru-6366F1?style=flat-square)
 
-**DreamForge** — AI-native PDLC-тренер и рабочее пространство для студенческих продуктовых команд (**УНЦ ИИ 5, УрФУ, ИРИТ-РТФ**). Сервис ведёт команду от поиска идеи и исследования потребностей пользователей до целей **SMARTER**, **Lean Canvas**, **User Story Map**, бэклога продукта и планирования спринта.
+**DreamForge** — AI-native PDLC-тренер и рабочее пространство для студенческих продуктовых команд (**УНЦ ИИ 5, УрФУ, ИРИТ-РТФ**). Сервис обучает студентов **агентной разработке** и сопровождает команды `5–7` человек по всем 10 требованиям кейса: от идеи (ИКР) и исследования потребностей пользователей до SMARTER-целей, Lean Canvas, User Story Map, бэклога (`AgentBrief`), спринтов с ИИ-агентами и встреч Daily / Demo / Retro.
 
-Ключевой принцип — **ИИ как наставник + Human-in-the-Loop (HITL)**: агент не подменяет команду шаблонной генерацией, а задаёт наводящие вопросы, опирается на материалы проекта с цитированием источников и предлагает структурированные черновики с подтверждением кнопкой **«✓ Применить»** и проверкой актуальности версии.
+Ключевой принцип — **ИИ как наставник + Human-in-the-Loop (HITL)**: агент опирается на материалы проекта с цитированием источников (`slice`), задаёт наводящие вопросы (`teach`) и предлагает черновики с подтверждением **«✓ Применить»** и проверкой актуальности версии (`409 DRAFT_STALE`).
 
 ---
 
@@ -15,11 +15,11 @@
 
 | Этап | Модули и инструменты | Назначение в продукте |
 |---|---|---|
-| **Старт и навигация** | Регистрация и вход · Создание проекта · Онбординг (3 шага) · Обзор проекта | Сбор контекста (*Идея → Команда → Опыт*), визуализация прогресса по трём фазам и расчёт «Рекомендованного шага» |
-| **Исследование** | ИКР · План исследования (6 разделов) | Формулировка идеального конечного результата (3 уровня + воронка) и проверяемых гипотез аудитории |
-| **Проектирование** | SMARTER (7 критериев) · Lean Canvas (9 блоков) · User Story Map | Декомпозиция целей, бизнес-модели и пользовательских сценариев первой версии продукта |
-| **Разработка** | Бэклог продукта · Планирование спринта | Переход от сценариев к оценённым задачам (`SP`/часы), цели спринта, ёмкости команды и Definition of Done |
-| **Сквозные инструменты** | ИИ-тренер · Материалы проекта | Разделяемые split-панели с перетаскиваемыми вкладками, история диалогов, шаги агента и цитирование материалов |
+| **Старт, команды и обзор** | Регистрация/вход · Проект · Команды `5–7` · Онбординг · Обзор `7` модулей | `project_members <= 7`, контекст проекта, `needs_review` и «Рекомендованный шаг» |
+| **Исследование** | ИКР · План исследования (`6` секций) · Проведение и синтез (`M01`/`R02`) | 3 уровня и воронка ИКР, `materials` (`planned\|conducted`), `research_analysis` с цитатами |
+| **Проектирование** | SMARTER (`7` критериев) · Lean Canvas (`9` блоков) · User Story Map | Цель SMARTER, Canvas (`92:422`), USM (`roles → goals → tasks`, `92:632`) |
+| **Агентная разработка** | Бэклог (`AgentBrief`) · Спринты (с ИИ-агентами) · Daily / Demo / Retro | `human\|agent` и `AgentBrief`, ёмкость спринтов (`hours\|sp`), `team_reviews` |
+| **Сквозные инструменты** | ИИ-тренер (`10` режимов) · Теория · Workspace `320:3` | Разделяемые панели (`project_workspace`), `first-message` и шаги `5` инструментов (`0 PII`) |
 
 ---
 
@@ -34,53 +34,38 @@ flowchart LR
 
 | Слой | Технологии и решения |
 |---|---|
-| **Frontend** | `React 19`, `TypeScript 5.9` (`strict`), `Vite 7`, `@fontsource/inter`, многовкладочное рабочее пространство со split-панелями и drag-and-drop |
-| **Backend** | `Python 3.12+`, `FastAPI`, `Pydantic v2`, `SQLAlchemy (async)`, `SQLite (WAL)` с масштабированием на `PostgreSQL + pgvector`, аутентификация `JWT` + `Argon2`, `OpenAPI 3.1` |
-| **ИИ-контур** | Протокол `JSON-first`, агентный цикл с инструментами чтения проектных материалов, контролем версий черновиков (`HITL`) и единым шлюзом провайдеров (`Mock`, `Sber GigaChat`, `Cloud.ru Evolution Foundation Models`) |
-| **Качество кода** | `ruff`, `mypy --strict`, `pytest`, `Hurl`, GitHub Actions |
+| **Frontend** | `React 19`, `TypeScript 5.9` (`strict`), `Vite 7`, `@fontsource/inter`, split-панели с DnD |
+| **Backend** | `Python 3.12+`, `FastAPI`, `Pydantic v2`, `SQLAlchemy (async)`, `SQLite WAL` + `Alembic`, `JWT` + `Argon2` |
+| **ИИ-контур** | `JSON-first`, `AgentRunner` (`httpx`), `5` read-tools (`0 PII`), `validate_draft`, промпты `backend/data/prompts/`, `GigaChat` / `mock` / усл. `Cloud.ru` |
+| **Качество и деплой** | `ruff`, `mypy --strict`, `pytest`, `Hurl`, GitHub Actions, Docker + Caddy (`deploy/`) |
 
 ---
 
-## Реализовано и планы развития
+## Статус и дорожная карта к защите (19 декабря)
 
-### Реализовано сейчас
-
-- **Дизайн в Figma:** `17` экранов на странице «К разработке» (`1280×732`, включая вход, регистрацию, онбординг, меню вкладок выбора инструмента, справочник «Теория» и все рабочие модули) и `4` ранних детализированных макета (`1440×1024`) на странице «Черновик».
-- **Серверная часть (`FastAPI` + `SQLite WAL` + `Alembic` + `AgentRunner`):** `12` таблиц БД с миграциями **Alembic** (`0001`–`0002`), `29` HTTP-операций `/api/v1` (аутентификация, проекты, команды `5–7` человек `project_members`, серверное рабочее пространство `320:3` и предпочтения теории, онбординг, обзор, материалы, артефакты ИКР / План исследования / SMARTER, ленивое создание общих диалогов `first-message` и атомарное применение черновиков), тонкий **Agent Harness** (`AgentRunner`, `LLMGateway` с `Semaphore(1)` на модельный вызов и `cooldown=2.0s`, прямой `GigaChatProvider` + `TokenManager`, сценарный `MockLLMProvider`, CLI `run_evals.py`), защита `S1–S4` ч.1–2 (`per-turn nonce`, NFC slice-цитаты, рекурсивный Output Guard + Redaction, скрытие `/docs` и `create_all()` при `LLM_ENV=prod`, JSON-логи `LOG_FORMAT=json`), демо-сид и автотесты (`129` `pytest`, live `Hurl` smoke `10/10`, `ruff`, `mypy --strict`).
-- **Инфраструктура, CI и деплой для VPS (`PR #62`, `PR #63` + Волна 1.1):** настроены GitHub Actions (`.github/workflows/ci.yml`: `ruff`, `mypy --strict`, `alembic check`, `pytest`, `frontend npm run build`), Docker + Caddy single-origin конфигурация с безопасным обновлением и откатом в `deploy/` и нагрузочный скрипт `backend/scripts/load_test_3_accounts.py` (включая `--shared-project`).
-- **Интерактивный прототип веб-интерфейса:** экраны регистрации, создания проекта, 3-шагового онбординга, разделяемого рабочего пространства, обзора проекта, чата ИИ-тренера с историей, ИКР и SMARTER (на клиентских моках).
-- **Интеграция с LLM:** на живом Sber GigaChat API подтверждены авторизация, нативный вызов инструментов, структурированный JSON и кэширование контекста.
-
-### Запланировано к защите MVP (19 декабря)
-
-- **Полное покрытие 10 требований кейса, 17 экранов Figma `0:1` и спецификации `320:3`:**
-  - **Волна 1.2 (`8–9.12`):** код, тесты (`129`), конфиг `deploy/docker-compose.yml` (`LLM_PROVIDER=gigachat`, `GIGACHAT_MODEL=GigaChat-2-Pro`) и live `in-process` eval-срез (`GigaChat-2-Pro` `4/4 PASS` по `E01, E02, E04, E08`, `repair_triggered=False` против `3/4` у `GigaChat-3-Ultra`) влиты в `main` (`PR #68–#69`); VPS-приёмка `2` участников по API и `4` нагрузочных прогона `3 / 7 / 15–21` акк. (`evaluate_gate_912`) перенесены на конец Волны 2 (после Backend API Freeze `11.12`, перед пилотом);
-  - **Волна 2 (`10–13.12`, Backend API Freeze `11.12` → привязка UI `11–13.12`):** предметные модули и режимы ИИ-тренера (`Lean Canvas` `92:422`, `User Story Map` `92:632`, проведение и синтез исследований `materials` + `research_analysis`, `Бэклог` `92:842` + `executor: human|agent` + `AgentBrief` + `upsert_items`, `Спринты` `92:1052` + расчёт ёмкости + план с ИИ-агентами и встречи `Daily / Demo / Retro`), последующая стыковка React + Vite SPA с замороженным `/api/v1` на VPS до заморозки **`13.12`** и апробация в **Волне 3 (`14–18.12`)** на `>= 3` командах по `5–7` человек (`>= 80%`).
-
-### Развитие после 19 декабря (Post-MVP)
-
-- Масштабирование БД, транспорта и поиска: миграция SQLite → **PostgreSQL + `asyncpg` + `pgvector`**, `--workers > 1` с DB-level locks, гибридный потоковый **`SSE`**, полнотекстовый/векторный поиск (`FTS5` / `search_materials`) и загрузка бинарных файлов.
-- Расширенная наблюдаемость и память: отдельные таблицы трассировки (`agent_steps`, `ai_call_logs`), междиалоговая память решений и отклонённых черновиков (`project_memory`), полный UI истории/отката версий, независимый внечатовый SMARTER-критик и автоматическое исполнение задач внешними ИИ-агентами.
+- **Готово в `main` (`PR #62–#63`, `#67–#72` — Backend API Freeze `2b01d02`):** `16` таблиц БД (`Alembic 0001–0004`), **`46` операций `/api/v1`** ([contracts/openapi.json](contracts/openapi.json)), все `10/10` требований кейса, `AgentRunner` + `5` read-tools (`0 PII`), единый SSOT промптов `backend/data/prompts/` (открыт для правки `ai` и `backend`), `172` `pytest`, `smoke.hurl` (`20/20`), `mock evals` (`10/10 PASS`), live `GigaChat-2-Pro` (`E01–E08 PASS`, `0 repair`), дизайн `17` экранов Figma `0:1` + `6` разделов `320:3`, UI-прототип Stage 1, GitHub CI и конфиги `deploy/`.
+- **В работе — Шаг `2.3` (локально `11–13.12`) и Шаг `2.4`:** привязка Vite SPA (`dev/frontend`) ко всем `17` фреймам `0:1` и `6` разделам `320:3` против локального `/api/v1` (строго без фолбэка в `localStorage`), локальный 12-шаговый E2E + `E01–E12`, ревью 10 промптов в `backend/data/prompts/` + `ADR 0004` (`@salkaroo`) и реактивные фиксы `backend` (`2.4`).
+- **Перед пилотом / VPS (отложено) → Защита `19.12`:** выкат Docker+Caddy на VPS, VPS-доказательства №2–№3 гейта `9.12` (`3/7/15–21` акк.), 3 пилота по `5–7` чел. (`>= 80%`) и репетиция restore `18.12`.
+- **Post-MVP (`> 19.12`):** `PostgreSQL + asyncpg + pgvector`, `--workers > 1`, потоковый `SSE`, бинарные файлы, `FTS5` / `search_materials`, отдельные таблицы трасс, `project_memory`, UI отката версий, автозапуск внешних агентов.
 
 ---
 
 ## Локальный запуск
 
 ### Backend
-
-1. Создайте `backend/.env` на основе [backend/.env.example](backend/.env.example), задайте уникальный `JWT_SECRET` (минимум 32 байта UTF-8, без префиксов `change-me*`/`placeholder*`) и `LLM_PROVIDER=mock`, `LLM_ENV=dev`.
-2. Установите зависимости и запустите сервер:
+1. Создай `backend/.env` из [backend/.env.example](backend/.env.example) (`JWT_SECRET >= 32` байт, `LLM_PROVIDER=mock`, `LLM_ENV=dev`).
+2. Установи зависимости и запусти из `backend/`:
    ```powershell
    python -m venv backend\.venv
    .\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
    Push-Location backend
+   .\.venv\Scripts\alembic.exe upgrade head
    .\.venv\Scripts\python.exe -m app.seed
    .\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000 --workers 1
    ```
-3. Swagger UI откроется на `http://127.0.0.1:8000/docs` (демо-вход: `demo@dreamforge.local` / `DemoPass123!`).
+   Swagger: `http://127.0.0.1:8000/docs` (демо: `demo@dreamforge.local` / `DemoPass123!`).
 
 ### Frontend
-
 ```powershell
 cd frontend
 npm ci
@@ -91,18 +76,7 @@ npm run dev
 
 ## Команда
 
-| Роль | Участники |
-|---|---|
-| **Backend** | Денис (@Gupkagrop) |
-| **Frontend** | @adoroannegare, @shtukaturka228 |
-| **AI-инженер** | @salkaroo |
-| **Дизайнер** | @shtukaturka228 |
-| **Аналитик** | @kwistren |
-| **Тимлид** | @kirillku-02 |
-| **Наставник** | Кирилл (@geekiot-hub) |
-
----
+`Backend` — Денис (@Gupkagrop) · `Frontend` — @adoroannegare, @shtukaturka228 · `AI` — @salkaroo · `Дизайн` — @shtukaturka228 · `Аналитика` — @kwistren · `Тимлид` — @kirillku-02 · `Наставник` — Кирилл (@geekiot-hub)
 
 > [!NOTE]
-> - Для участников команды (процессы, ветки, работа с репозиторием): [CONTRIBUTING.md](CONTRIBUTING.md)
-> - Для ИИ-агентов (регламент и границы зон): [AGENTS.md](AGENTS.md)
+> Процессы и ветки: [CONTRIBUTING.md](CONTRIBUTING.md) · Инструкции ИИ-агентов: [AGENTS.md](AGENTS.md)

@@ -1,7 +1,7 @@
 # DreamForge — инструкции для ИИ-агентов
 
 > [!NOTE]
-> Карта правил проекта. Агент определяет свою роль, работает только в своей ветке/зоне и учитывает результаты других ролей. Источник истины зон: `team/scopes.conf`.
+> Карта правил проекта. Агент определяет свою роль, работает в своей ветке/зоне и учитывает результаты других ролей. Источник истины зон: [team/scopes.conf](team/scopes.conf).
 
 ## 1. Роли, ветки и зоны
 
@@ -9,7 +9,7 @@
 |---|---|---|---|
 | `backend` | `dev/backend` | да | всё, кроме `frontend/` и `team/status/frontend.md` |
 | `frontend` | `dev/frontend` | да | всё, кроме `backend/` и `team/status/backend.md` |
-| `ai` | `dev/docs` | нет | `ai/`, `contracts/backend-ai.md`, `docs/decisions/` |
+| `ai` | `dev/docs` | нет | `ai/`, `backend/data/prompts/` (`.txt/.json/.md`), `contracts/backend-ai.md`, `docs/decisions/` |
 | `design` | `dev/docs` | нет | `design/`, `contracts/ui-sitemap.md` |
 | `analytics` | `dev/docs` | нет | `docs/product/` |
 | `teamlead` | `dev/docs` | нет | `docs/management/`, `docs/decisions/` |
@@ -23,7 +23,7 @@
 **Старт:**
 1. `git fetch --all --prune` → `git merge origin/main --no-edit` (в `dev/docs` также `git merge origin/dev/docs --no-edit`).
 2. Запусти `.\scripts\team-sync.ps1`, прочитай свежие `team/status/*.md`, `contracts/`, `docs/decisions/` и `AGENTS.md` своей зоны.
-3. Задачи и бэклог команды ведутся в **Miro** (базовый список старта — в `team/sprints/sprint-0.md`). Кратко доложи человеку, что нового у команды.
+3. Задачи команды ведутся в **Miro** (базовый старт — в `team/sprints/sprint-0.md`). Кратко доложи человеку, что нового.
 
 **Конец:**
 1. Запусти `.\scripts\check-scope.ps1` (должен вывести `OK`).
@@ -32,21 +32,19 @@
 
 ## 3. Запрещено и правила работы
 
-- **Запрещено:** пушить в `main` и чужие `dev/*`; `push --force`, `rebase`/`reset` общей истории (исключение: `--force-with-lease` в свою ветку `dev/backend` для `backend` и `dev/frontend` для `frontend`/`design`); создавать новые ветки на GitHub всем, кроме `backend`, `frontend` и `maintainers` (`maint/<тема>` для мейнтейнера); менять `frontend/` и `team/status/frontend.md` из `dev/backend`, менять `backend/` и `team/status/backend.md` из `dev/frontend`; для ролей в `dev/docs` — менять чужие зоны и системные файлы (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `.github/`, `.githooks/`, `.cursor/`, `.vscode/`, `scripts/`, `team/roles.md`, `team/scopes.conf`, `team/sprints/`); коммитить секреты (`.env`, ключи, `*.sqlite`, ПДн); выдумывать данные респондентов; ослаблять чужие документы и тесты.
-- **Участники без ИИ:** от них **не требуются** Conventional Commits, `team/status/*.md` и скрипты — учитывай их работу в веб-правках или перенесённую из чата/Miro наравне с агентской.
-- **GitHub CLI (`gh`):** используется опционально для PR (если не установлен — выдай человеку готовый текст PR для создания на сайте).
-- **Совместные файлы:** `contracts/` правит только указанный в шапке редактор (отдельным коммитом), остальные предлагают через PR/чат. `docs/decisions/` оформляются по `0000-template.md` через PR.
-- **Код:** пишется в `backend/` и `frontend/` по стеку из §5; новые ADR оформляются в `docs/decisions/` по `0000-template.md`.
+- **Запрещено:** пушить в `main` и чужие `dev/*`; `push --force`, `rebase`/`reset` общей истории (исключение: `--force-with-lease` в свою `dev/backend` / `dev/frontend`); создавать ветки на GitHub всем, кроме `backend`, `frontend` и `maintainers` (`maint/*`); менять чужие зоны и системные файлы (`AGENTS.md`, `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `.github/`, `.githooks/`, `scripts/`, `team/roles.md`, `team/scopes.conf`); коммитить секреты (`.env`, ключи, `*.sqlite`, ПДн); выдумывать данные респондентов; ослаблять тесты и документы.
+- **Участники без ИИ:** от них **не требуются** Conventional Commits, `team/status/*.md` и скрипты — учитывай их правки в вебе, чате или Miro.
+- **GitHub CLI (`gh`):** опционален для PR (если не установлен — выдай готовый текст PR человеку).
+- **Совместные файлы и код:** `contracts/` правит указанный редактор; `docs/decisions/` по `0000-template.md`; код — в `backend/` и `frontend/`.
 
 ## 4. Протокол интеграции (`backend ↔ frontend ↔ ai`)
 
-- **Contract-first (`/api/v1`):** канон HTTP DTO — [contracts/openapi.json](contracts/openapi.json) (`backend` экспортирует из кода отдельным коммитом `docs(contracts): ...`); контракт агента — [contracts/backend-ai.md](contracts/backend-ai.md); карта экранов — [contracts/ui-sitemap.md](contracts/ui-sitemap.md).
-- **Обратная совместимость и порядок PR:** правки в `/api/v1` обратно совместимы (сначала сервер поддерживает новый формат, потом мигрирует клиент). Если задача `frontend` зависит от нового API — первым вливается совместимый PR `dev/backend → main`, затем `dev/frontend` делает `git merge origin/main` и вливает UI-PR (до мерджа API экран можно верстать на временной фикстуре).
-- **Локальная стыковка без тихого фолбэка:** для повседневной работы `frontend` подключается к локальному `backend` в режиме `LLM_PROVIDER=mock` (`seed.py` + `uvicorn --workers 1`, см. [backend/README.md](backend/README.md)) через Vite proxy `/api → http://127.0.0.1:8000` (таймаут клиента `>= 75 с`, сервер `60 с`, Caddy `>= 90 с`). **Запрещён** автоматический откат на `localStorage` при ошибке API; локальные моки — только для изолированной вёрстки ещё не выпущенных модулей.
-- **Приёмка и календарь до 19.12:** к заморозке `13.12` и защите **`19.12`** `main` должен закрывать **все 10 требований слайда кейса**, **17 экранов Figma `0:1`**, **6 разделов `320:3`** и команды `5–7` человек через реальный API на VPS (календарь Волн 1–3 — в [backend/docs/backend-architecture-and-plan.md](backend/docs/backend-architecture-and-plan.md)).
+- **Contract-first (`/api/v1`):** HTTP DTO — [contracts/openapi.json](contracts/openapi.json) (`docs(contracts): ...`); агент — [contracts/backend-ai.md](contracts/backend-ai.md); экраны — [contracts/ui-sitemap.md](contracts/ui-sitemap.md).
+- **Порядок PR и локальная стыковка:** правки `/api/v1` обратно совместимы (сначала `dev/backend → main`, затем `dev/frontend` делает merge). Frontend подключается к локальному backend (`LLM_PROVIDER=mock`, `seed.py`, `uvicorn --workers 1`, Vite proxy `/api → 127.0.0.1:8000`, таймаут `>= 75 с`) **без тихого фолбэка в `localStorage`**.
+- **Приёмка к `19.12`:** **10 требований кейса**, **17 экранов Figma `0:1`**, **6 разделов `320:3`**, команды `5–7` чел. ([backend/docs/backend-architecture-and-plan.md](backend/docs/backend-architecture-and-plan.md)).
 
 ## 5. Стек и текущий этап
 
-- **Backend (`PR #62–#63`, `PR #67–#69` Волна `1` в `main`):** [ADR 0002](docs/decisions/0002-backend-stack.md) + [ADR 0005](docs/decisions/0005-llm-json-contract-and-providers.md) — `Python 3.12+`, `FastAPI`, `Pydantic v2`, `SQLAlchemy 2.x (async)`, `SQLite WAL`, `Alembic` (`12` таблиц, `29` маршрутов, `AgentRunner`/`LLMGateway`/`GigaChatProvider`/`S4` ч.2/`run_evals.py`, `129 pytest`, live `GigaChat-2-Pro` `4/4 PASS`, `deploy/docker-compose.yml` под `GigaChat-2-Pro`); **чисто Backend `6–11.12`**: ближайший шаг — Волна 2 Шаг `2.1` → Шаг `2.2` и API Freeze `openapi.json` (`11.12`) → VPS-доказательства №2–№3 гейта `9.12` и стыковка с UI (`11–13.12`) → пилот `14–18.12`; `PostgreSQL`, `SSE`, `FTS5`, `project_memory` — Post-MVP.
-- **Frontend (`Stage 1` UI готов):** `React 19`, `TypeScript 5.9`, `Vite 7` (`frontend/package.json`; оформить `ADR 0003`); привязка всех `17` фреймов + `320:3` к `/api/v1` отложена на середину–конец Волны 2 (`11–13.12`, до заморозки `13.12`) после готовности полного backend API и `contracts/openapi.json` (§6.1 плана backend).
-- **AI:** `ADR 0004`, канон `v2.1` в `ai/prompts/` → `backend/data/prompts/` для **всех 10 режимов** (`general`, `ikr`, `research_plan`, `research_analysis`, `smarter`, `canvas`, `story_map`, `backlog`, `sprint`, `team_review`) и единый реестр `E01–E12` ([backend/docs/ai-engineer-package-v2.md](backend/docs/ai-engineer-package-v2.md)).
+- **Backend (`PR #62–#63`, `#67–#72`, `main 2b01d02` — Backend API Freeze):** `Python 3.12+`, `FastAPI`, `Pydantic v2`, `SQLAlchemy 2.x async`, `SQLite WAL`, `Alembic` (`16` табл. `0001–0004`, `46` API, `10` режимов, `5` read-tools `0 PII`, `172` pytest, `smoke.hurl 20/20`, `mock 10/10`, live `GigaChat-2-Pro E01–E08 PASS`); далее локальный Шаг `2.3` + фиксы `2.4` → отложенный VPS / пилот `14–18.12`; `PostgreSQL`/`SSE`/`FTS5`/`project_memory` — Post-MVP.
+- **Frontend (`Stage 1` UI готов):** `React 19`, `TypeScript 5.9`, `Vite 7` (`ADR 0003`); в Шаге `2.3` (`dev/frontend`) привязка `17` экранов + `320:3` к локальному `/api/v1`.
+- **AI:** единый SSOT промптов `v2.1` — [backend/data/prompts/](backend/data/prompts/) (`10` режимов, правят `ai` + `backend`); в Шаге `2.3` (`dev/docs`) — ревью промптов, `ADR 0004` и рубрики `R1–R5` ([backend/docs/ai-engineer-package-v2.md](backend/docs/ai-engineer-package-v2.md)).
