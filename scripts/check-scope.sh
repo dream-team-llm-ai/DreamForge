@@ -157,7 +157,7 @@ for f in "${FILES[@]}"; do
       ;;
   esac
 
-  # 3. Запрет кода в некодовой ветке (dev/docs)
+  # 3. Запрет кода в некодовой ветке (dev/docs) и строго .txt/.json/.md в backend/data/prompts/
   case "$ROLE" in
     docs)
       ext="${base##*.}"
@@ -165,9 +165,19 @@ for f in "${FILES[@]}"; do
       if [ "$base" = "$ext" ]; then
         CODE_VIOLATIONS+=("$f")
       else
-        case "$ext_lower" in
-          md|txt|csv|json|yaml|yml|png|jpg|jpeg|webp|svg|pdf|fig|drawio|excalidraw|docx|pptx|xlsx) ;;
-          *) CODE_VIOLATIONS+=("$f") ;;
+        case "$f" in
+          backend/data/prompts/*)
+            case "$ext_lower" in
+              txt|json|md) ;;
+              *) CODE_VIOLATIONS+=("$f") ;;
+            esac
+            ;;
+          *)
+            case "$ext_lower" in
+              md|txt|csv|json|yaml|yml|png|jpg|jpeg|webp|svg|pdf|fig|drawio|excalidraw|docx|pptx|xlsx) ;;
+              *) CODE_VIOLATIONS+=("$f") ;;
+            esac
+            ;;
         esac
       fi
       ;;
@@ -192,7 +202,7 @@ if [ "${#SECRET_VIOLATIONS[@]}" -gt 0 ]; then
   FAIL=1
 fi
 if [ "${#CODE_VIOLATIONS[@]}" -gt 0 ]; then
-  echo "scope-guard: В ветке dev/docs запрещён код — разрешены только документы, промпты и макеты; код пишется только в dev/backend и dev/frontend."
+  echo "scope-guard: В ветке dev/docs запрещён код — разрешены только документы, промпты (в backend/data/prompts/ — только .txt/.json/.md) и макеты; код пишется только в dev/backend и dev/frontend."
   printf '  - %s\n' "${CODE_VIOLATIONS[@]}"
   FAIL=1
 fi
