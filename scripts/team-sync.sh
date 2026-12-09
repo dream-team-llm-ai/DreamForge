@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Показывает, что нового сделали другие роли, что пришло в main, контракты, ADR и открытые PR (задачи — в Miro).
 set -u
-BRANCHES=(backend frontend docs)
+BRANCHES=(backend frontend ai docs)
 git fetch --all --prune --quiet || true
 CURRENT="$(git branch --show-current)"
 echo "=== Текущая ветка: $CURRENT ==="
@@ -20,7 +20,7 @@ for r in "${BRANCHES[@]}"; do
   git log --oneline --no-merges "origin/main..origin/$b" | head -n 15
   git diff --stat "origin/main...origin/$b" | tail -n 15
   if [ "$r" = "docs" ]; then
-    for role in ai design analytics teamlead; do
+    for role in design analytics teamlead; do
       echo "--- Последние записи team/status/$role.md (ветка $b) ---"
       git show "origin/$b:team/status/$role.md" 2>/dev/null | tail -n 20
       echo

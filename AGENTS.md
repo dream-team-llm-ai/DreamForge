@@ -9,7 +9,7 @@
 |---|---|---|---|
 | `backend` | `dev/backend` | да | всё, кроме `frontend/` и `team/status/frontend.md` |
 | `frontend` | `dev/frontend` | да | всё, кроме `backend/` и `team/status/backend.md` |
-| `ai` | `dev/docs` | нет | `ai/`, `backend/data/prompts/` (`.txt/.json/.md`), `contracts/backend-ai.md`, `docs/decisions/` |
+| `ai` | `dev/ai` | нет | `ai/`, `backend/data/prompts/` (`.txt/.json/.md`), `contracts/backend-ai.md`, `docs/decisions/` |
 | `design` | `dev/docs` | нет | `design/`, `contracts/ui-sitemap.md` |
 | `analytics` | `dev/docs` | нет | `docs/product/` |
 | `teamlead` | `dev/docs` | нет | `docs/management/`, `docs/decisions/` |
@@ -21,7 +21,7 @@
 ## 2. Старт и конец сессии
 
 **Старт:**
-1. `git fetch --all --prune` → `git merge origin/main --no-edit` (в `dev/docs` также `git merge origin/dev/docs --no-edit`).
+1. `git fetch --all --prune` → `git merge origin/main --no-edit` (в `dev/docs` и `dev/ai` также `git merge origin/<ветка> --no-edit`).
 2. Запусти `.\scripts\team-sync.ps1`, прочитай свежие `team/status/*.md`, `contracts/`, `docs/decisions/` и `AGENTS.md` своей зоны.
 3. Задачи команды ведутся в **Miro** (базовый старт — в `team/sprints/sprint-0.md`). Кратко доложи человеку, что нового.
 
@@ -47,4 +47,4 @@
 
 - **Backend (`PR #62–#63`, `#67–#72`, `main 2b01d02` — Backend API Freeze):** `Python 3.12+`, `FastAPI`, `Pydantic v2`, `SQLAlchemy 2.x async`, `SQLite WAL`, `Alembic` (`16` табл. `0001–0004`, `46` API, `10` режимов, `5` read-tools `0 PII`, `172` pytest, `smoke.hurl 20/20`, `mock 10/10`, live `GigaChat-2-Pro E01–E08 PASS`); далее локальный Шаг `2.3` + фиксы `2.4` → отложенный VPS / пилот `14–18.12`; `PostgreSQL`/`SSE`/`FTS5`/`project_memory` — Post-MVP.
 - **Frontend (`Stage 1` UI готов):** `React 19`, `TypeScript 5.9`, `Vite 7` (`ADR 0003`); в Шаге `2.3` (`dev/frontend`) привязка `17` экранов + `320:3` к локальному `/api/v1`.
-- **AI:** единый SSOT промптов `v2.1` — [backend/data/prompts/](backend/data/prompts/) (`10` режимов, правят `ai` + `backend`); в Шаге `2.3` (`dev/docs`) — ревью промптов, `ADR 0004` и рубрики `R1–R5` ([backend/docs/ai-engineer-package-v2.md](backend/docs/ai-engineer-package-v2.md)).
+- **AI:** единый SSOT промптов `v2.1` — [backend/data/prompts/](backend/data/prompts/) (`10` режимов, правят `ai` + `backend`); в Шаге `2.3` (`dev/ai`) — ревью промптов, `ADR 0004` и рубрики `R1–R5` ([backend/docs/ai-engineer-package-v2.md](backend/docs/ai-engineer-package-v2.md)).
