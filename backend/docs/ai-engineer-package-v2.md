@@ -247,6 +247,6 @@
 
 ## 7. Статус согласования (`9.12 → 14.12 Freeze → 19.12`)
 
-1. **`backend` + `ai` (`@salkaroo`, ветка `dev/ai`):** канон v2.1 по всем `10` режимам ведётся напрямую в `backend/data/prompts/` (SSOT); в Шаге `2.3` (до объединения с `frontend`) `@salkaroo` ревьюит `10` промптов, оформляет `ADR 0004` и оценивает `R1–R5` (условное расширение `product_concept`/`research_title` ждёт ОК дизайна и фронта до `14.12`).
-2. **`design` (`@shtukaturka228`) + `frontend` (`@adoroannegare`):** закрывают 3 компактных потока и 2 кейса `320:3`, решают размещение `product_concept`/`research_title`, затем в Шаге `2.4` (до `14.12` Freeze) подключают Vite SPA к локальному `/api/v1` без фолбэка в `localStorage` и передают замечания backend.
+1. **`backend` + `ai` (`@salkaroo`, ветка `dev/ai`):** канон v2.1 по всем `10` режимам ведётся напрямую в `backend/data/prompts/` (SSOT); в Шаге `2.3` (до объединения с `frontend`) `@salkaroo` ревьюит `10` промптов, оформляет `ADR 0004` и оценивает `R1–R5` (условное расширение `research_title` + `confirmed_ikr` ждёт ОК дизайна и фронта до `14.12`; `product_concept` отсечён).
+2. **`design` (`@shtukaturka228`) + `frontend` (`@adoroannegare`):** закрывают 3 компактных потока и 2 кейса `320:3`, подтверждают размещение 1 поля `research_title` (`92:212`), затем в Шаге `2.4` (до `14.12` Freeze) подключают Vite SPA к локальному `/api/v1` без фолбэка в `localStorage` и передают замечания backend.
 3. **`analytics` + `teamlead` (`@kwistren`, `@kirillku-02`):** ведут задачи и риски в Miro, готовят `>= 3` команды по `5–7` чел. и протокол 3 метрик (`>= 80%`) к пилоту `14–18.12`, утверждают `ADR 0005`.

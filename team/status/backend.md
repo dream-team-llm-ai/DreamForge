@@ -346,3 +346,8 @@
 ## 2026-12-09 (очистка плана бэкенда до задач роли `backend`) — `dev/backend` — Agent: Antigravity (оператор: @Gupkagrop)
 - Сделано: в [`backend-architecture-and-plan.md`](../../backend/docs/backend-architecture-and-plan.md) убраны задачи `frontend`, `ai`, `design`, `analytics` и `teamlead` — оставлены строго задачи роли `backend` (Шаги `2.3` до объединения, `2.4` фиксы до `14.12` Feature Freeze, выкат/нагрузка VPS и restore `14–18.12`, техподдержка `19.12` и бэклог Post-MVP).
 - Дальше: Шаг `2.3` (приёмка PR из `dev/ai`, локальный стенд, условный `IKR/Research`) → Шаг `2.4` до `14.12`.
+
+## 2026-12-09 (maint: отсечён `ikr.data.product_concept`, оставлены `research_title` + `confirmed_ikr`) — `maint/drop-product-concept-scope` — Agent: Antigravity (оператор: @Gupkagrop)
+- Сделано: в [`backend-architecture-and-plan.md`](../../backend/docs/backend-architecture-and-plan.md), [`ai-engineer-package-v2.md`](../../backend/docs/ai-engineer-package-v2.md), [`ai/AGENTS.md`](../../ai/AGENTS.md), [`design/AGENTS.md`](../../design/AGENTS.md) и [`frontend/AGENTS.md`](../../frontend/AGENTS.md) отсечена 7-польная карточка `ikr.data.product_concept` на `1:708` (дубль `Lean Canvas 92:422`); оставлен условный микро-PR только под `research_plan.data.research_title` (`92:212`) и серверный снимок существующих полей ИКР (`confirmed_ikr`) в `mode=research_plan`.
+- Нужно от других: **`@shtukaturka228`** + **`@adoroannegare`** — короткое «ОК / откладываем» только по 1 полю `research_title` (`92:212`) до `14.12`.
+- Дальше: Шаг `2.3` (приёмка `dev/ai`, стенд, решение по `research_title`) → Шаг `2.4` до `14.12`.
