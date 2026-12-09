@@ -7,9 +7,9 @@
 |---|---|---|---|---|---|
 | backend | код | `dev/backend` | `backend` | всё, кроме `frontend/` и `team/status/frontend.md` | Денис (@Gupkagrop) |
 | frontend | код | `dev/frontend` | `frontend` | всё, кроме `backend/` и `team/status/backend.md` | @adoroannegare, @shtukaturka228 |
-| ai | документы | `dev/docs` (общая, опц.) | `ai` | `ai/`, `backend/data/prompts/` (`.txt/.json/.md`), `contracts/backend-ai.md`, `docs/decisions/` | @salkaroo |
+| ai | документы | `dev/ai` | `ai` | `ai/`, `backend/data/prompts/` (`.txt/.json/.md`), `contracts/backend-ai.md`, `docs/decisions/` | @salkaroo |
 | design | документы | `dev/docs` (общая, опц.) | `design` | `design/`, `contracts/ui-sitemap.md` | @shtukaturka228 |
 | analytics | документы | `dev/docs` (общая, опц.) | `analytics` | `docs/product/` | @kwistren |
 | teamlead | документы | `dev/docs` (общая, опц.) | `teamlead` | `docs/management/`, `docs/decisions/` | @kirillku-02 |
 
-Мейнтейнер: Денис (@Gupkagrop, команда `maintainers`). Наставник команды: Кирилл (@geekiot-hub, внешний коллаборатор с правами `triage`). Команды `backend` и `frontend` имеют права **`maintain`** (максимальные права разработчика: PR и merge, создание/удаление feature-веток, `--force-with-lease` в свою `dev/<роль>`, Actions, релизы, деплои — при жёстком запрете менять чужую зону `frontend/` / `backend/` через `scope-guard`, в том числе с произвольных веток); команды документов (`ai`, `design`, `analytics`, `teamlead`) имеют `write` (`push`) и работают в `dev/docs` (создание веток закрыто ruleset `restrict-branch-creation`). Задачи команды ведутся в Miro.
+Мейнтейнер: Денис (@Gupkagrop, команда `maintainers`). Наставник команды: Кирилл (@geekiot-hub, внешний коллаборатор с правами `triage`). Команды `backend` и `frontend` имеют права **`maintain`** (максимальные права разработчика: PR и merge, создание/удаление feature-веток, `--force-with-lease` в свою `dev/<роль>`, Actions, релизы, деплои — при жёстком запрете менять чужую зону `frontend/` / `backend/` через `scope-guard`, в том числе с произвольных веток); роль `ai` работает в отдельной ветке `dev/ai` (`write` / `push`), остальные команды документов (`design`, `analytics`, `teamlead`) имеют `write` (`push`) и работают в `dev/docs` (создание веток закрыто ruleset `restrict-branch-creation`). Задачи команды ведутся в Miro.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Проверяет зону роли (team/scopes.conf), запрет секретов, лимит размера (10 МБ) и запрет кода в dev/docs.
+# Проверяет зону роли (team/scopes.conf), запрет секретов, лимит размера (10 МБ) и запрет кода в dev/ai и dev/docs.
 # Режимы:
 #   --staged          только проиндексированные файлы (для .githooks/pre-commit)
 #   --committed [BASE] только коммиты ветки относительно BASE (по умолчанию origin/main; так работает в CI)
@@ -42,7 +42,8 @@ case "$BRANCH" in
     case "${ACTOR_LOGIN:-}" in
       adoroannegare|shtukaturka228) ROLE="frontend" ;;
       Gupkagrop) ROLE="backend" ;;
-      salkaroo|kwistren|kirillku-02) ROLE="docs" ;;
+      salkaroo) ROLE="ai" ;;
+      kwistren|kirillku-02) ROLE="docs" ;;
       *)
         echo "scope-guard: ветка '$BRANCH' не является dev/<роль> — проверяем только секреты и лимит размера."
         ;;
@@ -157,9 +158,9 @@ for f in "${FILES[@]}"; do
       ;;
   esac
 
-  # 3. Запрет кода в некодовой ветке (dev/docs) и строго .txt/.json/.md в backend/data/prompts/
+  # 3. Запрет кода в некодовых ветках (dev/ai, dev/docs) и строго .txt/.json/.md в backend/data/prompts/
   case "$ROLE" in
-    docs)
+    ai|docs)
       ext="${base##*.}"
       ext_lower="${ext,,}"
       if [ "$base" = "$ext" ]; then
@@ -202,7 +203,7 @@ if [ "${#SECRET_VIOLATIONS[@]}" -gt 0 ]; then
   FAIL=1
 fi
 if [ "${#CODE_VIOLATIONS[@]}" -gt 0 ]; then
-  echo "scope-guard: В ветке dev/docs запрещён код — разрешены только документы, промпты (в backend/data/prompts/ — только .txt/.json/.md) и макеты; код пишется только в dev/backend и dev/frontend."
+  echo "scope-guard: В ветке dev/$ROLE запрещён код — разрешены только документы, промпты (в backend/data/prompts/ — только .txt/.json/.md) и макеты; код пишется только в dev/backend и dev/frontend."
   printf '  - %s\n' "${CODE_VIOLATIONS[@]}"
   FAIL=1
 fi

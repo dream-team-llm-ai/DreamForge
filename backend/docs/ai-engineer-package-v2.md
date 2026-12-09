@@ -1,7 +1,7 @@
 # УНЦ ИИ 5 — ИИ-тренер (DreamForge): пакет AI-инженера (v2)
 
 > [!NOTE]
-> Спецификация ИИ-агента, согласованная `backend` (`@Gupkagrop`) и `ai` (`@salkaroo`), под полный объём защиты **19.12.2026** (**10 требований кейса**, **17 экранов `0:1`**, **6 разделов `320:3`**, команды `5–7` чел.). Канон промптов v2.1 ведётся напрямую в [backend/data/prompts/](../data/prompts/) (`dev/backend` и `dev/docs`). Базовые решения: [ADR 0002](../../docs/decisions/0002-backend-stack.md), [ADR 0005](../../docs/decisions/0005-llm-json-contract-and-providers.md), [contracts/backend-ai.md](../../contracts/backend-ai.md).
+> Спецификация ИИ-агента, согласованная `backend` (`@Gupkagrop`) и `ai` (`@salkaroo`), под полный объём защиты **19.12.2026** (**10 требований кейса**, **17 экранов `0:1`**, **6 разделов `320:3`**, команды `5–7` чел.). Канон промптов v2.1 ведётся напрямую в [backend/data/prompts/](../data/prompts/) (`dev/backend` и `dev/ai`). Базовые решения: [ADR 0002](../../docs/decisions/0002-backend-stack.md), [ADR 0005](../../docs/decisions/0005-llm-json-contract-and-providers.md), [contracts/backend-ai.md](../../contracts/backend-ai.md).
 
 ---
 
