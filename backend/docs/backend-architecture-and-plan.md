@@ -147,7 +147,7 @@ backend/
 ### Шаг `2.3` (`9–11.12`) — задачи `backend` до объединения с `frontend`
 1. **Приёмка и контрольный прогон промптов (`backend/data/prompts/`):** после входящего PR из `dev/ai` прогнать `pytest backend\tests\test_parser.py`, `run_evals.py --provider mock` (`E01–E12`) и live `GigaChat-2-Pro`, провести ревью и влить PR в `main`.
 2. **Локальный стенд для стыковки:** поддерживать воспроизводимый запуск (`backend/.env`, `alembic upgrade head` → `python -m app.seed` → `uvicorn --workers 1` на `127.0.0.1:8000`) и `smoke.hurl` (`20/20`).
-3. **Микро-PR `confirmed_ikr` (`mode=research_plan`):** передача снимка существующих подтверждённых полей ИКР (`{version, level_1_self_service, level_2_no_system, level_3_no_need, funnel_levels}`) из `artifacts(ikr)` строго в `messages[-1]` с `nonce`/S4 без сброса `messages[0]` (`0` миграций БД, `0` правок схем, API и UI; новые UI-поля `product_concept` и `research_title` отсечены).
+3. **Микро-PR `confirmed_ikr` (`mode=research_plan`) — ✅ Готово:** передача 5-ключевого снимка подтверждённых полей ИКР (`{version, level_1_self_service, level_2_no_system, level_3_no_need, funnel_levels}`) из `artifacts(ikr)` (`status in {"in_progress", "done"}`, непустой контент, строгие примитивы без `NaN`/мутации ORM) строго в `messages[-1]` с `nonce`/S4 и сжатием Шага 3 без сброса `messages[0]` (`0` миграций БД, `0` правок схем, API, промптов и UI; `product_concept` и `research_title` отсечены).
 
 ### Шаг `2.4` (до `14.12` Feature Freeze) — задачи `backend` при объединении с `frontend`
 1. **Реактивные фиксы `backend`:** точечные исправления расхождений DTO, статусов, краевой валидации, ошибок `404`/`409`/`429` и парсера/контекста по замечаниям смежных ролей.
