@@ -365,3 +365,11 @@
 - Изменены контракты/решения: HTTP-контракт [`contracts/openapi.json`](../../contracts/openapi.json) (`46` маршрутов) и `backend/data/prompts/*` не изменялись; в [`contracts/backend-ai.md`](../../contracts/backend-ai.md) и `ai/` правки не вносились.
 - Нужно от других: **`@salkaroo` (`ai`)** — при ревью `backend/data/prompts/research_plan-v2.txt` на ветке `dev/ai` опереться на передаваемый `confirmed_ikr` (`null` при неподтверждённом ИКР) в рамках PR по промптам и `ADR 0004`.
 - Дальше: Шаг `2.3` (ожидание PR `dev/ai` + поддержание локального стенда для стыковки) → Шаг `2.4` до `14.12`.
+
+## 2026-12-10 (Шаг 2.3: приёмка PR #79 и совмещённый прогон с `confirmed_ikr`) — `dev/backend` — Agent: Antigravity (оператор: @Gupkagrop)
+- Сделано:
+  - принят и влит в `main` (`8987816`) `PR #79` из `dev/ai` (промпты v2.1, `ADR 0004`, рубрики `R1–R5`), после чего `origin/main` слит в `dev/backend` (`f6c2cb7`, без конфликтов);
+  - пройден совмещённый контрольный прогон `confirmed_ikr` + промпты `PR #79`: `174 pytest` (вкл. проверку `16k` бюджета), `run_evals.py --provider mock` (`10/10 PASS`), live `GigaChat-2-Pro` `E01/E02/E04` (`3/3 PASS`, `E01/E04` `repair_triggered=False`, `E02` с `repair_triggered=True`);
+  - `0` миграций БД, `0` правок [`contracts/openapi.json`](../../contracts/openapi.json) и `backend/data/prompts/*`.
+- Нужно от других: **`@salkaroo` (`ai`)** — на следующем проходе по `backend/data/prompts/research_plan-v2.txt` перевести чтение ИКР с `get_artifact("ikr")` на серверный `confirmed_ikr` (`null` при неподтверждённом ИКР) для снижения частоты `repair_triggered` на `E02`.
+- Дальше: влив PR `dev/backend -> main` (`confirmed_ikr`) → Шаг `2.4` до `14.12`.
