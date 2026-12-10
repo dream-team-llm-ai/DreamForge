@@ -3130,6 +3130,7 @@ async def test_phase2_commit_rollback_stall_reconcile_and_s1_quota_cases(
             orig_begin = trainer_mod.begin_immediate
             stall_mode = "none"
             stall_release = asyncio.Event()
+            phase2_stalled = asyncio.Event()
             turn_begin_calls = 0
 
             @asynccontextmanager
@@ -3144,8 +3145,10 @@ async def test_phase2_commit_rollback_stall_reconcile_and_s1_quota_cases(
                         async with orig_begin(*args, **kwargs) as sess:
                             try:
                                 yield sess
+                                phase2_stalled.set()
                                 await stall_release.wait()
                             except BaseException:
+                                phase2_stalled.set()
                                 await stall_release.wait()
                                 raise
                         return
@@ -3176,8 +3179,8 @@ async def test_phase2_commit_rollback_stall_reconcile_and_s1_quota_cases(
             stall_mode = "stall_phase2_and_reconcile"
             turn_begin_calls = 0
             stall_release.clear()
+            phase2_stalled.clear()
             records.clear()
-            t0 = time.monotonic()
             with contextlib.suppress(asyncio.CancelledError):
                 post_task = asyncio.create_task(
                     client.post(
@@ -3190,7 +3193,8 @@ async def test_phase2_commit_rollback_stall_reconcile_and_s1_quota_cases(
                         },
                     )
                 )
-                await asyncio.sleep(0.08)
+                await asyncio.wait_for(phase2_stalled.wait(), timeout=5.0)
+                t0 = time.monotonic()
                 post_task.cancel()
                 await post_task
             early_elapsed = time.monotonic() - t0
