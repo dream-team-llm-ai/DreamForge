@@ -31,7 +31,8 @@
           "Перейти к ИКР"
         ],
         "cited_source_ids": [],
-        "draft": null
+        "draft": null,
+        "evidence_quotes": []
       }
     },
     {
@@ -68,8 +69,11 @@
           "summary": "Предложение для поля «Уровень 1»",
           "patch": {
             "level_1_self_service": "Сервис сам находит регулярные списания в CSV и показывает их пользователю."
-          }
-        }
+          },
+          "target_kind": "artifact",
+          "target_id": null
+        },
+        "evidence_quotes": []
       }
     },
     {
@@ -109,8 +113,11 @@
               "Когда вы в последний раз проверяли подписки по выписке?",
               "Как вы искали регулярные списания?"
             ]
-          }
-        }
+          },
+          "target_kind": "artifact",
+          "target_id": null
+        },
+        "evidence_quotes": []
       }
     },
     {
@@ -149,8 +156,11 @@
           "summary": "Предложение для поля «M — Измеримость»",
           "patch": {
             "measurable": "Найти не менее 90% известных подписок на размеченных тестовых выписках."
-          }
-        }
+          },
+          "target_kind": "artifact",
+          "target_id": null
+        },
+        "evidence_quotes": []
       }
     },
     {
@@ -181,7 +191,8 @@
         ],
         "quick_replies": [],
         "cited_source_ids": [],
-        "draft": null
+        "draft": null,
+        "evidence_quotes": []
       }
     },
     {
@@ -212,7 +223,8 @@
         ],
         "quick_replies": [],
         "cited_source_ids": [],
-        "draft": null
+        "draft": null,
+        "evidence_quotes": []
       }
     },
     {
@@ -253,8 +265,16 @@
             "goals": [
               "Выяснить, как студенты проверяют регулярные платежи."
             ]
+          },
+          "target_kind": "artifact",
+          "target_id": null
+        },
+        "evidence_quotes": [
+          {
+            "source_id": "M01",
+            "quote": "Синтетическая заметка: студент вручную открывает выписку для проверки подписок."
           }
-        }
+        ]
       }
     },
     {
@@ -305,14 +325,21 @@
                 "priority": "medium",
                 "status": "todo",
                 "epic": "Отчёт",
-                "assignee": "Backend",
                 "acceptance_criteria": [
                   "Итог равен сумме платежей по подпискам за выбранный месяц."
-                ]
+                ],
+                "id": null,
+                "assignee_user_id": null,
+                "executor": "human",
+                "executor_reason": "Команда уточняет формулу и критерии."
               }
-            ]
-          }
-        }
+            ],
+            "base_item_versions": {}
+          },
+          "target_kind": "backlog",
+          "target_id": null
+        },
+        "evidence_quotes": []
       }
     },
     {
@@ -320,7 +347,7 @@
       "optional": true,
       "input": {
         "mode": "sprint",
-        "active_field": "backlog_item_ids",
+        "active_field": null,
         "project": {
           "id": "prj_demo",
           "title": "Сканер подписок",
@@ -363,17 +390,28 @@
         "cited_source_ids": [],
         "draft": {
           "artifact_type": "sprint",
-          "scope": "field",
-          "target_field": "backlog_item_ids",
-          "target_label": "Задачи спринта",
+          "scope": "full",
+          "target_field": null,
+          "target_label": null,
           "summary": "Предложение для поля «Задачи спринта»",
           "patch": {
             "backlog_item_ids": [
               "tsk_A",
               "tsk_C"
-            ]
-          }
-        }
+            ],
+            "sprint_title": "Спринт 1",
+            "capacity_unit": "hours",
+            "capacity_limit": 6,
+            "team_availability": {
+              "members": [],
+              "reserve_hours": 0,
+              "notes": "Доступно 6 часов."
+            }
+          },
+          "target_kind": "sprint",
+          "target_id": null
+        },
+        "evidence_quotes": []
       }
     }
   ]
