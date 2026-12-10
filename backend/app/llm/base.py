@@ -146,6 +146,7 @@ class LLMRequest:
     current_artifact_data: dict[str, Any] = field(default_factory=dict)
     current_artifact_version: int = 0
     related_artifacts_summary: list[dict[str, Any]] = field(default_factory=list)
+    confirmed_ikr: dict[str, Any] | None = None
     history: list[dict[str, str]] = field(default_factory=list)
     project_title: str = ""
     project_description: str = ""

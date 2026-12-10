@@ -339,6 +339,57 @@ async def _load_trainer_target_context(
     return None, {"artifact": current_version}, current_version, current_data
 
 
+def _extract_confirmed_ikr(project_artifacts: list[Artifact]) -> dict[str, Any] | None:
+    """Возвращает 5-ключевой снимок подтверждённого ИКР без мутации ORM или None."""
+    for art in project_artifacts:
+        if art.module_type != "ikr":
+            continue
+        raw_ver: Any = art.current_version
+        if (
+            not isinstance(raw_ver, int)
+            or isinstance(raw_ver, bool)
+            or raw_ver <= 0
+            or art.status not in {"in_progress", "done"}
+        ):
+            return None
+        raw_data: Any = art.data_json
+        raw = raw_data if isinstance(raw_data, dict) else {}
+        raw_l1 = raw.get("level_1_self_service")
+        raw_l2 = raw.get("level_2_no_system")
+        raw_l3 = raw.get("level_3_no_need")
+        l1 = raw_l1 if isinstance(raw_l1, str) else ""
+        l2 = raw_l2 if isinstance(raw_l2, str) else ""
+        l3 = raw_l3 if isinstance(raw_l3, str) else ""
+        raw_funnel = raw.get("funnel_levels")
+        funnel_items: list[dict[str, Any]] = []
+        has_funnel_text = False
+        if isinstance(raw_funnel, list):
+            for item in raw_funnel:
+                if not isinstance(item, dict):
+                    continue
+                raw_order = item.get("order")
+                order = (
+                    int(raw_order)
+                    if isinstance(raw_order, int) and not isinstance(raw_order, bool)
+                    else None
+                )
+                raw_text = item.get("text")
+                text = raw_text if isinstance(raw_text, str) else ""
+                if text.strip():
+                    has_funnel_text = True
+                funnel_items.append({"order": order, "text": text})
+        if not (l1.strip() or l2.strip() or l3.strip() or has_funnel_text):
+            return None
+        return {
+            "version": int(raw_ver),
+            "level_1_self_service": l1,
+            "level_2_no_system": l2,
+            "level_3_no_need": l3,
+            "funnel_levels": funnel_items,
+        }
+    return None
+
+
 async def _validate_project_materials(
     session: AsyncSession,
     project_id: str,
@@ -1254,6 +1305,11 @@ async def _execute_locked_turn(
                     snapshots,
                     exclude_mode=norm_mode,
                 )
+                confirmed_ikr = (
+                    _extract_confirmed_ikr(project_artifacts)
+                    if norm_mode == "research_plan"
+                    else None
+                )
                 (
                     resolved_target_id,
                     base_revisions,
@@ -1326,6 +1382,7 @@ async def _execute_locked_turn(
                     current_artifact_data=copy.deepcopy(current_artifact_data),
                     current_artifact_version=current_artifact_version,
                     related_artifacts_summary=related_artifacts_summary,
+                    confirmed_ikr=confirmed_ikr,
                     history=history,
                     project_title=project.title,
                     project_description=project.description,

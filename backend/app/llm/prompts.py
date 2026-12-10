@@ -178,6 +178,7 @@ def scan_untrusted_inputs(
     project_description: str | None = None,
     onboarding: Mapping[str, Any] | None = None,
     current_artifact_data: Mapping[str, Any] | None = None,
+    confirmed_ikr: Mapping[str, Any] | None = None,
     tool_outputs: Sequence[Any] = (),
 ) -> InjectionScanResult:
     """Выполняет S4-сканирование пользовательского ввода, контекста и выходов инструментов."""
@@ -214,6 +215,11 @@ def scan_untrusted_inputs(
         if current_artifact_data is not None
         else (request.current_artifact_data if request is not None else {})
     )
+    resolved_confirmed_ikr = (
+        confirmed_ikr
+        if confirmed_ikr is not None
+        else (request.confirmed_ikr if request is not None else None)
+    )
 
     injection_flagged = scan_text_for_injection(resolved_user_message)
     urls: list[str] = []
@@ -241,6 +247,7 @@ def scan_untrusted_inputs(
         resolved_project_description,
         resolved_onboarding,
         resolved_artifact,
+        resolved_confirmed_ikr,
         resolved_history,
         tool_outputs,
     ):
@@ -384,9 +391,24 @@ def build_initial_messages(
             json.dumps(prompt_artifact_data, ensure_ascii=False),
             nonce=resolved_nonce,
         ),
-        "user_message:",
-        wrap_untrusted_data("user_message", request.user_message, nonce=resolved_nonce),
     ]
+    if request.mode == "research_plan":
+        sections.extend(
+            [
+                "confirmed_ikr:",
+                wrap_untrusted_data(
+                    "confirmed_ikr",
+                    json.dumps(request.confirmed_ikr, ensure_ascii=False),
+                    nonce=resolved_nonce,
+                ),
+            ]
+        )
+    sections.extend(
+        [
+            "user_message:",
+            wrap_untrusted_data("user_message", request.user_message, nonce=resolved_nonce),
+        ]
+    )
     messages.append({"role": "user", "content": "\n".join(sections)})
     return messages
 
@@ -600,8 +622,8 @@ def _compress_context_fields_step(
     response_format: dict[str, Any] | None,
     max_chars: int,
 ) -> None:
-    """Шаг 3 каскада: сжатие длинных полей current_artifact, project_description и onboarding."""
-    # Порядок сжатия: сначала описание/онбординг, затем current_artifact (или поэтапно).
+    """Шаг 3 каскада: сжатие description/onboarding, confirmed_ikr и current_artifact."""
+    # Порядок сжатия: описание/онбординг -> confirmed_ikr -> current_artifact -> summary.
     text_caps = (400, 120, 0)
     for cap in text_caps:
         if _measure_parts(messages, functions, response_format) <= max_chars:
@@ -639,6 +661,31 @@ def _compress_context_fields_step(
                 )
                 if replaced is not None:
                     messages[ctx_idx]["content"] = replaced
+
+    for str_cap, list_cap in ((400, 5), (120, 2), (0, 0)):
+        if _measure_parts(messages, functions, response_format) <= max_chars:
+            return
+        ikr_body = _extract_section_body(
+            str(messages[ctx_idx]["content"]),
+            source_id="confirmed_ikr",
+            nonce=nonce,
+        )
+        if ikr_body is None:
+            break
+        new_ikr = (
+            '{"_truncated": true}'
+            if str_cap == 0
+            else _shrink_json_text(ikr_body, str_limit=str_cap, list_limit=list_cap)
+        )
+        if len(new_ikr) < len(ikr_body):
+            replaced = _replace_section_block(
+                str(messages[ctx_idx]["content"]),
+                source_id="confirmed_ikr",
+                nonce=nonce,
+                new_body=new_ikr,
+            )
+            if replaced is not None:
+                messages[ctx_idx]["content"] = replaced
 
     for str_cap, list_cap in ((600, 10), (200, 4), (60, 2), (0, 0)):
         if _measure_parts(messages, functions, response_format) <= max_chars:
