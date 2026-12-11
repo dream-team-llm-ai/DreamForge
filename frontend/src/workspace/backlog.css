@@ -33,10 +33,15 @@
   line-height: 16px;
   font-weight: 500;
   white-space: nowrap;
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease;
 }
 
 .backlog-primary-btn:hover:enabled {
   background: var(--accent-hover);
+}
+
+.backlog-primary-btn:active:enabled {
+  transform: scale(0.97);
 }
 
 .backlog-primary-btn:disabled {
@@ -59,10 +64,15 @@
   line-height: 16px;
   font-weight: 500;
   white-space: nowrap;
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease;
 }
 
 .backlog-secondary-btn:hover:enabled {
   background: var(--accent-soft);
+}
+
+.backlog-secondary-btn:active:enabled {
+  transform: scale(0.97);
 }
 
 .backlog-ghost-btn {
@@ -79,11 +89,16 @@
   line-height: 16px;
   font-weight: 500;
   white-space: nowrap;
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease;
 }
 
 .backlog-ghost-btn:hover:enabled {
   background: var(--workspace-strip);
   color: var(--workspace-text);
+}
+
+.backlog-ghost-btn:active:enabled {
+  transform: scale(0.97);
 }
 
 .backlog-filters {
@@ -219,7 +234,7 @@
 .backlog-drag-handle {
   flex: none;
   padding-top: 2px;
-  color: var(--on-dark-muted);
+  color: var(--muted);
   font-size: 13px;
   line-height: 1;
   cursor: grab;
@@ -364,11 +379,16 @@
   color: var(--workspace-muted);
   font-size: 11.5px;
   font-weight: 500;
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
 }
 
 .backlog-action-btn:hover:enabled {
   background: var(--workspace-strip);
   color: var(--workspace-text);
+}
+
+.backlog-action-btn:active:enabled {
+  transform: scale(0.97);
 }
 
 .backlog-action-btn:disabled {
@@ -454,10 +474,35 @@ dialog.backlog-dialog {
   border: 0;
   background: transparent;
   overflow: visible;
+  transform-origin: center;
+}
+
+dialog.backlog-dialog[open] {
+  opacity: 1;
+  transform: scale(1) translateY(0);
+  transition: opacity var(--dur-modal) var(--ease-out), transform var(--dur-modal) var(--ease-out);
+}
+
+@starting-style {
+  dialog.backlog-dialog[open] {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
 }
 
 dialog.backlog-dialog::backdrop {
   background: rgb(15 23 42 / 42%);
+}
+
+dialog.backlog-dialog[open]::backdrop {
+  opacity: 1;
+  transition: opacity var(--dur-modal) var(--ease-out);
+}
+
+@starting-style {
+  dialog.backlog-dialog[open]::backdrop {
+    opacity: 0;
+  }
 }
 
 .backlog-modal {
@@ -472,6 +517,7 @@ dialog.backlog-dialog::backdrop {
   background: var(--surface);
   box-shadow: 0 16px 40px rgb(15 23 42 / 18%);
   overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .backlog-modal-header {
@@ -486,6 +532,7 @@ dialog.backlog-dialog::backdrop {
   line-height: 22px;
   font-weight: 600;
   color: var(--workspace-text);
+  overflow-wrap: anywhere;
 }
 
 .backlog-form-grid {
@@ -566,6 +613,7 @@ dialog.backlog-dialog::backdrop {
   font-size: 12.5px;
   line-height: 18px;
   color: var(--workspace-text);
+  overflow-wrap: anywhere;
 }
 
 .backlog-brief-list {
@@ -575,6 +623,10 @@ dialog.backlog-dialog::backdrop {
   gap: 4px;
   font-size: 12.5px;
   color: var(--workspace-text);
+}
+
+.backlog-brief-list li {
+  overflow-wrap: anywhere;
 }
 
 .backlog-brief-markdown {

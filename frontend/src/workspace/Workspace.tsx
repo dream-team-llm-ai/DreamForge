@@ -2,7 +2,7 @@ import { useEffect, useMemo, useReducer, useRef, useState, type DragEvent, type 
 import type { Profile } from '../api/mockAccount'
 import { projectApi, type Project } from '../api/mockProject'
 import { trainerApi, type Dialog, type Message } from '../api/mockTrainer'
-import { AppHeader } from '../ui'
+import { AppHeader, SkipLink } from '../ui'
 import { Icon, IconButton } from './Icon'
 import { isTheoryTab, stageIds, tabCount, tabLimit, theorySection, theoryTab, updateLayout,
   type PanelId, type StageId, type ToolId } from './panels'
@@ -126,7 +126,7 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
   const [projectExpanded, setProjectExpanded] = useState(initialWorkspace.projectExpanded)
   const [split, setSplit] = useState(initialWorkspace.split)
   const [menu, setMenu] = useState<PanelId | null>(null)
-  const [menuLeft, setMenuLeft] = useState(8)
+  const [menuPos, setMenuPos] = useState({ left: 8, originX: 18 })
   const [historyOpen, setHistoryOpen] = useState(initialWorkspace.historyOpen)
   const [tabLimitNotice, setTabLimitNotice] = useState(false)
   const [draggedTab, setDraggedTab] = useState<ToolId | null>(null)
@@ -137,9 +137,13 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
   const [pendingDialog, setPendingDialog] = useState<string>()
   const [chatError, setChatError] = useState('')
   const panelArea = useRef<HTMLDivElement>(null)
+  const slotRefs = useRef<[HTMLDivElement | null, HTMLDivElement | null]>([null, null])
+  const dragSplitRef = useRef<number | null>(null)
   const trainerChat = useRef<HTMLDivElement>(null)
   const historyHandle = useRef<HTMLButtonElement>(null)
   const historyClose = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const menuTriggerRef = useRef<HTMLButtonElement | null>(null)
   const visiblePanels = layout.panels.filter(panel => !layout.maximized || panel.id === layout.maximized)
   const smarterDemo = useMemo(() => trainerApi.smarterDemo(project.name), [project.name])
   const researchDemo = useMemo(trainerApi.researchDemo, [])
@@ -188,6 +192,28 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
       setChatError('Не удалось сохранить историю диалогов в этом браузере.')
     }
   }, [dialogs, profile.email])
+
+  useEffect(() => {
+    if (!menu) return
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      setMenu(null)
+      menuTriggerRef.current?.focus()
+    }
+    function onPointerDown(event: globalThis.PointerEvent) {
+      const target = event.target as Node | null
+      if (!target) return
+      if (menuRef.current?.contains(target) || menuTriggerRef.current?.contains(target)) return
+      setMenu(null)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('pointerdown', onPointerDown)
+    }
+  }, [menu])
 
   function openTool(tool: ToolId, panel?: PanelId, section?: StageId) {
     const alreadyOpen = layout.panels.some(item => item.tabs.some(tab => tab === tool ||
@@ -585,8 +611,19 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
 
   function toggleMenu(panel: PanelId, anchor?: HTMLButtonElement) {
     dispatch({ type: 'focus', panel })
+    menuTriggerRef.current = anchor ?? null
     const bounds = anchor?.closest('.workspace-panel')?.getBoundingClientRect()
-    setMenuLeft(bounds && anchor ? anchor.getBoundingClientRect().left - bounds.left : 8)
+    if (bounds && anchor) {
+      const anchorRect = anchor.getBoundingClientRect()
+      const menuWidth = Math.min(224, bounds.width)
+      const rawLeft = anchorRect.left - bounds.left
+      const left = Math.max(0, Math.min(rawLeft, Math.max(0, bounds.width - menuWidth)))
+      const triggerCenter = rawLeft + anchorRect.width / 2
+      const originX = Math.max(12, Math.min(menuWidth - 12, Math.round(triggerCenter - left)))
+      setMenuPos({ left: Math.round(left), originX })
+    } else {
+      setMenuPos({ left: 8, originX: 18 })
+    }
     setMenu(current => current === panel ? null : panel)
   }
 
@@ -659,7 +696,19 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
 
     const position = stacked ? event.clientY - bounds.top : event.clientX - bounds.left
     const extent = stacked ? bounds.height : bounds.width
-    setSplit(clampSplit(position / extent * 100))
+    const nextSplit = clampSplit((position / extent) * 100)
+    dragSplitRef.current = nextSplit
+    if (slotRefs.current[0]) slotRefs.current[0].style.flex = String(nextSplit)
+    if (slotRefs.current[1]) slotRefs.current[1].style.flex = String(100 - nextSplit)
+    event.currentTarget.setAttribute('aria-valuenow', String(Math.round(nextSplit)))
+  }
+
+  function finishResize() {
+    panelArea.current?.removeAttribute('data-resizing')
+    if (dragSplitRef.current === null) return
+    const finalSplit = dragSplitRef.current
+    dragSplitRef.current = null
+    setSplit(finalSplit)
   }
 
   function allowDrop(event: DragEvent) {
@@ -696,6 +745,7 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
 
   return (
     <div className={collapsed ? 'workspace workspace--collapsed' : 'workspace'}>
+      <SkipLink />
       <aside className="workspace-sidebar">
         <div className="workspace-brand">
           <strong>AI PDLC-тренер</strong>
@@ -734,13 +784,14 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
           {navigationButton('trainer')}
         </nav>
       </aside>
-      <main className="workspace-main">
+      <main className="workspace-main" id="main-content" tabIndex={-1}>
         <AppHeader profile={profile} workspace onProjects={onProjects} onLogout={onLogout} />
         <div className="workspace-panels" ref={panelArea}>
           {visiblePanels.map((panel, index) => {
             const other = layout.panels.find(candidate => candidate.id !== panel.id)
             return (
               <div className="workspace-panel-slot" key={panel.id}
+                ref={node => { slotRefs.current[index] = node }}
                 style={visiblePanels.length === 2 ? { flex: index === 0 ? split : 100 - split } : undefined}>
                 {index === 1 && <div className="workspace-divider" role="separator" tabIndex={0}
                   aria-label="Размер панелей" aria-orientation={stacked ? 'horizontal' : 'vertical'}
@@ -748,9 +799,14 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
                   onPointerDown={event => {
                     if (event.button !== 0) return
                     event.preventDefault()
+                    dragSplitRef.current = split
+                    panelArea.current?.setAttribute('data-resizing', 'true')
                     event.currentTarget.setPointerCapture(event.pointerId)
                   }}
                   onPointerMove={resizePanels}
+                  onPointerUp={finishResize}
+                  onPointerCancel={finishResize}
+                  onLostPointerCapture={finishResize}
                   onKeyDown={event => {
                     const previous = stacked ? 'ArrowUp' : 'ArrowLeft'
                     const next = stacked ? 'ArrowDown' : 'ArrowRight'
@@ -768,7 +824,11 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
                       <div className="workspace-tabs" role="tablist" aria-label="Вкладки панели">
                         {panel.tabs.map(tool => (
                           <div key={tool} title={tabLabel(tool)}
-                            className={panel.active === tool ? 'workspace-tab workspace-tab--active' : 'workspace-tab'}
+                            className={[
+                              'workspace-tab',
+                              panel.active === tool ? 'workspace-tab--active' : '',
+                              draggedTab === tool ? 'workspace-tab--dragging' : '',
+                            ].filter(Boolean).join(' ')}
                             draggable onDragStart={event => {
                               event.dataTransfer.setData(tabTransferType, tool)
                               event.dataTransfer.effectAllowed = 'move'
@@ -795,7 +855,7 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
                         ))}
                       </div>
                       <div className="workspace-add-tab">
-                        <IconButton icon="plus" label="Новая вкладка" aria-expanded={menu === panel.id}
+                        <IconButton icon="plus" label="Новая вкладка" aria-haspopup="menu" aria-expanded={menu === panel.id}
                           onClick={event => toggleMenu(panel.id, event.currentTarget)} />
                       </div>
                     </div>
@@ -818,14 +878,11 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
                     </div>
                   </div>
                   {menu === panel.id && (
-                    <div className="workspace-menu" aria-label="Открыть инструмент"
-                      style={{ left: `clamp(0px, ${menuLeft}px, max(0px, calc(100% - 224px)))` }}
-                      onKeyDown={event => {
-                        if (event.key === 'Escape') setMenu(null)
-                      }}>
+                    <div ref={menuRef} className="workspace-menu" role="menu" aria-label="Открыть инструмент"
+                      style={{ left: `${menuPos.left}px`, transformOrigin: `${menuPos.originX}px top` }}>
                       {pickerToolIds.map(tool => (
-                        <button key={tool} type="button" onClick={() => isTheoryTab(tool) ? openTheory(panel.id) : openTool(tool, panel.id)}>
-                          <span><Icon name={`picker-${isTheoryTab(tool) ? 'materials' : tool}`} /></span>
+                        <button key={tool} type="button" role="menuitem" onClick={() => isTheoryTab(tool) ? openTheory(panel.id) : openTool(tool, panel.id)}>
+                          <span aria-hidden="true"><Icon name={`picker-${isTheoryTab(tool) ? 'materials' : tool}`} /></span>
                           {isTheoryTab(tool) ? 'Теория' : tools[tool].label}
                         </button>
                       ))}

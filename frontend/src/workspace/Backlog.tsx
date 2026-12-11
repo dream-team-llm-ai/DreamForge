@@ -401,7 +401,7 @@ export function Backlog({
               <span>Ответственный</span>
             </div>
             <div className="backlog-empty">
-              <div className="backlog-empty-circle">
+              <div className="backlog-empty-circle" aria-hidden="true">
                 <Icon name="backlog-tab" />
               </div>
               <h2>Бэклог пока пуст</h2>

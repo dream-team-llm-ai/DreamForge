@@ -110,9 +110,14 @@ export function TeamMembersModal({
         <form className="team-add-form" onSubmit={handleAdd} noValidate>
           <input
             ref={emailInputRef}
+            name="email"
             type="email"
+            autoComplete="email"
+            spellCheck={false}
             className="team-add-input"
             aria-label="Email участника"
+            aria-invalid={Boolean(formError)}
+            aria-describedby={formError ? 'team-form-error' : undefined}
             placeholder="teammate@urfu.ru"
             disabled={atLimit}
             value={email}
@@ -134,7 +139,7 @@ export function TeamMembersModal({
         )}
 
         {formError && (
-          <p className="field-error" role="alert">
+          <p id="team-form-error" className="field-error" role="alert">
             {formError}
           </p>
         )}

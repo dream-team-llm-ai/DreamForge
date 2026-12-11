@@ -63,17 +63,17 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
   return (
     <AccountLayout title="Создайте аккаунт">
       <form className="registration-form" noValidate onSubmit={submit}>
-        <Field id="name" label="Имя" autoComplete="name" required
+        <Field id="name" name="name" label="Имя" autoComplete="name" required
           placeholder="Введите имя" value={values.name} error={errors.name}
           onChange={event => change('name', event.target.value)} />
-        <Field id="email" label="Университетская почта" type="email" autoComplete="email" required
+        <Field id="email" name="email" label="Университетская почта" type="email" autoComplete="email" spellCheck={false} required
           placeholder="name@university.ru" value={values.email} error={errors.email}
           onChange={event => change('email', event.target.value)} />
         <PasswordField autoComplete="new-password" minLength={8}
           placeholder="Минимум 8 символов" value={values.password} error={errors.password}
           onChange={event => change('password', event.target.value)} />
         <div className="registration-submit">
-          <PrimaryButton type="submit" disabled={saving}>Зарегистрироваться</PrimaryButton>
+          <PrimaryButton type="submit" disabled={saving} aria-busy={saving}>{saving ? 'Создаём…' : 'Зарегистрироваться'}</PrimaryButton>
         </div>
       </form>
       <p className="registration-login">
@@ -82,7 +82,7 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
           navigate('/login')
         }}>Войти</a>
       </p>
-      {notice && <p className="registration-notice" role="status">{notice}</p>}
+      {notice && <p className="registration-notice" role="alert">{notice}</p>}
     </AccountLayout>
   )
 }

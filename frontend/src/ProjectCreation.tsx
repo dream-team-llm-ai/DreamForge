@@ -4,7 +4,7 @@ import workspaceIcon from '../project-workspace.svg'
 import trainerIcon from '../project-trainer.svg'
 import type { Profile } from './api/mockAccount'
 import { projectApi, projectDescriptionLimit } from './api/mockProject'
-import { AppHeader, BackButton, Field, PrimaryButton } from './ui'
+import { AppHeader, BackButton, Field, PrimaryButton, SkipLink } from './ui'
 
 const benefits = [
   ['Персональный маршрут', 'План работы над проектом с учётом вашего опыта.', routeIcon],
@@ -54,14 +54,15 @@ export function ProjectCreation({ profile, onBack, onComplete, onProjects, onLog
 
   return (
     <div className="project-page">
+      <SkipLink />
       <AppHeader profile={profile} onProjects={onProjects} onLogout={onLogout} />
-      <main className="project-main">
+      <main className="project-main" id="main-content" tabIndex={-1}>
         <div className="project-layout">
           <section className="project-card" aria-labelledby="project-title">
             <h1 id="project-title">Создайте проект</h1>
             <p className="project-intro">Укажите название и при желании добавьте краткое описание проекта.</p>
             <form className="project-form" noValidate onSubmit={submit}>
-              <Field id="project-name" label="Название проекта" required
+              <Field id="project-name" name="projectName" label="Название проекта" required
                 placeholder="Введите название проекта" value={project.name} error={nameError}
                 onChange={event => {
                   setProject({ ...project, name: event.target.value })
@@ -72,7 +73,7 @@ export function ProjectCreation({ profile, onBack, onComplete, onProjects, onLog
                   <label htmlFor="project-description">Описание</label>
                   <span id="project-description-optional">необязательно</span>
                 </div>
-                <textarea id="project-description" maxLength={projectDescriptionLimit}
+                <textarea id="project-description" name="projectDescription" maxLength={projectDescriptionLimit}
                   aria-describedby="project-description-optional project-description-count"
                   placeholder="Кратко опишите идею вашего проекта" value={project.description}
                   onChange={event => {
@@ -85,9 +86,9 @@ export function ProjectCreation({ profile, onBack, onComplete, onProjects, onLog
               </div>
               <div className="project-actions">
                 <BackButton onClick={onBack} />
-                <PrimaryButton type="submit" disabled={saving}>Создать проект</PrimaryButton>
+                <PrimaryButton type="submit" disabled={saving} aria-busy={saving}>{saving ? 'Создаём…' : 'Создать проект'}</PrimaryButton>
               </div>
-              {notice && <p className="project-notice" role="status">{notice}</p>}
+              {notice && <p className="project-notice field-error" role="alert">{notice}</p>}
             </form>
           </section>
           <aside className="project-benefits" aria-labelledby="project-benefits-title">
@@ -95,7 +96,7 @@ export function ProjectCreation({ profile, onBack, onComplete, onProjects, onLog
             <ul>
               {benefits.map(([title, detail, icon]) => (
                 <li key={title}>
-                  <div className="project-benefit-icon"><img src={icon} alt="" /></div>
+                  <div className="project-benefit-icon"><img src={icon} alt="" aria-hidden="true" /></div>
                   <div>
                     <p>{title}</p>
                     <p className="project-benefit-detail">{detail}</p>

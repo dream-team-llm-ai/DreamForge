@@ -146,7 +146,7 @@ export function Canvas({ value, onChange, error }: {
                   maxLength={MAX_CANVAS_ITEM_TEXT}
                   className="canvas-item-input"
                   aria-label={`${spec.title}: пункт ${index + 1}`}
-                  placeholder="Опишите тезис..."
+                  placeholder="Опишите тезис…"
                   value={item.text}
                   onChange={(event) => handleEdit(spec.key, item.id, event.target.value)}
                 />

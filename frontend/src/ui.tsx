@@ -7,10 +7,14 @@ import type { Profile } from './api/mockAccount'
 function Brand({ compact = false }: { compact?: boolean }) {
   return (
     <div className="brand">
-      <img src={compact ? headerBrandIcon : brandIcon} alt="" />
+      <img src={compact ? headerBrandIcon : brandIcon} alt="" aria-hidden="true" />
       <span>AI PDLC-тренер</span>
     </div>
   )
+}
+
+export function SkipLink() {
+  return <a className="skip-link" href="#main-content">Перейти к основному содержимому</a>
 }
 
 export function PrimaryButton(props: ButtonHTMLAttributes<HTMLButtonElement>) {
@@ -49,7 +53,7 @@ export function AppHeader({ profile, workspace = false, onProjects, onLogout }: 
 export function BackButton({ onClick }: { onClick: () => void }) {
   return (
     <button className="project-back" type="button" onClick={onClick}>
-      <img src={backIcon} alt="" />
+      <img src={backIcon} alt="" aria-hidden="true" />
       Назад
     </button>
   )
@@ -75,7 +79,7 @@ export function Field({ id, label, error, action, ...input }: FieldProps) {
         />
         {action}
       </div>
-      {error && <span className="field-error" id={`${id}-error`}>{error}</span>}
+      {error && <span className="field-error" id={`${id}-error`} role="alert">{error}</span>}
     </div>
   )
 }

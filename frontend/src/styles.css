@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light;
   font-family: Inter, system-ui, sans-serif;
   font-size: 14px;
   font-weight: 400;
@@ -19,6 +20,13 @@
   --radius: 8px;
   --control-height: 44px;
   --scrollbar-thumb: #cbd5e1;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --dur-press: 140ms;
+  --dur-fast: 160ms;
+  --dur-ui: 200ms;
+  --dur-modal: 220ms;
 }
 
 ::-webkit-scrollbar { width: 4px; height: 4px; background: transparent; }
@@ -36,8 +44,32 @@
 body { margin: 0; }
 h1, h2, p { margin: 0; }
 button, input { font: inherit; }
+button, a, input, select, textarea { touch-action: manipulation; }
 button { cursor: pointer; }
+h1, h2 { text-wrap: balance; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 50;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.skip-link:focus-visible {
+  width: auto;
+  height: auto;
+  padding: 6px 12px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--surface);
+  text-decoration: none;
+  clip-path: none;
+  white-space: normal;
+}
 
 .registration {
   display: grid;
@@ -102,7 +134,21 @@ button { cursor: pointer; }
 
 .field input::placeholder { opacity: 1; color: var(--placeholder); }
 .field input[aria-invalid="true"] { border-color: var(--danger); }
-.field-error { color: var(--danger); font-size: 13px; }
+.field-error {
+  color: var(--danger);
+  font-size: 13px;
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+
+@starting-style {
+  .field-error {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
 .has-action input { padding-right: 48px; }
 
 .field-action {
@@ -115,9 +161,11 @@ button { cursor: pointer; }
   background: transparent;
   border: 0;
   border-radius: 6px;
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease;
 }
 
 .field-action:hover { background: #f1f5f9; }
+.field-action:active:not(:disabled) { transform: scale(0.97); }
 
 .field-action--password-visible::after {
   position: absolute;
@@ -141,9 +189,11 @@ button { cursor: pointer; }
   border-radius: var(--radius);
   color: var(--surface);
   background: var(--accent);
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease;
 }
 
 .primary-button:hover { background: var(--accent-hover); }
+.primary-button:active:not(:disabled) { transform: scale(0.97); }
 .primary-button:disabled { opacity: 0.65; cursor: wait; }
 .registration-login, .registration-notice { margin-top: 20px; color: var(--muted); text-align: center; }
 .text-button { padding: 0; border: 0; background: transparent; color: var(--accent); }
@@ -193,7 +243,7 @@ button { cursor: pointer; }
   color: var(--accent-hover);
 }
 
-.project-user { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-user { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-header-actions { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .header-action {
   flex: none;
@@ -205,8 +255,10 @@ button { cursor: pointer; }
   color: var(--muted);
   font-size: 12.5px;
   line-height: 16px;
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease;
 }
 .header-action:hover { background: #f1f5f9; color: inherit; }
+.header-action:active:not(:disabled) { transform: scale(0.97); }
 .projects-list { display: grid; gap: 8px; margin-top: 20px; }
 .projects-item {
   display: flex;
@@ -220,9 +272,13 @@ button { cursor: pointer; }
   background: var(--surface);
   color: inherit;
   text-align: left;
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease;
 }
 .projects-item:hover { background: #f1f5f9; }
+.projects-item:active:not(:disabled) { transform: scale(0.99); }
 .projects-item-copy { min-width: 0; }
+.projects-item-copy strong,
+.projects-item-copy small { overflow-wrap: anywhere; }
 .projects-item-copy strong { display: block; font-weight: 500; }
 .projects-item-copy small { display: block; margin-top: 2px; color: var(--muted); font-size: 12.5px; }
 .projects-item-status { flex: none; color: var(--accent); font-size: 12.5px; font-weight: 500; }
@@ -255,7 +311,8 @@ button { cursor: pointer; }
 .project-form input::placeholder, .project-description textarea::placeholder { color: var(--muted); opacity: 1; }
 .project-description { display: grid; gap: 6px; min-width: 0; }
 .project-description-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.project-description-label span, .project-counter { color: var(--on-dark-muted); font-size: 12px; line-height: 16px; }
+.project-description-label span, .project-counter { color: var(--muted); font-size: 12px; line-height: 16px; }
+.project-counter { padding-top: 4px; text-align: right; letter-spacing: -0.1875px; font-variant-numeric: tabular-nums; }
 
 .project-description textarea {
   height: 86px;
@@ -282,9 +339,11 @@ button { cursor: pointer; }
   border: 0;
   background: transparent;
   color: var(--muted);
+  transition: transform var(--dur-press) var(--ease-out);
 }
 
 .project-back:hover { text-decoration: underline; }
+.project-back:active:not(:disabled) { transform: scale(0.97); }
 .project-notice { color: var(--muted); }
 
 .project-benefits {
@@ -299,7 +358,7 @@ button { cursor: pointer; }
 .project-benefits h2 { font-size: 20px; line-height: 32px; font-weight: 400; }
 .project-benefits ul { display: grid; gap: 20px; margin: 23.5px 0 0; padding: 0; list-style: none; }
 .project-benefits li { display: flex; align-items: flex-start; gap: 12px; }
-.project-benefit-detail { margin-top: 2px; color: var(--on-dark-muted); font-size: 12px; line-height: 16px; }
+.project-benefits .project-benefit-detail { margin-top: 2px; color: var(--on-dark-muted); font-size: 12px; line-height: 16px; }
 
 .project-benefit-icon {
   display: grid;
@@ -421,4 +480,13 @@ button { cursor: pointer; }
   .project-card, .project-benefits { padding: 24px; }
   .onboarding-main { padding: 32px 16px; }
   .onboarding-card { padding: 24px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

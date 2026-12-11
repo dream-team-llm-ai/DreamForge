@@ -25,6 +25,16 @@
   color: var(--danger);
   font-size: 12px;
   font-weight: 500;
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+
+@starting-style {
+  .story-map-limit {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
 }
 
 .story-map-btn-soft {
@@ -41,10 +51,15 @@
   line-height: 16px;
   font-weight: 500;
   white-space: nowrap;
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease;
 }
 
 .story-map-btn-soft:hover:enabled {
   background: var(--accent-soft);
+}
+
+.story-map-btn-soft:active:enabled {
+  transform: scale(0.97);
 }
 
 .story-map-btn-soft:disabled {
@@ -174,6 +189,7 @@
   height: 22px;
   opacity: 0;
   pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease;
 }
 
 .story-map-role-box:hover .workspace-icon-button,
@@ -248,6 +264,7 @@
   background: #eef2ff;
   opacity: 0;
   pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease;
 }
 
 .story-map-goal-header:hover .workspace-icon-button,
@@ -297,7 +314,7 @@
 }
 
 .story-map-task-desc {
-  color: #8798b0;
+  color: var(--muted);
   font-size: 11.8px;
   line-height: 15px;
   overflow-wrap: anywhere;
@@ -345,12 +362,17 @@
   color: var(--muted);
   font-size: 12px;
   font-weight: 500;
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
 }
 
 .story-map-delete-task:hover {
   border-color: #fecaca;
   background: #fef2f2;
   color: var(--danger);
+}
+
+.story-map-delete-task:active:enabled {
+  transform: scale(0.97);
 }
 
 .story-map-inspector-fields {

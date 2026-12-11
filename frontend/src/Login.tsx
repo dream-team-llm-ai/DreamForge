@@ -40,7 +40,7 @@ export function Login({ onComplete }: { onComplete: (profile: Profile) => void }
   return (
     <AccountLayout title="Войдите в аккаунт">
       <form className="registration-form" noValidate onSubmit={submit}>
-        <Field id="email" label="Университетская почта" type="email" autoComplete="email" required
+        <Field id="email" name="email" label="Университетская почта" type="email" autoComplete="email" spellCheck={false} required
           placeholder="name@university.ru" value={email} error={submitted ? emailError : undefined}
           onChange={event => {
             setEmail(event.target.value)
@@ -53,7 +53,7 @@ export function Login({ onComplete }: { onComplete: (profile: Profile) => void }
             setNotice('')
           }} />
         <div className="registration-submit">
-          <PrimaryButton type="submit" disabled={saving}>Войти</PrimaryButton>
+          <PrimaryButton type="submit" disabled={saving} aria-busy={saving}>{saving ? 'Входим…' : 'Войти'}</PrimaryButton>
         </div>
       </form>
       <p className="registration-login">

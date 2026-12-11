@@ -263,7 +263,7 @@ export function Trainer({
           {dialog.messages.map((message, index) => (
             <div className={`trainer-message trainer-message--${message.role}`} key={`${dialog.id}-${message.id}-${index}`}>
               {message.role === 'trainer' && (
-                <span className="trainer-avatar">
+                <span className="trainer-avatar" aria-hidden="true">
                   <Icon name="trainer" />
                 </span>
               )}
@@ -365,13 +365,13 @@ export function Trainer({
               </div>
             </div>
           ))}
-          {busy && <p className="trainer-thinking">ИИ-тренер готовит ответ…</p>}
+          {busy && <p className="trainer-thinking" role="status" aria-live="polite">ИИ-тренер готовит ответ…</p>}
           <div ref={end} />
         </div>
       ) : stage ? (
         <div className="trainer-messages">
           <div className="trainer-message trainer-message--trainer">
-            <span className="trainer-avatar">
+            <span className="trainer-avatar" aria-hidden="true">
               <Icon name="trainer" />
             </span>
             <div className="trainer-message-body">
@@ -442,7 +442,7 @@ export function Trainer({
           <input
             className="trainer-input"
             aria-label="Сообщение"
-            placeholder="Задай вопрос или попроси помочь..."
+            placeholder="Задай вопрос или попроси помочь…"
             value={draft}
             onChange={event => onDraft(event.target.value)}
           />

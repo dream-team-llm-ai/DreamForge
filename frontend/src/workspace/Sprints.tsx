@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { BACKLOG_EXECUTOR_LABELS, BACKLOG_PRIORITY_LABELS } from '../api/mockBacklog'
 import {
   SPRINT_STATUS_LABELS,
@@ -68,6 +68,13 @@ export function Sprints({
   const [draftPlanRow, setDraftPlanRow] = useState<ImplementationPlanItem | null>(null)
   const [planError, setPlanError] = useState('')
   const [draftValues, setDraftValues] = useState<Record<string, string>>({})
+  const planActionInputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (draftPlanRow) {
+      planActionInputRef.current?.focus()
+    }
+  }, [Boolean(draftPlanRow)])
 
   function clearDraftKey(key: string) {
     setDraftValues(prev => {
@@ -762,7 +769,7 @@ export function Sprints({
                 ]
                   .filter(Boolean)
                   .join(' ')}
-                style={{ width: `${fillPercent}%` }}
+                style={{ transform: `scaleX(${Math.max(0, Math.min(100, fillPercent)) / 100})` }}
               />
             </div>
 
@@ -1026,7 +1033,7 @@ export function Sprints({
         {draftPlanRow && !isCompleted && (
           <div className="sprints-plan-row">
             <input
-              autoFocus
+              ref={planActionInputRef}
               maxLength={MAX_PLAN_ACTION}
               className="sprints-input"
               aria-label="Новое действие"

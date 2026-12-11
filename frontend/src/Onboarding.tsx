@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import type { Profile } from './api/mockAccount'
 import { onboardingApi, type OnboardingDraft } from './api/mockOnboarding'
-import { AppHeader, BackButton, PrimaryButton } from './ui'
+import { AppHeader, BackButton, PrimaryButton, SkipLink } from './ui'
 
 const steps = [
   {
@@ -77,8 +77,9 @@ export function Onboarding({ profile, onBack, onComplete, onProjects, onLogout }
 
   return (
     <div className="project-page">
+      <SkipLink />
       <AppHeader profile={profile} onProjects={onProjects} onLogout={onLogout} />
-      <main className="onboarding-main">
+      <main className="onboarding-main" id="main-content" tabIndex={-1}>
         <div className="onboarding-layout">
           <div className="onboarding-progress" aria-label="Прогресс онбординга">
             <p aria-live="polite">Шаг {draft.step + 1} из {steps.length}</p>
@@ -111,7 +112,7 @@ export function Onboarding({ profile, onBack, onComplete, onProjects, onLogout }
                   У меня пока нет идеи, нужна помощь с её поиском
                 </label>
               )}
-              {ideaError && <p className="field-error" id="onboarding-error">Опишите идею или отметьте, что нужна помощь.</p>}
+              {ideaError && <p className="field-error" id="onboarding-error" role="alert">Опишите идею или отметьте, что нужна помощь.</p>}
             </div>
             <div className="onboarding-actions">
               <BackButton onClick={back} />

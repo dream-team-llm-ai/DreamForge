@@ -64,6 +64,7 @@ export function TeamReviews({
     due_date: null,
   })
   const [formError, setFormError] = useState('')
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
 
   const visibleReviews = reviews.filter(review => {
     if (kindFilter !== 'all' && review.kind !== kindFilter) return false
@@ -79,6 +80,7 @@ export function TeamReviews({
     setItemEditDrafts({})
     setImprovementDraft({ action: '', owner_user_id: null, due_date: null })
     setFormError('')
+    setConfirmDeleteId(null)
   }
 
   function updateCurrent(updater: (review: TeamReviewOut) => TeamReviewOut) {
@@ -227,6 +229,7 @@ export function TeamReviews({
           <div className="team-reviews-kind-pills" role="group" aria-label="Тип встречи">
             <button
               type="button"
+              aria-pressed={kindFilter === 'all'}
               className={
                 kindFilter === 'all' ? 'team-reviews-pill team-reviews-pill--active' : 'team-reviews-pill'
               }
@@ -238,6 +241,7 @@ export function TeamReviews({
               <button
                 key={kind}
                 type="button"
+                aria-pressed={kindFilter === kind}
                 className={
                   kindFilter === kind
                     ? 'team-reviews-pill team-reviews-pill--active'
@@ -253,6 +257,7 @@ export function TeamReviews({
           {activeSprintId && (
             <button
               type="button"
+              aria-pressed={sprintScope === 'active'}
               className="sprints-ghost-btn"
               onClick={() => setSprintScope(scope => (scope === 'active' ? 'all' : 'active'))}
             >
@@ -293,6 +298,7 @@ export function TeamReviews({
               <button
                 key={review.id}
                 type="button"
+                aria-current={review.id === currentReview.id ? 'true' : undefined}
                 className={
                   review.id === currentReview.id
                     ? 'team-reviews-item team-reviews-item--active'
@@ -377,18 +383,38 @@ export function TeamReviews({
               </label>
 
               <div className="team-reviews-delete-cell">
-                <button
-                  type="button"
-                  className="sprints-ghost-btn"
-                  onClick={() => {
-                    const remaining = reviews.filter(item => item.id !== currentReview.id)
-                    onChange(remaining)
-                    setSelectedId(remaining[0]?.id ?? null)
-                    resetDraftBuffers()
-                  }}
-                >
-                  Удалить встречу
-                </button>
+                {confirmDeleteId === currentReview.id ? (
+                  <div className="story-map-confirm-inline" role="alert">
+                    <span>Удалить?</span>
+                    <button
+                      type="button"
+                      className="sprints-ghost-btn"
+                      onClick={() => {
+                        const remaining = reviews.filter(item => item.id !== currentReview.id)
+                        onChange(remaining)
+                        setSelectedId(remaining[0]?.id ?? null)
+                        resetDraftBuffers()
+                      }}
+                    >
+                      Да
+                    </button>
+                    <button
+                      type="button"
+                      className="sprints-ghost-btn"
+                      onClick={() => setConfirmDeleteId(null)}
+                    >
+                      Нет
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="sprints-ghost-btn"
+                    onClick={() => setConfirmDeleteId(currentReview.id)}
+                  >
+                    Удалить встречу
+                  </button>
+                )}
               </div>
             </div>
 
@@ -515,6 +541,7 @@ export function TeamReviews({
             <div className="team-reviews-toggle-wrap">
               <button
                 type="button"
+                aria-expanded={showAllSections}
                 className="sprints-ghost-btn"
                 onClick={() => setShowAllSections(current => !current)}
               >
@@ -678,6 +705,8 @@ export function TeamReviews({
                   <button
                     type="submit"
                     className="sprints-secondary-btn"
+                    aria-label="Добавить улучшение"
+                    title="Добавить улучшение"
                     disabled={currentReview.items.improvements.length >= MAX_REVIEW_LIST_ITEMS}
                   >
                     +

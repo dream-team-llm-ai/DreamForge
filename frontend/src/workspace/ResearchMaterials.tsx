@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import { pythonJsonByteLength } from '../api/mockCanvas'
 import {
   HYPOTHESIS_VERDICT_LABELS,
@@ -95,6 +95,10 @@ export function ResearchMaterialsView({
   const [statusFilter, setStatusFilter] = useState<MaterialStatus | ''>('')
   const [draft, setDraft] = useState<MaterialDraft | null>(null)
   const [formError, setFormError] = useState('')
+  const [errorField, setErrorField] = useState<'title' | 'content' | null>(null)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const titleInputRef = useRef<HTMLInputElement>(null)
+  const contentInputRef = useRef<HTMLTextAreaElement>(null)
 
   const filtered = materials.filter(item => {
     if (kindFilter && item.kind !== kindFilter) return false
@@ -108,10 +112,14 @@ export function ResearchMaterialsView({
     const title = draft.title.trim()
     if (!title) {
       setFormError('Укажите название материала.')
+      setErrorField('title')
+      titleInputRef.current?.focus()
       return
     }
     if (draft.status === 'conducted' && !draft.content.trim()) {
       setFormError('Для проведённого материала добавьте текстовое содержимое.')
+      setErrorField('content')
+      contentInputRef.current?.focus()
       return
     }
 
@@ -158,6 +166,7 @@ export function ResearchMaterialsView({
     }
 
     setFormError('')
+    setErrorField(null)
     setDraft(null)
   }
 
@@ -197,6 +206,8 @@ export function ResearchMaterialsView({
           className="research-flow-primary"
           onClick={() => {
             setFormError('')
+            setErrorField(null)
+            setConfirmDeleteId(null)
             setDraft(emptyMaterialDraft())
           }}
         >
@@ -215,6 +226,7 @@ export function ResearchMaterialsView({
               label="Отменить редактирование материала"
               onClick={() => {
                 setFormError('')
+                setErrorField(null)
                 setDraft(null)
               }}
             />
@@ -224,11 +236,15 @@ export function ResearchMaterialsView({
             <label className="research-flow-field research-flow-field--wide">
               Название
               <input
+                ref={titleInputRef}
+                name="materialTitle"
                 maxLength={255}
+                aria-invalid={errorField === 'title'}
                 placeholder="Например: Интервью #2 — студент о поиске списаний"
                 value={draft.title}
                 onChange={event => {
                   setFormError('')
+                  setErrorField(null)
                   setDraft(prev => (prev ? { ...prev, title: event.target.value } : null))
                 }}
               />
@@ -310,9 +326,12 @@ export function ResearchMaterialsView({
           <label className="research-flow-field">
             Текстовое содержимое ({draft.content.length} / {MAX_MATERIAL_CONTENT.toLocaleString('ru-RU')} симв.)
             <textarea
+              ref={contentInputRef}
+              name="materialContent"
               className="artifact-textarea"
               rows={4}
               maxLength={MAX_MATERIAL_CONTENT}
+              aria-invalid={errorField === 'content'}
               placeholder={
                 draft.status === 'conducted'
                   ? 'Запишите заметки, цитаты респондента или сводку результатов…'
@@ -321,6 +340,7 @@ export function ResearchMaterialsView({
               value={draft.content}
               onChange={event => {
                 setFormError('')
+                setErrorField(null)
                 setDraft(prev => (prev ? { ...prev, content: event.target.value } : null))
               }}
             />
@@ -338,6 +358,7 @@ export function ResearchMaterialsView({
               className="research-flow-ghost"
               onClick={() => {
                 setFormError('')
+                setErrorField(null)
                 setDraft(null)
               }}
             >
@@ -393,21 +414,44 @@ export function ResearchMaterialsView({
                   className="research-flow-ghost"
                   onClick={() => {
                     setFormError('')
+                    setErrorField(null)
+                    setConfirmDeleteId(null)
                     setDraft(toDraft(item))
                   }}
                 >
                   Редактировать
                 </button>
-                <button
-                  type="button"
-                  className="research-flow-ghost research-flow-ghost--danger"
-                  onClick={() => {
-                    if (draft?.id === item.id) setDraft(null)
-                    onChange(materials.filter(entry => entry.id !== item.id))
-                  }}
-                >
-                  Удалить
-                </button>
+                {confirmDeleteId === item.id ? (
+                  <>
+                    <button
+                      type="button"
+                      className="research-flow-ghost research-flow-ghost--danger"
+                      aria-label={`Подтвердить удаление материала ${item.code}`}
+                      onClick={() => {
+                        setConfirmDeleteId(null)
+                        if (draft?.id === item.id) setDraft(null)
+                        onChange(materials.filter(entry => entry.id !== item.id))
+                      }}
+                    >
+                      Да
+                    </button>
+                    <button
+                      type="button"
+                      className="research-flow-ghost"
+                      onClick={() => setConfirmDeleteId(null)}
+                    >
+                      Нет
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="research-flow-ghost research-flow-ghost--danger"
+                    onClick={() => setConfirmDeleteId(item.id)}
+                  >
+                    Удалить
+                  </button>
+                )}
               </div>
             </li>
           ))}
@@ -535,7 +579,7 @@ export function ResearchAnalysisView({
               return (
                 <div key={finding.id} className="research-finding-card">
                   <div className="research-finding-row">
-                    <span className="research-finding-num">{index + 1}</span>
+                    <span className="research-finding-num" aria-hidden="true">{index + 1}</span>
                     <textarea
                       rows={2}
                       maxLength={4000}

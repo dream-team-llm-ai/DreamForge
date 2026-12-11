@@ -46,7 +46,7 @@ export function ProjectOverview({ project, members, onOpenTeam, onOpen, onSave }
   return (
     <div className="project-overview">
       <header className="overview-header">
-        <span className="overview-project-icon"><Icon name="overview-folder" /></span>
+        <span className="overview-project-icon" aria-hidden="true"><Icon name="overview-folder" /></span>
         <div className="overview-project-copy">
           <h1>{project.name}</h1>
           <p>{project.description.trim() || 'Добавьте краткое описание проекта'}</p>
@@ -73,7 +73,7 @@ export function ProjectOverview({ project, members, onOpenTeam, onOpen, onSave }
           </div>
           <div className="overview-edit-actions">
             <button type="button" className="overview-secondary" disabled={saving} onClick={() => setDraft(null)}>Отмена</button>
-            <PrimaryButton type="submit" disabled={saving}>Сохранить</PrimaryButton>
+            <PrimaryButton type="submit" disabled={saving} aria-busy={saving}>{saving ? 'Сохраняем…' : 'Сохранить'}</PrimaryButton>
           </div>
           {saveError && <p className="field-error" role="alert">Не удалось сохранить проект в этом браузере.</p>}
         </form>
@@ -93,7 +93,7 @@ export function ProjectOverview({ project, members, onOpenTeam, onOpen, onSave }
         </button>
       </section>
       <section className="overview-recommendation" aria-labelledby="overview-next-step">
-        <span className="overview-step-icon"><Icon name="overview-recommendation" /></span>
+        <span className="overview-step-icon" aria-hidden="true"><Icon name="overview-recommendation" /></span>
         <div className="overview-step-copy">
           <p>Рекомендованный шаг</p>
           <h2 id="overview-next-step">Сформулировать ИКР</h2>

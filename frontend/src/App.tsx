@@ -8,7 +8,7 @@ import { projectApi } from './api/mockProject'
 import { onboardingApi } from './api/mockOnboarding'
 import { Workspace } from './workspace/Workspace'
 import { routePath, useRoute, type Route } from './router'
-import { AppHeader, PrimaryButton } from './ui'
+import { AppHeader, PrimaryButton, SkipLink } from './ui'
 
 const defaultProjectId = 'default'
 const signedOutKey = 'dreamforge.signedOut.v1'
@@ -144,8 +144,9 @@ export function App() {
 
     return (
       <div className="project-page">
+        <SkipLink />
         <AppHeader profile={profile} onLogout={logout} />
-        <main className="project-main">
+        <main className="project-main" id="main-content" tabIndex={-1}>
           <section className="project-card" aria-labelledby="projects-title">
             <h1 id="projects-title">Проекты</h1>
             <p className="project-intro">Выберите проект для работы или создайте новый.</p>
