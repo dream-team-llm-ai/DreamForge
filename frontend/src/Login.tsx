@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { AccountLayout, PasswordField, validAccountEmail } from './AccountLayout'
 import { accountApi, type Profile } from './api/mockAccount'
+import { navigate } from './router'
 import { Field, PrimaryButton } from './ui'
 
 export function Login({ onComplete }: { onComplete: (profile: Profile) => void }) {
@@ -56,7 +57,10 @@ export function Login({ onComplete }: { onComplete: (profile: Profile) => void }
         </div>
       </form>
       <p className="registration-login">
-        Нет аккаунта? <a className="text-button" href="#register">Зарегистрироваться</a>
+        Нет аккаунта? <a className="text-button" href="/register" onClick={event => {
+          event.preventDefault()
+          navigate('/register')
+        }}>Зарегистрироваться</a>
       </p>
       {notice && <p className="registration-notice" role="alert">{notice}</p>}
     </AccountLayout>

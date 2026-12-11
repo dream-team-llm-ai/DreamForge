@@ -26,7 +26,12 @@ function clampSplit(value: number) {
   return Math.max(25, Math.min(75, value))
 }
 
-export function Workspace({ profile, project: initialProject }: { profile: Profile; project: Project }) {
+export function Workspace({ profile, project: initialProject, onProjects, onLogout }: {
+  profile: Profile
+  project: Project
+  onProjects?: () => void
+  onLogout?: () => void
+}) {
   const [project, setProject] = useState(initialProject)
   const [ikr, setIkr] = useState(() => ikrApi.read(profile.email))
   const [ikrError, setIkrError] = useState(false)
@@ -283,7 +288,7 @@ export function Workspace({ profile, project: initialProject }: { profile: Profi
         </nav>
       </aside>
       <main className="workspace-main">
-        <AppHeader profile={profile} workspace />
+        <AppHeader profile={profile} workspace onProjects={onProjects} onLogout={onLogout} />
         <div className="workspace-panels" ref={panelArea}>
           {visiblePanels.map((panel, index) => {
             const other = layout.panels.find(candidate => candidate.id !== panel.id)

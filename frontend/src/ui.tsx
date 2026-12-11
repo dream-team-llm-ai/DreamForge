@@ -26,13 +26,22 @@ function ProfileBadge({ profile }: { profile: Profile }) {
   )
 }
 
-export function AppHeader({ profile, workspace = false }: { profile?: Profile; workspace?: boolean }) {
+export function AppHeader({ profile, workspace = false, onProjects, onLogout }: {
+  profile?: Profile
+  workspace?: boolean
+  onProjects?: () => void
+  onLogout?: () => void
+}) {
   if (!profile) return <header className="account-header"><Brand /></header>
 
   return (
     <header className={workspace ? 'project-header project-header--workspace' : 'project-header'}>
       {!workspace && <Brand compact />}
-      <ProfileBadge profile={profile} />
+      <div className="project-header-actions">
+        {onProjects && <button type="button" className="header-action" onClick={onProjects}>Проекты</button>}
+        <ProfileBadge profile={profile} />
+        {onLogout && <button type="button" className="header-action" onClick={onLogout}>Выйти</button>}
+      </div>
     </header>
   )
 }

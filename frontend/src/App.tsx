@@ -7,31 +7,72 @@ import { Onboarding } from './Onboarding'
 import { projectApi } from './api/mockProject'
 import { onboardingApi } from './api/mockOnboarding'
 import { Workspace } from './workspace/Workspace'
+import { routePath, useRoute, type Route } from './router'
+import { AppHeader, PrimaryButton } from './ui'
 
-type Screen = 'registration' | 'login' | 'project' | 'onboarding' | 'workspace'
+const defaultProjectId = 'default'
+const signedOutKey = 'dreamforge.signedOut.v1'
 
-const titles: Record<Screen, string> = {
-  registration: 'Регистрация',
+const titles: Record<Route['name'], string> = {
+  register: 'Регистрация',
   login: 'Вход',
-  project: 'Создание проекта',
+  projects: 'Проекты',
+  'project-new': 'Создание проекта',
   onboarding: 'Онбординг',
   workspace: 'ИИ-тренер',
+  unknown: 'DreamForge',
 }
 
-function authScreen() {
-  if (location.hash === '#login') return 'login'
-  if (location.hash === '#register') return 'registration'
-  return undefined
+function readSignedOut(): boolean {
+  try {
+    return sessionStorage.getItem(signedOutKey) === '1'
+  } catch {
+    return false
+  }
 }
 
-function projectScreen(profile: Profile): Screen {
-  if (!projectApi.readProject(profile.email)) return 'project'
-  return onboardingApi.readDraft(profile.email).completed ? 'workspace' : 'onboarding'
+function writeSignedOut(value: boolean) {
+  try {
+    if (value) sessionStorage.setItem(signedOutKey, '1')
+    else sessionStorage.removeItem(signedOutKey)
+  } catch {
+    // Ignore storage restriction errors in sessionStorage.
+  }
+}
+
+function defaultProjectPath(email: string): string {
+  if (!projectApi.readProject(email)) return '/projects/new'
+  return onboardingApi.readDraft(email).completed
+    ? routePath({ name: 'workspace', projectId: defaultProjectId })
+    : routePath({ name: 'onboarding', projectId: defaultProjectId })
+}
+
+function resolveRedirect(route: Route, profile: Profile | null): string | null {
+  if (!profile) {
+    if (route.name === 'login' || route.name === 'register') return null
+    return accountApi.readProfile() ? '/login' : '/register'
+  }
+
+  const project = projectApi.readProject(profile.email)
+  const onboardingDone = project ? onboardingApi.readDraft(profile.email).completed : false
+
+  if (route.name === 'unknown') return defaultProjectPath(profile.email)
+  if (route.name === 'onboarding') {
+    if (!project) return '/projects/new'
+    if (route.projectId !== defaultProjectId) return routePath({ name: 'onboarding', projectId: defaultProjectId })
+  }
+  if (route.name === 'workspace') {
+    if (!project) return '/projects/new'
+    if (!onboardingDone) return routePath({ name: 'onboarding', projectId: defaultProjectId })
+    if (route.projectId !== defaultProjectId) return routePath({ name: 'workspace', projectId: defaultProjectId })
+  }
+  return null
 }
 
 export function App() {
-  const [profile, setProfile] = useState(accountApi.readProfile)
-  const [screen, setScreen] = useState<Screen>(() => authScreen() ?? (profile ? projectScreen(profile) : 'registration'))
+  const [route, go] = useRoute()
+  const [profile, setProfile] = useState<Profile | null>(() => (readSignedOut() ? null : accountApi.readProfile()))
+  const redirect = resolveRedirect(route, profile)
 
   useEffect(() => {
     const timeouts = new Map<Element, number>()
@@ -58,40 +99,106 @@ export function App() {
   }, [])
 
   useEffect(() => {
-    function syncAuthScreen() {
-      setScreen(authScreen() ?? (profile ? projectScreen(profile) : 'registration'))
+    if (window.location.hash === '#login' || window.location.hash === '#register') {
+      go(window.location.hash === '#login' ? '/login' : '/register', { replace: true })
     }
-
-    window.addEventListener('hashchange', syncAuthScreen)
-    return () => window.removeEventListener('hashchange', syncAuthScreen)
-  }, [profile])
+  }, [go, route])
 
   useEffect(() => {
-    document.title = `${titles[screen]} · DreamForge`
-  }, [screen])
+    if (redirect) go(redirect, { replace: true })
+  }, [go, redirect])
+
+  useEffect(() => {
+    document.title = `${titles[route.name]} · DreamForge`
+  }, [route.name])
 
   function completeAuthentication(nextProfile: Profile) {
-    if (authScreen()) history.replaceState(history.state, '', location.pathname + location.search)
+    writeSignedOut(false)
     setProfile(nextProfile)
-    setScreen(projectScreen(nextProfile))
+    go(defaultProjectPath(nextProfile.email), { replace: true })
   }
 
-  if (screen === 'login') return <Login onComplete={completeAuthentication} />
-
-  if (profile && screen === 'project') {
-    return <ProjectCreation profile={profile} onBack={() => setScreen('registration')}
-      onComplete={() => setScreen('onboarding')} />
+  function logout() {
+    writeSignedOut(true)
+    setProfile(null)
+    go('/login')
   }
 
-  if (profile && screen === 'onboarding') {
-    return <Onboarding profile={profile} onBack={() => setScreen('project')}
-      onComplete={() => setScreen('workspace')} />
+  function openProjects() {
+    go('/projects')
   }
 
-  if (profile && screen === 'workspace') {
-    const project = projectApi.readProject(profile.email)
-    if (project) return <Workspace profile={profile} project={project} />
+  if (redirect) return null
+  if (route.name === 'login') return <Login onComplete={completeAuthentication} />
+  if (route.name === 'register') return <Registration profile={profile} onComplete={completeAuthentication} />
+  if (!profile) return <Registration profile={null} onComplete={completeAuthentication} />
+
+  const project = projectApi.readProject(profile.email)
+
+  if (route.name === 'projects') {
+    const onboardingDone = project ? onboardingApi.readDraft(profile.email).completed : false
+    const target = onboardingDone
+      ? routePath({ name: 'workspace', projectId: defaultProjectId })
+      : routePath({ name: 'onboarding', projectId: defaultProjectId })
+
+    return (
+      <div className="project-page">
+        <AppHeader profile={profile} onLogout={logout} />
+        <main className="project-main">
+          <section className="project-card" aria-labelledby="projects-title">
+            <h1 id="projects-title">Проекты</h1>
+            <p className="project-intro">Выберите проект для работы или создайте новый.</p>
+            <div className="projects-list">
+              {project ? (
+                <button type="button" className="projects-item" onClick={() => go(target)}>
+                  <span className="projects-item-copy">
+                    <strong>{project.name}</strong>
+                    {project.description.trim() && <small>{project.description}</small>}
+                  </span>
+                  <span className="projects-item-status">
+                    {onboardingDone ? 'Открыть' : 'Завершить онбординг'}
+                  </span>
+                </button>
+              ) : (
+                <p className="project-intro">Проектов пока нет.</p>
+              )}
+            </div>
+            <div className="projects-actions">
+              <PrimaryButton type="button" onClick={() => go('/projects/new')}>Создать проект</PrimaryButton>
+            </div>
+          </section>
+        </main>
+      </div>
+    )
   }
 
-  return <Registration profile={profile} onComplete={completeAuthentication} />
+  if (route.name === 'project-new') {
+    return (
+      <ProjectCreation
+        profile={profile}
+        onProjects={openProjects}
+        onLogout={logout}
+        onBack={() => go(project ? '/projects' : '/register')}
+        onComplete={() => go(routePath({ name: 'onboarding', projectId: defaultProjectId }))}
+      />
+    )
+  }
+
+  if (route.name === 'onboarding') {
+    return (
+      <Onboarding
+        profile={profile}
+        onProjects={openProjects}
+        onLogout={logout}
+        onBack={() => go('/projects/new')}
+        onComplete={() => go(routePath({ name: 'workspace', projectId: defaultProjectId }))}
+      />
+    )
+  }
+
+  if (route.name === 'workspace' && project) {
+    return <Workspace profile={profile} project={project} onProjects={openProjects} onLogout={logout} />
+  }
+
+  return null
 }

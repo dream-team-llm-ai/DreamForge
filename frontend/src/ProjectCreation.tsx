@@ -16,9 +16,11 @@ type ProjectCreationProps = {
   profile: Profile
   onBack: () => void
   onComplete: () => void
+  onProjects?: () => void
+  onLogout?: () => void
 }
 
-export function ProjectCreation({ profile, onBack, onComplete }: ProjectCreationProps) {
+export function ProjectCreation({ profile, onBack, onComplete, onProjects, onLogout }: ProjectCreationProps) {
   const [project, setProject] = useState(() => projectApi.readProject(profile.email) ?? {
     name: '',
     description: '',
@@ -52,7 +54,7 @@ export function ProjectCreation({ profile, onBack, onComplete }: ProjectCreation
 
   return (
     <div className="project-page">
-      <AppHeader profile={profile} />
+      <AppHeader profile={profile} onProjects={onProjects} onLogout={onLogout} />
       <main className="project-main">
         <div className="project-layout">
           <section className="project-card" aria-labelledby="project-title">

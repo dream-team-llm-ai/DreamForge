@@ -27,10 +27,12 @@ const steps = [
   },
 ] as const
 
-export function Onboarding({ profile, onBack, onComplete }: {
+export function Onboarding({ profile, onBack, onComplete, onProjects, onLogout }: {
   profile: Profile
   onBack: () => void
   onComplete: () => void
+  onProjects?: () => void
+  onLogout?: () => void
 }) {
   const [draft, setDraft] = useState(() => onboardingApi.readDraft(profile.email))
   const [ideaError, setIdeaError] = useState(false)
@@ -75,7 +77,7 @@ export function Onboarding({ profile, onBack, onComplete }: {
 
   return (
     <div className="project-page">
-      <AppHeader profile={profile} />
+      <AppHeader profile={profile} onProjects={onProjects} onLogout={onLogout} />
       <main className="onboarding-main">
         <div className="onboarding-layout">
           <div className="onboarding-progress" aria-label="Прогресс онбординга">
