@@ -30,7 +30,7 @@
 .research-hypothesis-details { position: relative; padding: 9px 12px 12px; }
 .research-hypothesis-details label { display: grid; gap: 4px; color: var(--muted); font-size: 11.5px; line-height: 15px; }
 .research-hypothesis-details :is(input, select) { width: 100%; min-width: 0; height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: #334155; font: inherit; font-size: 12.5px; }
-.research-hypothesis-details select { appearance: none; padding-right: 22px; background: var(--surface) url('./icons/research-chevron.svg') no-repeat right 8px center; }
+.research-hypothesis-details select { padding-right: 8px; background: var(--surface); }
 .research-delete-hypothesis { position: absolute; top: -25px; right: 24px; }
 .research .artifact-textarea { min-height: 48px; padding: 7px 9px; color: #334155; }
 .research .artifact-textarea::-webkit-resizer { background-image: url('./icons/research-resize.svg'); }

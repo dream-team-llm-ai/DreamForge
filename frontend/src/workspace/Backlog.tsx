@@ -1,0 +1,806 @@
+import { useState, type FormEvent } from 'react'
+import {
+  BACKLOG_EXECUTOR_LABELS,
+  BACKLOG_PRIORITY_LABELS,
+  BACKLOG_STATUS_LABELS,
+  BACKLOG_TYPE_LABELS,
+  DEFAULT_BACKLOG_FILTERS,
+  buildAgentBrief,
+  filterBacklogItems,
+  reorderBacklogItems,
+  type BacklogFilters,
+} from '../api/mockBacklog'
+import type {
+  BacklogExecutor,
+  BacklogItemOut,
+  BacklogItemType,
+  BacklogPriority,
+  BacklogStatus,
+  ProjectMemberOut,
+} from '../api/types'
+import { Icon, IconButton } from './Icon'
+import './artifact.css'
+import './backlog.css'
+
+const BACKLOG_TRANSFER = 'application/x-dreamforge-backlog'
+
+const ITEM_TYPES: BacklogItemType[] = ['story', 'task', 'bug', 'improvement']
+const PRIORITIES: BacklogPriority[] = ['low', 'medium', 'high', 'critical']
+const STATUSES: BacklogStatus[] = ['todo', 'in_progress', 'done']
+const EXECUTORS: BacklogExecutor[] = ['human', 'agent']
+
+interface BacklogFormState {
+  title: string
+  item_type: BacklogItemType
+  priority: BacklogPriority
+  status: BacklogStatus
+  epic: string
+  assignee_user_id: string
+  executor: BacklogExecutor
+  executor_reason: string
+  estimate_hours: string
+  story_points: string
+  acceptance_criteria: string[]
+}
+
+function toFormState(item?: BacklogItemOut | null): BacklogFormState {
+  if (!item) {
+    return {
+      title: '',
+      item_type: 'story',
+      priority: 'medium',
+      status: 'todo',
+      epic: '',
+      assignee_user_id: '',
+      executor: 'human',
+      executor_reason: '',
+      estimate_hours: '',
+      story_points: '',
+      acceptance_criteria: [''],
+    }
+  }
+  return {
+    title: item.title,
+    item_type: item.item_type,
+    priority: item.priority,
+    status: item.status,
+    epic: item.epic,
+    assignee_user_id: item.assignee_user_id ?? '',
+    executor: item.executor,
+    executor_reason: item.executor_reason,
+    estimate_hours: item.estimate_hours !== null ? String(item.estimate_hours) : '',
+    story_points: item.story_points !== null ? String(item.story_points) : '',
+    acceptance_criteria: item.acceptance_criteria.length > 0 ? [...item.acceptance_criteria] : [''],
+  }
+}
+
+function parseOptionalNumber(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const num = Number(trimmed)
+  return Number.isFinite(num) && num >= 0 ? num : null
+}
+
+function parseOptionalInt(raw: string): number | null {
+  const num = parseOptionalNumber(raw)
+  return num === null ? null : Math.trunc(num)
+}
+
+export function Backlog({
+  items,
+  members,
+  onChange,
+  onSelectItem,
+  error,
+}: {
+  items: BacklogItemOut[]
+  members: ProjectMemberOut[]
+  onChange: (next: BacklogItemOut[]) => void
+  onSelectItem?: (id: string | null) => void
+  error?: boolean
+}) {
+  const [filters, setFilters] = useState<BacklogFilters>(DEFAULT_BACKLOG_FILTERS)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [draggedId, setDraggedId] = useState<string | null>(null)
+  const [editingItem, setEditingItem] = useState<BacklogItemOut | 'new' | null>(null)
+  const [form, setForm] = useState<BacklogFormState>(() => toFormState())
+  const [formError, setFormError] = useState('')
+  const [briefItem, setBriefItem] = useState<BacklogItemOut | null>(null)
+  const [copiedBrief, setCopiedBrief] = useState(false)
+
+  const filteredItems = filterBacklogItems(items, filters)
+  const hasActiveFilters = Boolean(
+    filters.search.trim() || filters.item_type || filters.priority || filters.status || filters.executor,
+  )
+
+  const memberNameById = new Map(members.map(member => [member.user_id, member.name]))
+
+  function selectRow(id: string | null) {
+    setSelectedId(id)
+    onSelectItem?.(id)
+  }
+
+  function openCreateModal() {
+    setForm(toFormState())
+    setFormError('')
+    setEditingItem('new')
+  }
+
+  function openEditModal(item: BacklogItemOut) {
+    setForm(toFormState(item))
+    setFormError('')
+    setEditingItem(item)
+  }
+
+  function handleDelete(id: string) {
+    const next = items
+      .filter(item => item.id !== id)
+      .map((item, position) => (item.position === position ? item : { ...item, position }))
+    onChange(next)
+    if (selectedId === id) selectRow(null)
+    if (briefItem?.id === id) setBriefItem(null)
+  }
+
+  function handleSaveForm(event: FormEvent) {
+    event.preventDefault()
+    const cleanTitle = form.title.trim()
+    if (!cleanTitle) {
+      setFormError('Введите название задачи')
+      return
+    }
+    const cleanCriteria = form.acceptance_criteria.map(c => c.trim()).filter(Boolean)
+    const now = new Date().toISOString()
+
+    if (editingItem === 'new') {
+      const created: BacklogItemOut = {
+        id: crypto.randomUUID(),
+        project_id: items[0]?.project_id ?? 'demo-project',
+        title: cleanTitle,
+        item_type: form.item_type,
+        priority: form.priority,
+        status: form.status,
+        epic: form.epic.trim(),
+        assignee_user_id: form.assignee_user_id || null,
+        executor: form.executor,
+        executor_reason: form.executor_reason.trim(),
+        estimate_hours: parseOptionalNumber(form.estimate_hours),
+        story_points: parseOptionalInt(form.story_points),
+        acceptance_criteria: cleanCriteria,
+        position: items.length,
+        version: 1,
+        created_at: now,
+        updated_at: now,
+      }
+      onChange([...items, created])
+      selectRow(created.id)
+    } else if (editingItem) {
+      const next = items.map(item =>
+        item.id === editingItem.id
+          ? {
+              ...item,
+              title: cleanTitle,
+              item_type: form.item_type,
+              priority: form.priority,
+              status: form.status,
+              epic: form.epic.trim(),
+              assignee_user_id: form.assignee_user_id || null,
+              executor: form.executor,
+              executor_reason: form.executor_reason.trim(),
+              estimate_hours: parseOptionalNumber(form.estimate_hours),
+              story_points: parseOptionalInt(form.story_points),
+              acceptance_criteria: cleanCriteria,
+              version: item.version + 1,
+              updated_at: now,
+            }
+          : item,
+      )
+      onChange(next)
+    }
+
+    setEditingItem(null)
+    setFormError('')
+  }
+
+  function moveRelative(itemId: string, direction: -1 | 1) {
+    const visibleIndex = filteredItems.findIndex(item => item.id === itemId)
+    const neighbor = filteredItems[visibleIndex + direction]
+    if (!neighbor) return
+    const targetIndex = items.findIndex(item => item.id === neighbor.id)
+    if (targetIndex === -1) return
+    onChange(reorderBacklogItems(items, itemId, targetIndex))
+  }
+
+  async function handleCopyBrief(markdown: string) {
+    try {
+      await navigator.clipboard.writeText(markdown)
+      setCopiedBrief(true)
+      window.setTimeout(() => setCopiedBrief(false), 1800)
+    } catch {
+      setCopiedBrief(false)
+    }
+  }
+
+  const activeBrief = briefItem ? buildAgentBrief(briefItem, members) : null
+
+  return (
+    <div className="artifact backlog">
+      <header className="backlog-header">
+        <h1>Бэклог продукта</h1>
+        <button type="button" className="backlog-primary-btn" onClick={openCreateModal}>
+          + Новая задача
+        </button>
+      </header>
+
+      <div className="backlog-filters" role="search" aria-label="Фильтры бэклога">
+        <input
+          type="search"
+          className="backlog-search"
+          aria-label="Поиск по бэклогу"
+          placeholder="Поиск по бэклогу"
+          value={filters.search}
+          onChange={event => setFilters(prev => ({ ...prev, search: event.target.value }))}
+        />
+
+        <select
+          className="backlog-filter-select"
+          aria-label="Фильтр по типу"
+          value={filters.item_type}
+          onChange={event =>
+            setFilters(prev => ({ ...prev, item_type: event.target.value as BacklogItemType | '' }))
+          }
+        >
+          <option value="">Тип</option>
+          {ITEM_TYPES.map(type => (
+            <option key={type} value={type}>
+              {BACKLOG_TYPE_LABELS[type]}
+            </option>
+          ))}
+        </select>
+
+        <select
+          className="backlog-filter-select"
+          aria-label="Фильтр по приоритету"
+          value={filters.priority}
+          onChange={event =>
+            setFilters(prev => ({ ...prev, priority: event.target.value as BacklogPriority | '' }))
+          }
+        >
+          <option value="">Приоритет</option>
+          {PRIORITIES.map(priority => (
+            <option key={priority} value={priority}>
+              {BACKLOG_PRIORITY_LABELS[priority]}
+            </option>
+          ))}
+        </select>
+
+        <select
+          className="backlog-filter-select"
+          aria-label="Фильтр по статусу"
+          value={filters.status}
+          onChange={event =>
+            setFilters(prev => ({ ...prev, status: event.target.value as BacklogStatus | '' }))
+          }
+        >
+          <option value="">Статус</option>
+          {STATUSES.map(status => (
+            <option key={status} value={status}>
+              {BACKLOG_STATUS_LABELS[status]}
+            </option>
+          ))}
+        </select>
+
+        <select
+          className="backlog-filter-select"
+          aria-label="Фильтр по исполнителю"
+          value={filters.executor}
+          onChange={event =>
+            setFilters(prev => ({ ...prev, executor: event.target.value as BacklogExecutor | '' }))
+          }
+        >
+          <option value="">Исполнитель</option>
+          {EXECUTORS.map(executor => (
+            <option key={executor} value={executor}>
+              {BACKLOG_EXECUTOR_LABELS[executor]}
+            </option>
+          ))}
+        </select>
+
+        {hasActiveFilters && (
+          <button
+            type="button"
+            className="backlog-ghost-btn"
+            onClick={() => setFilters(DEFAULT_BACKLOG_FILTERS)}
+          >
+            Сбросить
+          </button>
+        )}
+      </div>
+
+      <div className="backlog-table-wrap">
+        {items.length === 0 ? (
+          <>
+            <div className="backlog-empty-header" aria-hidden="true">
+              <span>Название</span>
+              <span>Тип</span>
+              <span>Приоритет</span>
+              <span>Статус</span>
+              <span>Ответственный</span>
+            </div>
+            <div className="backlog-empty">
+              <div className="backlog-empty-circle">
+                <Icon name="backlog-tab" />
+              </div>
+              <h2>Бэклог пока пуст</h2>
+              <p>
+                Добавьте первую задачу: пользовательскую историю, задачу, ошибку или улучшение.
+                ИИ-тренер поможет с декомпозицией и критериями приёмки.
+              </p>
+              <button type="button" className="backlog-primary-btn" onClick={openCreateModal}>
+                + Добавить первую задачу
+              </button>
+            </div>
+          </>
+        ) : filteredItems.length === 0 ? (
+          <div className="backlog-empty">
+            <h2>Ничего не найдено</h2>
+            <p>По выбранным фильтрам и поисковому запросу задач не найдено.</p>
+            <button
+              type="button"
+              className="backlog-secondary-btn"
+              onClick={() => setFilters(DEFAULT_BACKLOG_FILTERS)}
+            >
+              Сбросить фильтры
+            </button>
+          </div>
+        ) : (
+          <div className="backlog-table-scroll">
+            <table className="backlog-table">
+              <thead>
+                <tr>
+                  <th scope="col">Название</th>
+                  <th scope="col">Тип</th>
+                  <th scope="col">Приоритет</th>
+                  <th scope="col">Статус</th>
+                  <th scope="col">Ответственный</th>
+                  <th scope="col">Действия</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredItems.map((item, visibleIndex) => {
+                  const assigneeName = item.assignee_user_id
+                    ? memberNameById.get(item.assignee_user_id) ?? 'Участник'
+                    : 'Не назначен'
+                  const targetFullIndex = items.findIndex(entry => entry.id === item.id)
+
+                  return (
+                    <tr
+                      key={item.id}
+                      draggable
+                      className={[
+                        'backlog-row',
+                        selectedId === item.id ? 'backlog-row--selected' : '',
+                        draggedId === item.id ? 'backlog-row--dragged' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                      onDragStart={event => {
+                        event.dataTransfer.setData(BACKLOG_TRANSFER, item.id)
+                        event.dataTransfer.effectAllowed = 'move'
+                        setDraggedId(item.id)
+                      }}
+                      onDragEnd={() => setDraggedId(null)}
+                      onDragOver={event => {
+                        if (!event.dataTransfer.types.includes(BACKLOG_TRANSFER)) return
+                        event.preventDefault()
+                        event.dataTransfer.dropEffect = 'move'
+                      }}
+                      onDrop={event => {
+                        const sourceId = event.dataTransfer.getData(BACKLOG_TRANSFER)
+                        if (!sourceId || sourceId === item.id || targetFullIndex === -1) return
+                        event.preventDefault()
+                        onChange(reorderBacklogItems(items, sourceId, targetFullIndex))
+                        setDraggedId(null)
+                      }}
+                    >
+                      <td>
+                        <div className="backlog-title-cell">
+                          <span className="backlog-drag-handle" aria-hidden="true" title="Перетащите для изменения порядка">
+                            ⋮⋮
+                          </span>
+                          <div className="backlog-title-main">
+                            <button
+                              type="button"
+                              className="backlog-title-btn"
+                              onClick={() => selectRow(selectedId === item.id ? null : item.id)}
+                            >
+                              {item.title}
+                            </button>
+                            {(item.epic || item.estimate_hours !== null || item.story_points !== null) && (
+                              <div className="backlog-meta-row">
+                                {item.epic && <span className="backlog-meta-chip">{item.epic}</span>}
+                                {item.estimate_hours !== null && (
+                                  <span className="backlog-meta-chip">{item.estimate_hours} ч</span>
+                                )}
+                                {item.story_points !== null && (
+                                  <span className="backlog-meta-chip">{item.story_points} SP</span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        <span className="backlog-pill backlog-pill--type">
+                          {BACKLOG_TYPE_LABELS[item.item_type]}
+                        </span>
+                      </td>
+                      <td>
+                        <span className={`backlog-pill backlog-pill--priority-${item.priority}`}>
+                          {BACKLOG_PRIORITY_LABELS[item.priority]}
+                        </span>
+                      </td>
+                      <td>
+                        <span className={`backlog-pill backlog-pill--status-${item.status}`}>
+                          {BACKLOG_STATUS_LABELS[item.status]}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="backlog-assignee-cell">
+                          <span className="backlog-assignee-name">{assigneeName}</span>
+                          <span className={`backlog-executor-badge backlog-executor-badge--${item.executor}`}>
+                            {BACKLOG_EXECUTOR_LABELS[item.executor]}
+                          </span>
+                        </div>
+                      </td>
+                      <td>
+                        <div className="backlog-actions">
+                          <button
+                            type="button"
+                            className="backlog-action-btn"
+                            aria-label={`Поднять задачу «${item.title}»`}
+                            title="Выше"
+                            disabled={visibleIndex === 0}
+                            onClick={() => moveRelative(item.id, -1)}
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            className="backlog-action-btn"
+                            aria-label={`Опустить задачу «${item.title}»`}
+                            title="Ниже"
+                            disabled={visibleIndex === filteredItems.length - 1}
+                            onClick={() => moveRelative(item.id, 1)}
+                          >
+                            ↓
+                          </button>
+                          <button
+                            type="button"
+                            className="backlog-action-btn backlog-action-btn--brief"
+                            aria-label={`AgentBrief для «${item.title}»`}
+                            onClick={() => {
+                              setCopiedBrief(false)
+                              setBriefItem(item)
+                            }}
+                          >
+                            AgentBrief
+                          </button>
+                          <button
+                            type="button"
+                            className="backlog-action-btn"
+                            aria-label={`Редактировать «${item.title}»`}
+                            onClick={() => openEditModal(item)}
+                          >
+                            Изм.
+                          </button>
+                          <button
+                            type="button"
+                            className="backlog-action-btn backlog-action-btn--danger"
+                            aria-label={`Удалить «${item.title}»`}
+                            onClick={() => handleDelete(item.id)}
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {error && (
+        <p className="field-error" role="alert">
+          Не удалось сохранить бэклог в этом браузере.
+        </p>
+      )}
+
+      {editingItem !== null && (
+        <div
+          className="backlog-modal-backdrop"
+          role="presentation"
+          onClick={event => {
+            if (event.target === event.currentTarget) setEditingItem(null)
+          }}
+        >
+          <form
+            className="backlog-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="backlog-modal-title"
+            onSubmit={handleSaveForm}
+          >
+            <div className="backlog-modal-header">
+              <h2 id="backlog-modal-title">
+                {editingItem === 'new' ? 'Новая задача бэклога' : 'Редактирование задачи'}
+              </h2>
+              <IconButton icon="close" label="Закрыть окно" onClick={() => setEditingItem(null)} />
+            </div>
+
+            <div className="backlog-form-grid">
+              <label className="backlog-field backlog-field--full">
+                Название *
+                <input
+                  value={form.title}
+                  placeholder="Например: Автоматический поиск подписок по выписке"
+                  onChange={event => {
+                    setFormError('')
+                    setForm(prev => ({ ...prev, title: event.target.value }))
+                  }}
+                />
+              </label>
+
+              <label className="backlog-field">
+                Тип
+                <select
+                  value={form.item_type}
+                  onChange={event =>
+                    setForm(prev => ({ ...prev, item_type: event.target.value as BacklogItemType }))
+                  }
+                >
+                  {ITEM_TYPES.map(type => (
+                    <option key={type} value={type}>
+                      {BACKLOG_TYPE_LABELS[type]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="backlog-field">
+                Приоритет
+                <select
+                  value={form.priority}
+                  onChange={event =>
+                    setForm(prev => ({ ...prev, priority: event.target.value as BacklogPriority }))
+                  }
+                >
+                  {PRIORITIES.map(priority => (
+                    <option key={priority} value={priority}>
+                      {BACKLOG_PRIORITY_LABELS[priority]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="backlog-field">
+                Статус
+                <select
+                  value={form.status}
+                  onChange={event =>
+                    setForm(prev => ({ ...prev, status: event.target.value as BacklogStatus }))
+                  }
+                >
+                  {STATUSES.map(status => (
+                    <option key={status} value={status}>
+                      {BACKLOG_STATUS_LABELS[status]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="backlog-field">
+                Эпик
+                <input
+                  value={form.epic}
+                  placeholder="Например: Подписки"
+                  onChange={event => setForm(prev => ({ ...prev, epic: event.target.value }))}
+                />
+              </label>
+
+              <label className="backlog-field">
+                Ответственный
+                <select
+                  value={form.assignee_user_id}
+                  onChange={event => setForm(prev => ({ ...prev, assignee_user_id: event.target.value }))}
+                >
+                  <option value="">Не назначен</option>
+                  {members.map(member => (
+                    <option key={member.user_id} value={member.user_id}>
+                      {member.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="backlog-field">
+                Исполнитель
+                <select
+                  value={form.executor}
+                  onChange={event =>
+                    setForm(prev => ({ ...prev, executor: event.target.value as BacklogExecutor }))
+                  }
+                >
+                  {EXECUTORS.map(executor => (
+                    <option key={executor} value={executor}>
+                      {BACKLOG_EXECUTOR_LABELS[executor]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="backlog-field">
+                Оценка (часы)
+                <input
+                  type="number"
+                  min="0"
+                  step="0.5"
+                  placeholder="Например: 4"
+                  value={form.estimate_hours}
+                  onChange={event => setForm(prev => ({ ...prev, estimate_hours: event.target.value }))}
+                />
+              </label>
+
+              <label className="backlog-field">
+                Story Points
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  placeholder="Например: 3"
+                  value={form.story_points}
+                  onChange={event => setForm(prev => ({ ...prev, story_points: event.target.value }))}
+                />
+              </label>
+
+              <label className="backlog-field backlog-field--full">
+                Обоснование выбора исполнителя
+                <textarea
+                  placeholder="Почему задачу выполняет человек или ИИ-агент?"
+                  value={form.executor_reason}
+                  onChange={event => setForm(prev => ({ ...prev, executor_reason: event.target.value }))}
+                />
+              </label>
+
+              <div className="backlog-field backlog-field--full">
+                <span>Критерии приёмки</span>
+                <div className="backlog-criteria-list">
+                  {form.acceptance_criteria.map((criterion, index) => (
+                    <div key={index} className="backlog-criteria-row">
+                      <input
+                        aria-label={`Критерий приёмки ${index + 1}`}
+                        placeholder="Опишите критерий приёмки"
+                        value={criterion}
+                        onChange={event => {
+                          const nextCriteria = [...form.acceptance_criteria]
+                          nextCriteria[index] = event.target.value
+                          setForm(prev => ({ ...prev, acceptance_criteria: nextCriteria }))
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="backlog-action-btn backlog-action-btn--danger"
+                        aria-label={`Удалить критерий ${index + 1}`}
+                        onClick={() => {
+                          const nextCriteria = form.acceptance_criteria.filter((_, idx) => idx !== index)
+                          setForm(prev => ({
+                            ...prev,
+                            acceptance_criteria: nextCriteria.length > 0 ? nextCriteria : [''],
+                          }))
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <div>
+                  <button
+                    type="button"
+                    className="backlog-secondary-btn"
+                    onClick={() =>
+                      setForm(prev => ({ ...prev, acceptance_criteria: [...prev.acceptance_criteria, ''] }))
+                    }
+                  >
+                    + Добавить критерий
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {formError && (
+              <p className="field-error" role="alert">
+                {formError}
+              </p>
+            )}
+
+            <div className="backlog-modal-actions">
+              <button type="button" className="backlog-ghost-btn" onClick={() => setEditingItem(null)}>
+                Отмена
+              </button>
+              <button type="submit" className="backlog-primary-btn">
+                {editingItem === 'new' ? 'Создать задачу' : 'Сохранить'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {activeBrief && (
+        <div
+          className="backlog-modal-backdrop"
+          role="presentation"
+          onClick={event => {
+            if (event.target === event.currentTarget) setBriefItem(null)
+          }}
+        >
+          <div
+            className="backlog-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="backlog-brief-title"
+          >
+            <div className="backlog-modal-header">
+              <h2 id="backlog-brief-title">AgentBrief: {activeBrief.title}</h2>
+              <div className="backlog-actions">
+                <span className={`backlog-executor-badge backlog-executor-badge--${activeBrief.executor}`}>
+                  {BACKLOG_EXECUTOR_LABELS[activeBrief.executor]}
+                </span>
+                <IconButton icon="close" label="Закрыть AgentBrief" onClick={() => setBriefItem(null)} />
+              </div>
+            </div>
+
+            <div className="backlog-brief-section">
+              <h3>Контекст задачи</h3>
+              <p>{activeBrief.context_summary}</p>
+            </div>
+
+            <div className="backlog-brief-section">
+              <h3>Критерии приёмки</h3>
+              {activeBrief.acceptance_criteria.length > 0 ? (
+                <ul className="backlog-brief-list">
+                  {activeBrief.acceptance_criteria.map((criterion, index) => (
+                    <li key={index}>{criterion}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p>Критерии приёмки пока не заданы.</p>
+              )}
+            </div>
+
+            <div className="backlog-brief-section">
+              <h3>Бриф (Markdown)</h3>
+              <pre className="backlog-brief-markdown">{activeBrief.brief_markdown}</pre>
+            </div>
+
+            <div className="backlog-modal-actions">
+              <button
+                type="button"
+                className="backlog-secondary-btn"
+                onClick={() => void handleCopyBrief(activeBrief.brief_markdown)}
+              >
+                <Icon name="proposal-copy" />
+                {copiedBrief ? 'Скопировано' : 'Копировать Markdown'}
+              </button>
+              <button type="button" className="backlog-ghost-btn" onClick={() => setBriefItem(null)}>
+                Закрыть
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

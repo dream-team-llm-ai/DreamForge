@@ -147,7 +147,9 @@ export function Trainer({ dialog, draft, attachment, busy, scope, onDraft, onAtt
             <div>
               <p>{stage.greeting}</p>
               <div className="trainer-context-prompts">
-                <button type="button" disabled={busy} onClick={() => onSend(stage.prompt)}>{stage.prompt}</button>
+                {('prompts' in stage ? stage.prompts : [stage.prompt]).map(prompt => (
+                  <button type="button" key={prompt} disabled={busy} onClick={() => onSend(prompt)}>{prompt}</button>
+                ))}
               </div>
             </div>
           </div>

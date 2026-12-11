@@ -16,6 +16,15 @@ import { Smarter } from './Smarter'
 import { Research } from './Research'
 import { researchApi, type Hypothesis, type ResearchPlan } from '../api/mockResearch'
 import { Theory } from './Theory'
+import { Canvas } from './Canvas'
+import { canvasApi } from '../api/mockCanvas'
+import { StoryMap } from './StoryMap'
+import { storyMapApi } from '../api/mockStoryMap'
+import { Backlog } from './Backlog'
+import { backlogApi, mockDemoMembers } from '../api/mockBacklog'
+import { Sprints } from './Sprints'
+import { computeSprintCapacity, sprintsApi } from '../api/mockSprints'
+import type { BacklogItemOut, CanvasData, SprintDetailOut, StoryMapData } from '../api/types'
 import { readWorkspace, saveWorkspace, type DialogSelection } from './workspaceStorage'
 import './workspace.css'
 
@@ -39,6 +48,15 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
   const [smarterError, setSmarterError] = useState(false)
   const [research, setResearch] = useState(() => researchApi.read(profile.email))
   const [researchError, setResearchError] = useState(false)
+  const [canvas, setCanvas] = useState(() => canvasApi.read(profile.email))
+  const [canvasError, setCanvasError] = useState(false)
+  const [storyMap, setStoryMap] = useState(() => storyMapApi.read(profile.email))
+  const [storyMapError, setStoryMapError] = useState(false)
+  const [backlog, setBacklog] = useState(() => backlogApi.read(profile.email))
+  const [backlogError, setBacklogError] = useState(false)
+  const [sprints, setSprints] = useState(() => sprintsApi.read(profile.email))
+  const [sprintsError, setSprintsError] = useState(false)
+  const [activeSprintId, setActiveSprintId] = useState<string | null>(() => sprints[0]?.id ?? null)
   const [initialWorkspace] = useState(() => readWorkspace(profile.email))
   const [layout, dispatch] = useReducer(updateLayout, initialWorkspace.layout)
   const [stacked, setStacked] = useState(() => matchMedia(stackedPanels).matches)
@@ -161,6 +179,64 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
     const hypotheses = exists ? research.hypotheses.map(row => row.id === proposal.id ? proposal : row)
       : [...research.hypotheses, proposal]
     saveResearch({ ...research, hypotheses, expanded: proposal.id })
+  }
+
+  function saveCanvas(next: CanvasData) {
+    setCanvas(next)
+    try {
+      canvasApi.save(profile.email, next)
+      setCanvasError(false)
+    } catch {
+      setCanvasError(true)
+    }
+  }
+
+  function saveStoryMap(next: StoryMapData) {
+    setStoryMap(next)
+    try {
+      storyMapApi.save(profile.email, next)
+      setStoryMapError(false)
+    } catch {
+      setStoryMapError(true)
+    }
+  }
+
+  function saveSprints(next: SprintDetailOut[]) {
+    setSprints(next)
+    try {
+      sprintsApi.save(profile.email, next)
+      setSprintsError(false)
+    } catch {
+      setSprintsError(true)
+    }
+  }
+
+  function saveBacklog(next: BacklogItemOut[]) {
+    setBacklog(next)
+    try {
+      backlogApi.save(profile.email, next)
+      setBacklogError(false)
+    } catch {
+      setBacklogError(true)
+    }
+    const byId = new Map(next.map(item => [item.id, item]))
+    saveSprints(sprints.map(sprint => {
+      if (sprint.status === 'completed') return sprint
+      const items = sprint.items.flatMap(item => {
+        const updated = byId.get(item.id)
+        return updated ? [updated] : []
+      })
+      return {
+        ...sprint,
+        items,
+        capacity_summary: computeSprintCapacity({
+          capacity_unit: sprint.capacity_unit,
+          capacity_limit: sprint.capacity_limit,
+          team_availability: sprint.team_availability,
+          items,
+        }),
+      }
+    }))
   }
 
   function toggleMenu(panel: PanelId, anchor?: HTMLButtonElement) {
@@ -339,7 +415,7 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
                                   dispatch({ type: 'move', panel: other.id, tool })
                                 }
                               }}>
-                              <Icon name={tool === 'overview' || tool === 'ikr' || tool === 'smarter' || tool === 'research'
+                              <Icon name={!isTheoryTab(tool) && tool !== 'trainer'
                                 ? `${tool}-tab` : tools[tool].icon} /><span>{tabLabel(tool)}</span>
                             </button>
                             <IconButton icon="close" label={`Закрыть вкладку «${tabLabel(tool)}»`}
@@ -438,6 +514,15 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
                       <Smarter value={smarter} onChange={saveSmarter} error={smarterError} />
                     ) : panel.active === 'research' ? (
                       <Research plan={research} onChange={saveResearch} error={researchError} />
+                    ) : panel.active === 'canvas' ? (
+                      <Canvas value={canvas} onChange={saveCanvas} error={canvasError} />
+                    ) : panel.active === 'stories' ? (
+                      <StoryMap value={storyMap} onChange={saveStoryMap} error={storyMapError} />
+                    ) : panel.active === 'backlog' ? (
+                      <Backlog items={backlog} members={mockDemoMembers} onChange={saveBacklog} error={backlogError} />
+                    ) : panel.active === 'sprints' ? (
+                      <Sprints sprints={sprints} activeSprintId={activeSprintId} backlogItems={backlog}
+                        members={mockDemoMembers} onSelectSprint={setActiveSprintId} onChangeSprints={saveSprints} error={sprintsError} />
                     ) : panel.active && isTheoryTab(panel.active) ? (
                       <Theory key={panel.active} section={theorySection(layout, panel.active)}
                         scrollTop={layout.theoryScroll[panel.active]}
@@ -448,10 +533,9 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
                         onOpenTab={section => openTool(theoryTab(section), panel.id, section)} />
                     ) : (
                       <div className="workspace-placeholder">
-                        {panel.active ? <><h1>{tools[panel.active].label}</h1><p>Инструмент пока в разработке.</p></>
-                          : <button type="button" className="text-button" onClick={() => toggleMenu(panel.id)}>
-                            Открыть инструмент
-                          </button>}
+                        <button type="button" className="text-button" onClick={() => toggleMenu(panel.id)}>
+                          Открыть инструмент
+                        </button>
                       </div>
                     )}
                   </div>
