@@ -11,20 +11,39 @@ import { Trainer, type PromptId } from './Trainer'
 import { ProjectOverview } from './ProjectOverview'
 import { Ikr } from './Ikr'
 import { ikrApi, type Ikr as IkrValue } from '../api/mockIkr'
-import { smarterApi, type SmarterDraft, type SmarterProposal } from '../api/mockSmarter'
+import { smarterApi, type CriterionId, type SmarterDraft } from '../api/mockSmarter'
 import { Smarter } from './Smarter'
-import { Research } from './Research'
+import { Research, type ResearchSubtab } from './Research'
 import { researchApi, type Hypothesis, type ResearchPlan } from '../api/mockResearch'
+import { materialsApi, researchAnalysisApi } from '../api/mockResearchMaterials'
 import { Theory } from './Theory'
 import { Canvas } from './Canvas'
-import { canvasApi } from '../api/mockCanvas'
+import { canvasApi, CANVAS_BLOCK_KEYS } from '../api/mockCanvas'
 import { StoryMap } from './StoryMap'
-import { storyMapApi } from '../api/mockStoryMap'
+import { storyMapApi, isValidStoryMapData } from '../api/mockStoryMap'
 import { Backlog } from './Backlog'
-import { backlogApi, mockDemoMembers } from '../api/mockBacklog'
-import { Sprints } from './Sprints'
-import { computeSprintCapacity, sprintsApi } from '../api/mockSprints'
-import type { BacklogItemOut, CanvasData, SprintDetailOut, StoryMapData } from '../api/types'
+import { backlogApi } from '../api/mockBacklog'
+import { MAX_PROJECT_MEMBERS, membersApi } from '../api/mockMembers'
+import { Sprints, type SprintsSubtab } from './Sprints'
+import { computeSprintCapacity, createSprintDraft, sprintsApi } from '../api/mockSprints'
+import { createTeamReviewDraft, teamReviewsApi } from '../api/mockTeamReviews'
+import { TeamMembersModal } from './TeamMembersModal'
+import type {
+  BacklogDraftPatch,
+  BacklogItemOut,
+  CanvasData,
+  CanvasItem,
+  DraftOut,
+  MaterialOut,
+  ProjectMemberOut,
+  ResearchAnalysisData,
+  SprintDetailOut,
+  SprintDraftPatch,
+  StoryMapData,
+  TeamReviewDraftPatch,
+  TeamReviewOut,
+  TrainerMode,
+} from '../api/types'
 import { readWorkspace, saveWorkspace, type DialogSelection } from './workspaceStorage'
 import './workspace.css'
 
@@ -33,6 +52,31 @@ const stackedPanels = '(max-width: 760px)'
 
 function clampSplit(value: number) {
   return Math.max(25, Math.min(75, value))
+}
+
+function scopeToTrainerMode(
+  scope: StageId | undefined,
+  researchTab: ResearchSubtab,
+  sprintsTab: SprintsSubtab,
+): TrainerMode {
+  switch (scope) {
+    case 'ikr':
+      return 'ikr'
+    case 'research':
+      return researchTab === 'analysis' ? 'research_analysis' : 'research_plan'
+    case 'smarter':
+      return 'smarter'
+    case 'canvas':
+      return 'canvas'
+    case 'stories':
+      return 'story_map'
+    case 'backlog':
+      return 'backlog'
+    case 'sprints':
+      return sprintsTab === 'reviews' ? 'team_review' : 'sprint'
+    default:
+      return 'general'
+  }
 }
 
 export function Workspace({ profile, project: initialProject, onProjects, onLogout }: {
@@ -48,15 +92,30 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
   const [smarterError, setSmarterError] = useState(false)
   const [research, setResearch] = useState(() => researchApi.read(profile.email))
   const [researchError, setResearchError] = useState(false)
+  const [materials, setMaterials] = useState<MaterialOut[]>(() => materialsApi.read(profile.email))
+  const [materialsError, setMaterialsError] = useState(false)
+  const [researchAnalysis, setResearchAnalysis] = useState<ResearchAnalysisData>(() =>
+    researchAnalysisApi.read(profile.email),
+  )
+  const [researchAnalysisError, setResearchAnalysisError] = useState(false)
+  const [researchTab, setResearchTab] = useState<ResearchSubtab>('plan')
   const [canvas, setCanvas] = useState(() => canvasApi.read(profile.email))
   const [canvasError, setCanvasError] = useState(false)
   const [storyMap, setStoryMap] = useState(() => storyMapApi.read(profile.email))
   const [storyMapError, setStoryMapError] = useState(false)
   const [backlog, setBacklog] = useState(() => backlogApi.read(profile.email))
   const [backlogError, setBacklogError] = useState(false)
+  const [members, setMembers] = useState<ProjectMemberOut[]>(() => membersApi.read(profile.email))
+  const [membersError, setMembersError] = useState(false)
+  const [teamModalOpen, setTeamModalOpen] = useState(false)
   const [initialWorkspace] = useState(() => readWorkspace(profile.email))
   const [sprints, setSprints] = useState(() => sprintsApi.read(profile.email))
   const [sprintsError, setSprintsError] = useState(false)
+  const [teamReviews, setTeamReviews] = useState<TeamReviewOut[]>(() =>
+    teamReviewsApi.read(profile.email),
+  )
+  const [teamReviewsError, setTeamReviewsError] = useState(false)
+  const [sprintsTab, setSprintsTab] = useState<SprintsSubtab>('plan')
   const [activeSprintId, setActiveSprintId] = useState<string | null>(() => {
     const savedId = initialWorkspace.activeSprintId
     return savedId && sprints.some(sprint => sprint.id === savedId) ? savedId : sprints[0]?.id ?? null
@@ -88,6 +147,7 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
   const editor = layout.panels.find(panel => panel.id !== trainerPanel?.id)?.active
   const context = editor && isTheoryTab(editor) ? theorySection(layout, editor) : editor
   const scope = layout.panels.length === 1 && trainerPanel ? layout.trainerStage : stageIds.find(stage => stage === context)
+  const trainerMode = scopeToTrainerMode(scope, researchTab, sprintsTab)
   const dialogScope = scope ?? 'general'
   const demoDialogs = [smarterDemo, researchDemo].filter(demo =>
     demo.scope && (demo.scope === scope || layout.visited.includes(demo.scope)) && !dialogs.some(dialog => dialog.id === demo.id))
@@ -160,13 +220,6 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
     }
   }
 
-  function applySmarter(proposal: SmarterProposal) {
-    saveSmarter({
-      expanded: proposal.criterion,
-      criteria: { ...smarter.criteria, [proposal.criterion]: proposal.text },
-    })
-  }
-
   function saveResearch(next: ResearchPlan) {
     setResearch(next)
     try {
@@ -177,11 +230,292 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
     }
   }
 
+  function saveMaterials(next: MaterialOut[]) {
+    setMaterials(next)
+    try {
+      materialsApi.save(profile.email, next)
+      setMaterialsError(false)
+    } catch {
+      setMaterialsError(true)
+    }
+  }
+
+  function saveResearchAnalysis(next: ResearchAnalysisData) {
+    setResearchAnalysis(next)
+    try {
+      researchAnalysisApi.save(profile.email, next)
+      setResearchAnalysisError(false)
+    } catch {
+      setResearchAnalysisError(true)
+    }
+  }
+
+  function saveMembers(next: ProjectMemberOut[]) {
+    setMembers(next)
+    try {
+      membersApi.save(profile.email, next)
+      setMembersError(false)
+    } catch {
+      setMembersError(true)
+    }
+  }
+
+  function saveTeamReviews(next: TeamReviewOut[]) {
+    setTeamReviews(next)
+    try {
+      teamReviewsApi.save(profile.email, next)
+      setTeamReviewsError(false)
+    } catch {
+      setTeamReviewsError(true)
+    }
+  }
+
+  function updateDialogDraftStatus(
+    dialogId: string,
+    draftId: string,
+    status: 'applied' | 'dismissed',
+    rationale?: string,
+  ) {
+    setDialogs(existing => {
+      const targetDialog =
+        existing.find(dialog => dialog.id === dialogId) ??
+        historyDialogs.find(dialog => dialog.id === dialogId)
+      if (!targetDialog) return existing
+      const updatedDialog: Dialog = {
+        ...targetDialog,
+        messages: targetDialog.messages.map(msg =>
+          msg.draft?.id === draftId
+            ? {
+                ...msg,
+                draft: { ...msg.draft, status },
+                applied_rationale:
+                  status === 'applied' ? (rationale ?? msg.applied_rationale ?? null) : msg.applied_rationale,
+              }
+            : msg,
+        ),
+      }
+      const existsInStored = existing.some(dialog => dialog.id === dialogId)
+      return existsInStored
+        ? existing.map(dialog => (dialog.id === dialogId ? updatedDialog : dialog))
+        : [updatedDialog, ...existing]
+    })
+  }
+
   function applyResearch(proposal: Hypothesis) {
     const exists = research.hypotheses.some(row => row.id === proposal.id)
-    const hypotheses = exists ? research.hypotheses.map(row => row.id === proposal.id ? proposal : row)
+    const hypotheses = exists
+      ? research.hypotheses.map(row => (row.id === proposal.id ? proposal : row))
       : [...research.hypotheses, proposal]
     saveResearch({ ...research, hypotheses, expanded: proposal.id })
+  }
+
+  function applyDraft(dialogId: string, draftItem: DraftOut, rationale?: string) {
+    const patch = draftItem.patch as Record<string, unknown>
+
+    if (draftItem.target_kind === 'backlog') {
+      const backlogPatch = patch as unknown as BacklogDraftPatch
+      if (Array.isArray(backlogPatch.items)) {
+        const now = new Date().toISOString()
+        let nextBacklog = [...backlog]
+        for (const entry of backlogPatch.items) {
+          if (entry.id && nextBacklog.some(existing => existing.id === entry.id)) {
+            nextBacklog = nextBacklog.map(existing =>
+              existing.id === entry.id
+                ? {
+                    ...existing,
+                    title: entry.title,
+                    item_type: entry.item_type ?? existing.item_type,
+                    priority: entry.priority ?? existing.priority,
+                    status: entry.status ?? existing.status,
+                    epic: entry.epic ?? existing.epic,
+                    assignee_user_id: entry.assignee_user_id ?? existing.assignee_user_id,
+                    executor: entry.executor ?? existing.executor,
+                    executor_reason: entry.executor_reason ?? existing.executor_reason,
+                    estimate_hours:
+                      entry.estimate_hours !== undefined ? entry.estimate_hours : existing.estimate_hours,
+                    story_points:
+                      entry.story_points !== undefined ? entry.story_points : existing.story_points,
+                    acceptance_criteria: entry.acceptance_criteria ?? existing.acceptance_criteria,
+                    version: existing.version + 1,
+                    updated_at: now,
+                  }
+                : existing,
+            )
+          } else {
+            const created: BacklogItemOut = {
+              id: `bl-${crypto.randomUUID().slice(0, 8)}`,
+              project_id: nextBacklog[0]?.project_id ?? 'demo-project',
+              title: entry.title,
+              item_type: entry.item_type ?? 'task',
+              priority: entry.priority ?? 'medium',
+              status: entry.status ?? 'todo',
+              epic: entry.epic ?? '',
+              assignee_user_id: entry.assignee_user_id ?? null,
+              executor: entry.executor ?? 'human',
+              executor_reason: entry.executor_reason ?? '',
+              estimate_hours: entry.estimate_hours ?? null,
+              story_points: entry.story_points ?? null,
+              acceptance_criteria: Array.isArray(entry.acceptance_criteria)
+                ? entry.acceptance_criteria
+                : [],
+              position: nextBacklog.length,
+              version: 1,
+              created_at: now,
+              updated_at: now,
+            }
+            nextBacklog = [...nextBacklog, created]
+          }
+        }
+        saveBacklog(nextBacklog)
+      }
+    } else if (draftItem.target_kind === 'sprint') {
+      const sprintPatch = patch as unknown as SprintDraftPatch
+      const itemMap = new Map(backlog.map(item => [item.id, item]))
+      const targetSprint =
+        sprints.find(sprint => sprint.id === (draftItem.target_id ?? activeSprintId)) ?? sprints[0]
+      if (targetSprint) {
+        const nextItems = Array.isArray(sprintPatch.backlog_item_ids) && sprintPatch.backlog_item_ids.length
+          ? sprintPatch.backlog_item_ids
+              .map(id => itemMap.get(id))
+              .filter((item): item is BacklogItemOut => Boolean(item))
+          : targetSprint.items
+        const nextUnit = sprintPatch.capacity_unit ?? targetSprint.capacity_unit
+        const nextAvailability = sprintPatch.team_availability ?? targetSprint.team_availability
+        const nextLimit = sprintPatch.capacity_limit ?? targetSprint.capacity_limit
+        saveSprints(
+          sprints.map(sprint =>
+            sprint.id === targetSprint.id
+              ? {
+                  ...sprint,
+                  title: sprintPatch.sprint_title || sprint.title,
+                  goal: sprintPatch.goal ?? sprint.goal,
+                  start_date: sprintPatch.start_date ?? sprint.start_date,
+                  end_date: sprintPatch.end_date ?? sprint.end_date,
+                  team_availability: nextAvailability,
+                  capacity_unit: nextUnit,
+                  capacity_limit: nextLimit,
+                  implementation_plan: sprintPatch.implementation_plan ?? sprint.implementation_plan,
+                  definition_of_done: sprintPatch.definition_of_done ?? sprint.definition_of_done,
+                  items: nextItems,
+                  capacity_summary: computeSprintCapacity({
+                    capacity_unit: nextUnit,
+                    capacity_limit: nextLimit,
+                    team_availability: nextAvailability,
+                    items: nextItems,
+                  }),
+                  updated_at: new Date().toISOString(),
+                }
+              : sprint,
+          ),
+        )
+      } else {
+        const created = createSprintDraft(1, members)
+        saveSprints([{ ...created, title: sprintPatch.sprint_title || created.title, goal: sprintPatch.goal || '' }])
+        setActiveSprintId(created.id)
+      }
+    } else if (draftItem.target_kind === 'team_review') {
+      const reviewPatch = patch as unknown as TeamReviewDraftPatch
+      const base = createTeamReviewDraft(
+        reviewPatch.kind ?? 'retro',
+        reviewPatch.sprint_id ?? activeSprintId ?? sprints[0]?.id ?? null,
+      )
+      const created: TeamReviewOut = {
+        ...base,
+        review_date: reviewPatch.review_date || base.review_date,
+        summary: reviewPatch.summary ?? '',
+        items: reviewPatch.items ?? base.items,
+      }
+      saveTeamReviews([created, ...teamReviews])
+      setSprintsTab('reviews')
+    } else if (draftItem.artifact_type === 'smarter') {
+      const nextCriteria = { ...smarter.criteria }
+      let expanded = smarter.expanded
+      const fieldMap: Array<[string, CriterionId]> = [
+        ['specific', 'specific'],
+        ['measurable', 'measurable'],
+        ['achievable', 'achievable'],
+        ['relevant', 'relevant'],
+        ['time_bound', 'timeBound'],
+        ['timeBound', 'timeBound'],
+        ['evaluate', 'evaluate'],
+        ['reevaluate', 'reevaluate'],
+      ]
+      for (const [patchKey, criterionKey] of fieldMap) {
+        const val = patch[patchKey]
+        if (typeof val === 'string') {
+          nextCriteria[criterionKey] = val
+          expanded = criterionKey
+        }
+      }
+      saveSmarter({ expanded, criteria: nextCriteria })
+    } else if (draftItem.artifact_type === 'research_plan') {
+      if (typeof patch.statement === 'string') {
+        applyResearch({
+          id: typeof patch.hypothesis_id === 'string' ? patch.hypothesis_id : 'hypothesis-2',
+          text: patch.statement,
+          method: typeof patch.verification_method === 'string' ? patch.verification_method : '',
+          criterion: typeof patch.success_criterion === 'string' ? patch.success_criterion : '',
+        })
+      } else if (Array.isArray(patch.hypotheses) && patch.hypotheses[0]) {
+        const first = patch.hypotheses[0] as Record<string, unknown>
+        if (typeof first.statement === 'string') {
+          applyResearch({
+            id: typeof first.id === 'string' ? first.id : 'hypothesis-2',
+            text: first.statement,
+            method: typeof first.verification_method === 'string' ? first.verification_method : '',
+            criterion: typeof first.success_criterion === 'string' ? first.success_criterion : '',
+          })
+        }
+      }
+    } else if (draftItem.artifact_type === 'research_analysis') {
+      const next: ResearchAnalysisData = {
+        summary: typeof patch.summary === 'string' ? patch.summary : researchAnalysis.summary,
+        findings: Array.isArray(patch.findings)
+          ? (patch.findings as ResearchAnalysisData['findings'])
+          : researchAnalysis.findings,
+        hypothesis_verdicts: Array.isArray(patch.hypothesis_verdicts)
+          ? (patch.hypothesis_verdicts as ResearchAnalysisData['hypothesis_verdicts'])
+          : researchAnalysis.hypothesis_verdicts,
+        next_actions: Array.isArray(patch.next_actions)
+          ? (patch.next_actions as string[])
+          : researchAnalysis.next_actions,
+      }
+      saveResearchAnalysis(next)
+      setResearchTab('analysis')
+    } else if (draftItem.artifact_type === 'ikr') {
+      const levels: [string, string, string] = [
+        typeof patch.level_1_self_service === 'string' ? patch.level_1_self_service : ikr.levels[0],
+        typeof patch.level_2_no_system === 'string' ? patch.level_2_no_system : ikr.levels[1],
+        typeof patch.level_3_no_need === 'string' ? patch.level_3_no_need : ikr.levels[2],
+      ]
+      saveIkr({ ...ikr, levels })
+    } else if (draftItem.artifact_type === 'canvas') {
+      const nextCanvas: CanvasData = { ...canvas }
+      for (const block of CANVAS_BLOCK_KEYS) {
+        const rawBlock = patch[block]
+        if (Array.isArray(rawBlock)) {
+          const parsed = rawBlock.filter(
+            (item): item is CanvasItem =>
+              Boolean(item) &&
+              typeof item === 'object' &&
+              typeof (item as CanvasItem).id === 'string' &&
+              typeof (item as CanvasItem).text === 'string',
+          )
+          nextCanvas[block] = parsed
+        }
+      }
+      saveCanvas(nextCanvas)
+    } else if (draftItem.artifact_type === 'story_map') {
+      if (isValidStoryMapData(patch)) {
+        saveStoryMap(patch)
+      }
+    }
+
+    updateDialogDraftStatus(dialogId, draftItem.id, 'applied', rationale)
+  }
+
+  function dismissDraft(dialogId: string, draftId: string) {
+    updateDialogDraftStatus(dialogId, draftId, 'dismissed')
   }
 
   function saveCanvas(next: CanvasData) {
@@ -266,11 +600,19 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
   async function send(text: string, topic?: PromptId) {
     if (pendingDialog || (!text.trim() && !attachment)) return
 
-    const message: Message = { role: 'user', text: text.trim(), attachment: attachment || undefined }
+    const message: Message = {
+      id: `u-${crypto.randomUUID().slice(0, 8)}`,
+      role: 'user',
+      author_name: profile.name,
+      mode: trainerMode,
+      text: text.trim(),
+      attachment: attachment || undefined,
+    }
     const current: Dialog = trainerDialog ?? {
       id: crypto.randomUUID(),
       title: (message.text || attachment).slice(0, 80),
       scope,
+      module_type: trainerMode === 'general' ? null : trainerMode,
       messages: [],
     }
     setActiveDialogs(previous => ({ ...previous, [dialogScope]: current.id }))
@@ -284,7 +626,14 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
     ])
 
     try {
-      const reply = await trainerApi.reply(message, project.name, topic, current.scope, smarter.expanded)
+      const reply = await trainerApi.reply({
+        question: message,
+        projectName: project.name,
+        mode: trainerMode,
+        topic,
+        selectedCriterion: smarter.expanded,
+        materials,
+      })
       setDialogs(existing => existing.map(dialog => dialog.id === current.id
         ? { ...dialog, messages: [...dialog.messages, reply] }
         : dialog))
@@ -349,10 +698,22 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
             setCollapsed(current => !current)
             setProjectExpanded(true)
           }}>{collapsed ? '›' : '‹'}</button>
-        <button className="workspace-project" type="button" title={project.name} aria-expanded={projectExpanded}
-          aria-controls="workspace-project-navigation" onClick={() => setProjectExpanded(current => !current)}>
-          <Icon name="folder" /><span>{project.name}</span><Icon name="chevron" />
-        </button>
+        <div className="workspace-project-bar">
+          <button className="workspace-project" type="button" title={project.name} aria-expanded={projectExpanded}
+            aria-controls="workspace-project-navigation" onClick={() => setProjectExpanded(current => !current)}>
+            <Icon name="folder" /><span>{project.name}</span><Icon name="chevron" />
+          </button>
+          <button
+            type="button"
+            className="workspace-team-button"
+            title={`Команда проекта (${members.length} / ${MAX_PROJECT_MEMBERS})`}
+            aria-label={`Команда проекта (${members.length} из ${MAX_PROJECT_MEMBERS})`}
+            onClick={() => setTeamModalOpen(true)}
+          >
+            <Icon name="team" />
+            <span>{members.length}/{MAX_PROJECT_MEMBERS}</span>
+          </button>
+        </div>
         <nav className="workspace-nav" id="workspace-project-navigation" aria-label="Инструменты проекта" hidden={!projectExpanded}>
           {navigationButton('overview')}
           {groups.map(group => <section key={group.label} aria-label={group.label}>
@@ -500,31 +861,68 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
                           </aside>
                         </div>
                         <div className="trainer-chat" ref={trainerChat}>
-                          <Trainer dialog={trainerDialog} draft={draft} attachment={attachment} busy={Boolean(pendingDialog)} scope={scope}
-                            onDraft={setDraft} onAttachment={setAttachment} onSend={send}
-                            onApplySmarter={applySmarter} smarterValues={smarter.criteria}
-                            onApplyResearch={applyResearch} hypotheses={research.hypotheses} />
+                          <Trainer
+                            dialog={trainerDialog}
+                            draft={draft}
+                            attachment={attachment}
+                            busy={Boolean(pendingDialog)}
+                            mode={trainerMode}
+                            onDraft={setDraft}
+                            onAttachment={setAttachment}
+                            onSend={send}
+                            onApplyDraft={applyDraft}
+                            onDismissDraft={dismissDraft}
+                          />
                           {chatError && <p className="workspace-chat-error" role="alert">{chatError}</p>}
                         </div>
                       </div>
                     ) : panel.active === 'overview' ? (
-                      <ProjectOverview project={project} onOpen={tool => openTool(tool, panel.id)}
-                        onSave={async next => setProject(await projectApi.saveProject(profile.email, next))} />
+                      <ProjectOverview
+                        project={project}
+                        members={members}
+                        onOpenTeam={() => setTeamModalOpen(true)}
+                        onOpen={tool => openTool(tool, panel.id)}
+                        onSave={async next => setProject(await projectApi.saveProject(profile.email, next))}
+                      />
                     ) : panel.active === 'ikr' ? (
                       <Ikr value={ikr} onChange={saveIkr} error={ikrError} />
                     ) : panel.active === 'smarter' ? (
                       <Smarter value={smarter} onChange={saveSmarter} error={smarterError} />
                     ) : panel.active === 'research' ? (
-                      <Research plan={research} onChange={saveResearch} error={researchError} />
+                      <Research
+                        plan={research}
+                        onChange={saveResearch}
+                        error={researchError}
+                        activeTab={researchTab}
+                        onTabChange={setResearchTab}
+                        materials={materials}
+                        onChangeMaterials={saveMaterials}
+                        materialsError={materialsError}
+                        analysis={researchAnalysis}
+                        onChangeAnalysis={saveResearchAnalysis}
+                        analysisError={researchAnalysisError}
+                      />
                     ) : panel.active === 'canvas' ? (
                       <Canvas value={canvas} onChange={saveCanvas} error={canvasError} />
                     ) : panel.active === 'stories' ? (
                       <StoryMap value={storyMap} onChange={saveStoryMap} error={storyMapError} />
                     ) : panel.active === 'backlog' ? (
-                      <Backlog items={backlog} members={mockDemoMembers} onChange={saveBacklog} error={backlogError} />
+                      <Backlog items={backlog} members={members} onChange={saveBacklog} error={backlogError} />
                     ) : panel.active === 'sprints' ? (
-                      <Sprints sprints={sprints} activeSprintId={activeSprintId} backlogItems={backlog}
-                        members={mockDemoMembers} onSelectSprint={setActiveSprintId} onChangeSprints={saveSprints} error={sprintsError} />
+                      <Sprints
+                        sprints={sprints}
+                        activeSprintId={activeSprintId}
+                        backlogItems={backlog}
+                        members={members}
+                        onSelectSprint={setActiveSprintId}
+                        onChangeSprints={saveSprints}
+                        error={sprintsError}
+                        activeTab={sprintsTab}
+                        onTabChange={setSprintsTab}
+                        reviews={teamReviews}
+                        onChangeReviews={saveTeamReviews}
+                        reviewsError={teamReviewsError}
+                      />
                     ) : panel.active && isTheoryTab(panel.active) ? (
                       <Theory key={panel.active} section={theorySection(layout, panel.active)}
                         scrollTop={layout.theoryScroll[panel.active]}
@@ -549,6 +947,14 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
         {tabLimitNotice && tabsAtLimit &&
           <p className="workspace-tab-limit" role="status">Открыто 10 вкладок. Закройте одну, чтобы открыть новую.</p>}
       </main>
+      <TeamMembersModal
+        open={teamModalOpen}
+        projectName={project.name}
+        members={members}
+        onChangeMembers={saveMembers}
+        onClose={() => setTeamModalOpen(false)}
+        error={membersError}
+      />
     </div>
   )
 }

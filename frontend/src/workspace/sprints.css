@@ -25,6 +25,43 @@
   gap: 8px;
 }
 
+.sprints-top-bar {
+  display: flex;
+  align-items: center;
+}
+
+.sprints-subtabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #f8fafc;
+}
+
+.sprints-subtab {
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--workspace-muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.sprints-subtab:hover {
+  color: var(--workspace-text);
+}
+
+.sprints-subtab--active {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 8%);
+}
+
 .sprints-selector {
   height: 30px;
   padding: 0 8px 0 10px;

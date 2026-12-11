@@ -1,5 +1,7 @@
 import { useState, type FormEvent } from 'react'
+import { MAX_PROJECT_MEMBERS } from '../api/mockMembers'
 import { projectDescriptionLimit, type Project } from '../api/mockProject'
+import type { ProjectMemberOut } from '../api/types'
 import { Field, PrimaryButton } from '../ui'
 import { Icon } from './Icon'
 import type { ToolId } from './panels'
@@ -8,11 +10,13 @@ import './projectOverview.css'
 
 type Props = {
   project: Project
+  members: ProjectMemberOut[]
+  onOpenTeam: () => void
   onOpen: (tool: ToolId) => void
   onSave: (project: Project) => Promise<void>
 }
 
-export function ProjectOverview({ project, onOpen, onSave }: Props) {
+export function ProjectOverview({ project, members, onOpenTeam, onOpen, onSave }: Props) {
   const [draft, setDraft] = useState<Project | null>(null)
   const [saving, setSaving] = useState(false)
   const [nameError, setNameError] = useState(false)
@@ -74,6 +78,20 @@ export function ProjectOverview({ project, onOpen, onSave }: Props) {
           {saveError && <p className="field-error" role="alert">Не удалось сохранить проект в этом браузере.</p>}
         </form>
       )}
+      <section className="overview-team-strip" aria-label="Команда проекта">
+        <div className="overview-team-info">
+          <strong>Команда проекта</strong>
+          <span className="overview-team-count">
+            {members.length} / {MAX_PROJECT_MEMBERS} чел.
+          </span>
+          <span className="overview-team-names">
+            {members.map(member => member.name).join(', ')}
+          </span>
+        </div>
+        <button type="button" className="overview-secondary" onClick={onOpenTeam}>
+          Участники
+        </button>
+      </section>
       <section className="overview-recommendation" aria-labelledby="overview-next-step">
         <span className="overview-step-icon"><Icon name="overview-recommendation" /></span>
         <div className="overview-step-copy">

@@ -54,6 +54,45 @@
 
 .overview-edit-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .overview-edit-actions .primary-button { width: auto; min-height: 32px; }
+.overview-team-strip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: #f8fafc;
+}
+
+.overview-team-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.overview-team-info strong { font-weight: 600; color: var(--workspace-text); }
+.overview-team-count {
+  padding: 1px 7px;
+  border-radius: 9999px;
+  background: #eef2ff;
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.overview-team-names {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--workspace-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .overview-recommendation {
   display: flex;
   flex: none;

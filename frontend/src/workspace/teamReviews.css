@@ -1,0 +1,257 @@
+.team-reviews {
+  display: grid;
+  gap: 14px;
+}
+
+.team-reviews-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.team-reviews-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.team-reviews-kind-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #f8fafc;
+}
+
+.team-reviews-pill {
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--workspace-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.team-reviews-pill:hover {
+  color: var(--workspace-text);
+}
+
+.team-reviews-pill--active {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 8%);
+}
+
+.team-reviews-empty {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 24px 16px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: #f8fafc;
+  color: var(--workspace-muted);
+  text-align: center;
+}
+
+.team-reviews-quick-create {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.team-reviews-layout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+}
+
+.team-reviews-list {
+  display: grid;
+  gap: 6px;
+}
+
+.team-reviews-item {
+  display: grid;
+  gap: 4px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--workspace-text);
+  text-align: left;
+}
+
+.team-reviews-item:hover {
+  background: #f8fafc;
+}
+
+.team-reviews-item--active {
+  border-color: #a5b4fc;
+  background: #eef2ff;
+}
+
+.team-reviews-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.team-reviews-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.team-reviews-badge--daily {
+  background: #e0e7ff;
+  color: #4338ca;
+}
+
+.team-reviews-badge--demo {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.team-reviews-badge--retro {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.team-reviews-item-date {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.team-reviews-item-summary {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+}
+
+.team-reviews-item small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.team-reviews-editor {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.team-reviews-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.team-reviews-delete-cell {
+  display: flex;
+  align-items: center;
+  height: 36px;
+}
+
+.team-reviews-sections {
+  display: grid;
+  gap: 10px;
+}
+
+.team-reviews-section-box {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #f8fafc;
+}
+
+.team-reviews-section-head h3 {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 17px;
+  font-weight: 600;
+  color: var(--workspace-text);
+}
+
+.team-reviews-lines {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.team-reviews-line-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28px;
+  align-items: center;
+  gap: 6px;
+}
+
+.team-reviews-add-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.team-reviews-section-box .sprints-input,
+.team-reviews-section-box .sprints-select {
+  height: 32px;
+  background: var(--surface);
+}
+
+.team-reviews-toggle-wrap {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.team-reviews-improvements {
+  display: grid;
+  gap: 6px;
+}
+
+.team-reviews-improvement-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.4fr) minmax(120px, 1fr) 132px auto;
+  align-items: center;
+  gap: 6px;
+}
+
+@container (max-width: 680px) {
+  .team-reviews-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .team-reviews-meta-grid,
+  .team-reviews-improvement-row {
+    grid-template-columns: 1fr;
+  }
+
+  .team-reviews-delete-cell {
+    height: auto;
+  }
+
+  .team-reviews-add-line {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

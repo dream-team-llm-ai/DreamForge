@@ -1,0 +1,763 @@
+import { useState, type FormEvent } from 'react'
+import { pythonJsonByteLength } from '../api/mockCanvas'
+import {
+  HYPOTHESIS_VERDICT_LABELS,
+  MATERIAL_KIND_LABELS,
+  MATERIAL_STATUS_LABELS,
+  MAX_ANALYSIS_ITEMS,
+  MAX_ARTIFACT_JSON_BYTES,
+  MAX_MATERIAL_CONTENT,
+  nextMaterialCode,
+} from '../api/mockResearchMaterials'
+import type { Hypothesis } from '../api/mockResearch'
+import type {
+  HypothesisVerdict,
+  MaterialKind,
+  MaterialOut,
+  MaterialStatus,
+  ResearchAnalysisData,
+} from '../api/types'
+import { IconButton } from './Icon'
+
+const MATERIAL_KINDS: MaterialKind[] = ['note', 'interview', 'survey']
+const MATERIAL_STATUSES: MaterialStatus[] = ['conducted', 'planned']
+const VERDICT_OPTIONS: HypothesisVerdict[] = ['confirmed', 'refuted', 'inconclusive', 'unverified']
+
+type MaterialDraft = {
+  id: string | null
+  title: string
+  kind: MaterialKind
+  status: MaterialStatus
+  conducted_at: string
+  plan_action_ref: string
+  content: string
+}
+
+function emptyMaterialDraft(): MaterialDraft {
+  return {
+    id: null,
+    title: '',
+    kind: 'interview',
+    status: 'conducted',
+    conducted_at: new Date().toISOString().slice(0, 10),
+    plan_action_ref: '',
+    content: '',
+  }
+}
+
+function toDraft(item: MaterialOut): MaterialDraft {
+  return {
+    id: item.id,
+    title: item.title,
+    kind: item.kind,
+    status: item.status,
+    conducted_at: item.conducted_at ? item.conducted_at.slice(0, 10) : '',
+    plan_action_ref: item.plan_action_ref ?? '',
+    content: item.content,
+  }
+}
+
+function nextFindingId(analysis: ResearchAnalysisData): string {
+  let maxNumber = 0
+  for (const item of analysis.findings) {
+    const match = /^fnd_(\d+)$/.exec(item.id)
+    if (match) {
+      const num = Number(match[1])
+      if (Number.isFinite(num) && num > maxNumber) maxNumber = num
+    }
+  }
+  let candidate = `fnd_${String(maxNumber + 1).padStart(2, '0')}`
+  const existing = new Set(analysis.findings.map(item => item.id))
+  while (existing.has(candidate)) {
+    maxNumber += 1
+    candidate = `fnd_${String(maxNumber + 1).padStart(2, '0')}`
+  }
+  return candidate
+}
+
+function formatDateRu(iso: string | null): string {
+  if (!iso) return ''
+  const datePart = iso.slice(0, 10)
+  const [year, month, day] = datePart.split('-')
+  return year && month && day ? `${day}.${month}.${year}` : datePart
+}
+
+export function ResearchMaterialsView({
+  materials,
+  onChange,
+  error,
+}: {
+  materials: MaterialOut[]
+  onChange: (next: MaterialOut[]) => void
+  error?: boolean
+}) {
+  const [kindFilter, setKindFilter] = useState<MaterialKind | ''>('')
+  const [statusFilter, setStatusFilter] = useState<MaterialStatus | ''>('')
+  const [draft, setDraft] = useState<MaterialDraft | null>(null)
+  const [formError, setFormError] = useState('')
+
+  const filtered = materials.filter(item => {
+    if (kindFilter && item.kind !== kindFilter) return false
+    if (statusFilter && item.status !== statusFilter) return false
+    return true
+  })
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!draft) return
+    const title = draft.title.trim()
+    if (!title) {
+      setFormError('Укажите название материала.')
+      return
+    }
+    if (draft.status === 'conducted' && !draft.content.trim()) {
+      setFormError('Для проведённого материала добавьте текстовое содержимое.')
+      return
+    }
+
+    const nowIso = new Date().toISOString()
+    const conductedAt =
+      draft.status === 'conducted'
+        ? draft.conducted_at
+          ? `${draft.conducted_at}T12:00:00Z`
+          : nowIso
+        : null
+    const planRef = draft.plan_action_ref.trim() || null
+
+    if (draft.id) {
+      onChange(
+        materials.map(item =>
+          item.id === draft.id
+            ? {
+                ...item,
+                title,
+                kind: draft.kind,
+                status: draft.status,
+                conducted_at: conductedAt,
+                plan_action_ref: planRef,
+                content: draft.content,
+              }
+            : item,
+        ),
+      )
+    } else {
+      const created: MaterialOut = {
+        id: `mat-${crypto.randomUUID().slice(0, 8)}`,
+        project_id: materials[0]?.project_id ?? 'demo-project',
+        code: nextMaterialCode(materials, draft.kind),
+        title,
+        kind: draft.kind,
+        status: draft.status,
+        conducted_at: conductedAt,
+        plan_action_ref: planRef,
+        created_by: null,
+        content: draft.content,
+        created_at: nowIso,
+      }
+      onChange([...materials, created])
+    }
+
+    setFormError('')
+    setDraft(null)
+  }
+
+  return (
+    <div className="research-materials-flow">
+      <div className="research-flow-toolbar">
+        <div className="research-flow-filters">
+          <select
+            className="research-flow-select"
+            aria-label="Фильтр по типу материала"
+            value={kindFilter}
+            onChange={event => setKindFilter(event.target.value as MaterialKind | '')}
+          >
+            <option value="">Все типы</option>
+            {MATERIAL_KINDS.map(kind => (
+              <option key={kind} value={kind}>
+                {MATERIAL_KIND_LABELS[kind]}
+              </option>
+            ))}
+          </select>
+          <select
+            className="research-flow-select"
+            aria-label="Фильтр по статусу материала"
+            value={statusFilter}
+            onChange={event => setStatusFilter(event.target.value as MaterialStatus | '')}
+          >
+            <option value="">Все статусы</option>
+            {MATERIAL_STATUSES.map(status => (
+              <option key={status} value={status}>
+                {MATERIAL_STATUS_LABELS[status]}
+              </option>
+            ))}
+          </select>
+        </div>
+        <button
+          type="button"
+          className="research-flow-primary"
+          onClick={() => {
+            setFormError('')
+            setDraft(emptyMaterialDraft())
+          }}
+        >
+          + Добавить материал
+        </button>
+      </div>
+
+      {draft && (
+        <form className="research-material-form" onSubmit={handleSubmit} noValidate>
+          <div className="research-material-form-header">
+            <strong>
+              {draft.id ? 'Редактирование материала' : 'Новый материал (текст без бинарных файлов)'}
+            </strong>
+            <IconButton
+              icon="close"
+              label="Отменить редактирование материала"
+              onClick={() => {
+                setFormError('')
+                setDraft(null)
+              }}
+            />
+          </div>
+
+          <div className="research-material-grid">
+            <label className="research-flow-field research-flow-field--wide">
+              Название
+              <input
+                maxLength={255}
+                placeholder="Например: Интервью #2 — студент о поиске списаний"
+                value={draft.title}
+                onChange={event => {
+                  setFormError('')
+                  setDraft(prev => (prev ? { ...prev, title: event.target.value } : null))
+                }}
+              />
+            </label>
+
+            <label className="research-flow-field">
+              Тип материала
+              <select
+                value={draft.kind}
+                onChange={event =>
+                  setDraft(prev => (prev ? { ...prev, kind: event.target.value as MaterialKind } : null))
+                }
+              >
+                {MATERIAL_KINDS.map(kind => (
+                  <option key={kind} value={kind}>
+                    {MATERIAL_KIND_LABELS[kind]}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="research-flow-field">
+              Статус
+              <select
+                value={draft.status}
+                onChange={event => {
+                  const status = event.target.value as MaterialStatus
+                  setFormError('')
+                  setDraft(prev =>
+                    prev
+                      ? {
+                          ...prev,
+                          status,
+                          conducted_at:
+                            status === 'planned'
+                              ? ''
+                              : prev.conducted_at || new Date().toISOString().slice(0, 10),
+                        }
+                      : null,
+                  )
+                }}
+              >
+                {MATERIAL_STATUSES.map(status => (
+                  <option key={status} value={status}>
+                    {MATERIAL_STATUS_LABELS[status]}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {draft.status === 'conducted' && (
+              <label className="research-flow-field">
+                Дата проведения
+                <input
+                  type="date"
+                  value={draft.conducted_at}
+                  onChange={event =>
+                    setDraft(prev => (prev ? { ...prev, conducted_at: event.target.value } : null))
+                  }
+                />
+              </label>
+            )}
+
+            <label className="research-flow-field">
+              Шаг плана (необязательно)
+              <input
+                maxLength={255}
+                placeholder="Например: Провести 5 интервью"
+                value={draft.plan_action_ref}
+                onChange={event =>
+                  setDraft(prev =>
+                    prev ? { ...prev, plan_action_ref: event.target.value } : null,
+                  )
+                }
+              />
+            </label>
+          </div>
+
+          <label className="research-flow-field">
+            Текстовое содержимое ({draft.content.length} / {MAX_MATERIAL_CONTENT.toLocaleString('ru-RU')} симв.)
+            <textarea
+              className="artifact-textarea"
+              rows={4}
+              maxLength={MAX_MATERIAL_CONTENT}
+              placeholder={
+                draft.status === 'conducted'
+                  ? 'Запишите заметки, цитаты респондента или сводку результатов…'
+                  : 'Для запланированного материала можно оставить заметку или пустое поле'
+              }
+              value={draft.content}
+              onChange={event => {
+                setFormError('')
+                setDraft(prev => (prev ? { ...prev, content: event.target.value } : null))
+              }}
+            />
+          </label>
+
+          {formError && (
+            <p className="field-error" role="alert">
+              {formError}
+            </p>
+          )}
+
+          <div className="research-material-form-actions">
+            <button
+              type="button"
+              className="research-flow-ghost"
+              onClick={() => {
+                setFormError('')
+                setDraft(null)
+              }}
+            >
+              Отмена
+            </button>
+            <button type="submit" className="research-flow-primary">
+              {draft.id ? 'Сохранить материал' : 'Создать материал'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {filtered.length === 0 ? (
+        <div className="research-flow-empty">
+          <p>
+            {materials.length === 0
+              ? 'Материалов исследования пока нет. Добавьте заметку, транскрипт интервью или результаты опроса.'
+              : 'По выбранным фильтрам материалы не найдены.'}
+          </p>
+        </div>
+      ) : (
+        <ul className="research-material-list" aria-label="Материалы исследования">
+          {filtered.map(item => (
+            <li key={item.id} className="research-material-card">
+              <div className="research-material-top">
+                <span className="research-code-badge">{item.code}</span>
+                <strong className="research-material-title">{item.title}</strong>
+                <span className="research-kind-pill">{MATERIAL_KIND_LABELS[item.kind]}</span>
+                <span className={`research-status-pill research-status-pill--${item.status}`}>
+                  {MATERIAL_STATUS_LABELS[item.status]}
+                </span>
+              </div>
+
+              {(item.conducted_at || item.plan_action_ref || item.content) && (
+                <div className="research-material-meta">
+                  {item.conducted_at && <span>Дата: {formatDateRu(item.conducted_at)}</span>}
+                  {item.plan_action_ref && <span>План: {item.plan_action_ref}</span>}
+                  <span>{item.content.length} симв.</span>
+                </div>
+              )}
+
+              {item.content.trim() ? (
+                <p className="research-material-content">{item.content}</p>
+              ) : (
+                <p className="research-material-placeholder">
+                  Материал запланирован — добавьте текст после проведения.
+                </p>
+              )}
+
+              <div className="research-material-actions">
+                <button
+                  type="button"
+                  className="research-flow-ghost"
+                  onClick={() => {
+                    setFormError('')
+                    setDraft(toDraft(item))
+                  }}
+                >
+                  Редактировать
+                </button>
+                <button
+                  type="button"
+                  className="research-flow-ghost research-flow-ghost--danger"
+                  onClick={() => {
+                    if (draft?.id === item.id) setDraft(null)
+                    onChange(materials.filter(entry => entry.id !== item.id))
+                  }}
+                >
+                  Удалить
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {error && (
+        <p className="field-error" role="alert">
+          Не удалось сохранить материалы в этом браузере.
+        </p>
+      )}
+    </div>
+  )
+}
+
+export function ResearchAnalysisView({
+  analysis,
+  materials,
+  planHypotheses,
+  onChange,
+  error,
+}: {
+  analysis: ResearchAnalysisData
+  materials: MaterialOut[]
+  planHypotheses: Hypothesis[]
+  onChange: (next: ResearchAnalysisData) => void
+  error?: boolean
+}) {
+  const [sizeError, setSizeError] = useState('')
+  const availableCodes = materials.map(item => item.code)
+
+  function commit(next: ResearchAnalysisData) {
+    if (pythonJsonByteLength(next) > MAX_ARTIFACT_JSON_BYTES) {
+      setSizeError('Превышен лимит размера анализа исследования (64 КБ UTF-8).')
+      return
+    }
+    setSizeError('')
+    onChange(next)
+  }
+
+  function toggleCitation(findingId: string, code: string) {
+    commit({
+      ...analysis,
+      findings: analysis.findings.map(item => {
+        if (item.id !== findingId) return item
+        const exists = item.cited_source_ids.includes(code)
+        return {
+          ...item,
+          cited_source_ids: exists
+            ? item.cited_source_ids.filter(entry => entry !== code)
+            : [...item.cited_source_ids, code],
+        }
+      }),
+    })
+  }
+
+  function importPlanHypotheses() {
+    const existing = new Set(
+      analysis.hypothesis_verdicts.map(row => row.hypothesis.trim().toLowerCase()),
+    )
+    const additions = planHypotheses
+      .map(item => item.text.trim())
+      .filter(text => text && !existing.has(text.toLowerCase()))
+      .map(hypothesis => ({
+        hypothesis,
+        verdict: 'unverified' as const,
+        evidence: '',
+      }))
+    if (!additions.length) return
+    commit({
+      ...analysis,
+      hypothesis_verdicts: [...analysis.hypothesis_verdicts, ...additions].slice(
+        0,
+        MAX_ANALYSIS_ITEMS,
+      ),
+    })
+  }
+
+  return (
+    <div className="research-analysis-flow">
+      <section className="research-section">
+        <h2>
+          <label htmlFor="research-analysis-summary">Общий итог анализа</label>
+        </h2>
+        <textarea
+          id="research-analysis-summary"
+          className="artifact-textarea"
+          rows={3}
+          maxLength={4000}
+          placeholder="Сформулируйте главный вывод по собранным материалам…"
+          value={analysis.summary}
+          onChange={event => commit({ ...analysis, summary: event.target.value })}
+        />
+      </section>
+
+      <section className="research-section">
+        <header>
+          <h2>Выводы с опорой на источники ({analysis.findings.length})</h2>
+          <IconButton
+            icon="research-add"
+            label="Добавить вывод"
+            disabled={analysis.findings.length >= MAX_ANALYSIS_ITEMS}
+            onClick={() =>
+              commit({
+                ...analysis,
+                findings: [
+                  ...analysis.findings,
+                  { id: nextFindingId(analysis), text: '', cited_source_ids: [] },
+                ],
+              })
+            }
+          />
+        </header>
+
+        {analysis.findings.length === 0 ? (
+          <p className="research-flow-empty-inline">
+            Выводов пока нет — добавьте ключевой инсайт и отметьте коды источников (M01, R02).
+          </p>
+        ) : (
+          <div className="research-findings-list">
+            {analysis.findings.map((finding, index) => {
+              const allCodes = Array.from(
+                new Set([...availableCodes, ...finding.cited_source_ids]),
+              )
+              return (
+                <div key={finding.id} className="research-finding-card">
+                  <div className="research-finding-row">
+                    <span className="research-finding-num">{index + 1}</span>
+                    <textarea
+                      rows={2}
+                      maxLength={4000}
+                      className="artifact-textarea"
+                      aria-label={`Вывод ${index + 1}`}
+                      placeholder="Опишите вывод из интервью, опроса или заметок…"
+                      value={finding.text}
+                      onChange={event =>
+                        commit({
+                          ...analysis,
+                          findings: analysis.findings.map(item =>
+                            item.id === finding.id ? { ...item, text: event.target.value } : item,
+                          ),
+                        })
+                      }
+                    />
+                    <IconButton
+                      icon="research-remove"
+                      label={`Удалить вывод ${index + 1}`}
+                      onClick={() =>
+                        commit({
+                          ...analysis,
+                          findings: analysis.findings.filter(item => item.id !== finding.id),
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="research-citation-bar">
+                    <span>Источники:</span>
+                    {allCodes.length === 0 ? (
+                      <small>Добавьте материалы на вкладке «Материалы»</small>
+                    ) : (
+                      allCodes.map(code => {
+                        const selected = finding.cited_source_ids.includes(code)
+                        return (
+                          <button
+                            key={code}
+                            type="button"
+                            className={
+                              selected
+                                ? 'research-source-chip research-source-chip--active'
+                                : 'research-source-chip'
+                            }
+                            aria-pressed={selected}
+                            onClick={() => toggleCitation(finding.id, code)}
+                          >
+                            {code}
+                          </button>
+                        )
+                      })
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </section>
+
+      <section className="research-section">
+        <header>
+          <h2>Вердикты по гипотезам</h2>
+          <div className="research-verdict-actions">
+            {planHypotheses.length > 0 && (
+              <button type="button" className="research-flow-ghost" onClick={importPlanHypotheses}>
+                Из плана
+              </button>
+            )}
+            <IconButton
+              icon="research-add"
+              label="Добавить вердикт по гипотезе"
+              disabled={analysis.hypothesis_verdicts.length >= MAX_ANALYSIS_ITEMS}
+              onClick={() =>
+                commit({
+                  ...analysis,
+                  hypothesis_verdicts: [
+                    ...analysis.hypothesis_verdicts,
+                    { hypothesis: '', verdict: 'unverified', evidence: '' },
+                  ],
+                })
+              }
+            />
+          </div>
+        </header>
+
+        {analysis.hypothesis_verdicts.length === 0 ? (
+          <p className="research-flow-empty-inline">
+            Вердиктов пока нет — добавьте вручную или перенесите гипотезы из плана.
+          </p>
+        ) : (
+          <div className="research-verdict-list">
+            {analysis.hypothesis_verdicts.map((item, index) => (
+              <div key={index} className="research-verdict-card">
+                <div className="research-verdict-top">
+                  <input
+                    maxLength={1000}
+                    className="research-flow-input"
+                    aria-label={`Гипотеза ${index + 1}`}
+                    placeholder="Формулировка гипотезы"
+                    value={item.hypothesis}
+                    onChange={event =>
+                      commit({
+                        ...analysis,
+                        hypothesis_verdicts: analysis.hypothesis_verdicts.map((row, idx) =>
+                          idx === index ? { ...row, hypothesis: event.target.value } : row,
+                        ),
+                      })
+                    }
+                  />
+                  <select
+                    className="research-flow-select"
+                    aria-label={`Статус гипотезы ${index + 1}`}
+                    value={item.verdict}
+                    onChange={event =>
+                      commit({
+                        ...analysis,
+                        hypothesis_verdicts: analysis.hypothesis_verdicts.map((row, idx) =>
+                          idx === index
+                            ? { ...row, verdict: event.target.value as HypothesisVerdict }
+                            : row,
+                        ),
+                      })
+                    }
+                  >
+                    {VERDICT_OPTIONS.map(verdict => (
+                      <option key={verdict} value={verdict}>
+                        {HYPOTHESIS_VERDICT_LABELS[verdict]}
+                      </option>
+                    ))}
+                  </select>
+                  <IconButton
+                    icon="research-remove"
+                    label={`Удалить вердикт ${index + 1}`}
+                    onClick={() =>
+                      commit({
+                        ...analysis,
+                        hypothesis_verdicts: analysis.hypothesis_verdicts.filter(
+                          (_, idx) => idx !== index,
+                        ),
+                      })
+                    }
+                  />
+                </div>
+                <input
+                  maxLength={1000}
+                  className="research-flow-input"
+                  aria-label={`Доказательства по гипотезе ${index + 1}`}
+                  placeholder="Доказательства и ссылки на коды материалов (например: M01, R02)"
+                  value={item.evidence}
+                  onChange={event =>
+                    commit({
+                      ...analysis,
+                      hypothesis_verdicts: analysis.hypothesis_verdicts.map((row, idx) =>
+                        idx === index ? { ...row, evidence: event.target.value } : row,
+                      ),
+                    })
+                  }
+                />
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="research-section">
+        <header>
+          <h2>Следующие шаги</h2>
+          <IconButton
+            icon="research-add"
+            label="Добавить следующий шаг"
+            disabled={analysis.next_actions.length >= MAX_ANALYSIS_ITEMS}
+            onClick={() =>
+              commit({
+                ...analysis,
+                next_actions: [...analysis.next_actions, ''],
+              })
+            }
+          />
+        </header>
+        <ol className="research-list">
+          {analysis.next_actions.map((action, index) => (
+            <li key={index}>
+              <span aria-hidden="true">{index + 1}</span>
+              <input
+                maxLength={1000}
+                aria-label={`Следующий шаг ${index + 1}`}
+                placeholder="Опишите следующий шаг после анализа"
+                value={action}
+                onChange={event =>
+                  commit({
+                    ...analysis,
+                    next_actions: analysis.next_actions.map((entry, idx) =>
+                      idx === index ? event.target.value : entry,
+                    ),
+                  })
+                }
+              />
+              <IconButton
+                icon="research-remove"
+                label={`Удалить следующий шаг ${index + 1}`}
+                onClick={() =>
+                  commit({
+                    ...analysis,
+                    next_actions: analysis.next_actions.filter((_, idx) => idx !== index),
+                  })
+                }
+              />
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      {sizeError && (
+        <p className="field-error" role="alert">
+          {sizeError}
+        </p>
+      )}
+      {error && (
+        <p className="field-error" role="alert">
+          Не удалось сохранить анализ исследования в этом браузере.
+        </p>
+      )}
+    </div>
+  )
+}

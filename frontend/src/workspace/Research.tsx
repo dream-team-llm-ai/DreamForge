@@ -1,6 +1,10 @@
 import { researchMethods, type Hypothesis, type ResearchItem, type ResearchPlan, type ResearchTask } from '../api/mockResearch'
-import { Icon, IconButton } from './Icon'
+import type { MaterialOut, ResearchAnalysisData } from '../api/types'
+import { IconButton } from './Icon'
+import { ResearchAnalysisView, ResearchMaterialsView } from './ResearchMaterials'
 import './research.css'
+
+export type ResearchSubtab = 'plan' | 'materials' | 'analysis'
 
 function addItem() {
   return { id: crypto.randomUUID(), text: '' }
@@ -42,10 +46,30 @@ const taskColumns = [
   ['text', 'Действие'], ['deadline', 'Срок'], ['owner', 'Ответственный'],
 ] as const
 
-export function Research({ plan, onChange, error }: {
+export function Research({
+  plan,
+  onChange,
+  error,
+  activeTab = 'plan',
+  onTabChange,
+  materials = [],
+  onChangeMaterials,
+  materialsError,
+  analysis,
+  onChangeAnalysis,
+  analysisError,
+}: {
   plan: ResearchPlan
   onChange: (plan: ResearchPlan) => void
   error: boolean
+  activeTab?: ResearchSubtab
+  onTabChange?: (tab: ResearchSubtab) => void
+  materials?: MaterialOut[]
+  onChangeMaterials?: (next: MaterialOut[]) => void
+  materialsError?: boolean
+  analysis?: ResearchAnalysisData
+  onChangeAnalysis?: (next: ResearchAnalysisData) => void
+  analysisError?: boolean
 }) {
   function editHypothesis(id: string, change: Partial<Hypothesis>) {
     onChange({ ...plan, hypotheses: replaceItem(plan.hypotheses, id, change) })
@@ -57,7 +81,63 @@ export function Research({ plan, onChange, error }: {
 
   return (
     <div className="artifact research">
-      <h1>План продуктового исследования</h1>
+      <div className="research-top">
+        <h1>
+          {activeTab === 'materials'
+            ? 'Материалы исследований'
+            : activeTab === 'analysis'
+              ? 'Анализ исследований'
+              : 'План продуктового исследования'}
+        </h1>
+        {onTabChange && (
+          <div className="research-subtabs" role="tablist" aria-label="Разделы исследования">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'plan'}
+              className={activeTab === 'plan' ? 'research-subtab research-subtab--active' : 'research-subtab'}
+              onClick={() => onTabChange('plan')}
+            >
+              План
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'materials'}
+              className={activeTab === 'materials' ? 'research-subtab research-subtab--active' : 'research-subtab'}
+              onClick={() => onTabChange('materials')}
+            >
+              Материалы ({materials.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'analysis'}
+              className={activeTab === 'analysis' ? 'research-subtab research-subtab--active' : 'research-subtab'}
+              onClick={() => onTabChange('analysis')}
+            >
+              Анализ
+            </button>
+          </div>
+        )}
+      </div>
+
+      {activeTab === 'materials' && onChangeMaterials ? (
+        <ResearchMaterialsView
+          materials={materials}
+          onChange={onChangeMaterials}
+          error={materialsError}
+        />
+      ) : activeTab === 'analysis' && analysis && onChangeAnalysis ? (
+        <ResearchAnalysisView
+          analysis={analysis}
+          materials={materials}
+          planHypotheses={plan.hypotheses}
+          onChange={onChangeAnalysis}
+          error={analysisError}
+        />
+      ) : (
+        <>
       <ResearchList title="Цели исследования" label="Цель" rows={plan.goals}
         onChange={goals => onChange({ ...plan, goals })} />
       <ResearchList title="Исследовательские вопросы" label="Вопрос" rows={plan.questions}
@@ -138,6 +218,8 @@ export function Research({ plan, onChange, error }: {
           onChange={event => onChange({ ...plan, outcomes: event.target.value })} />
       </section>
       {error && <p className="field-error" role="alert">Не удалось сохранить план в этом браузере.</p>}
+        </>
+      )}
     </div>
   )
 }

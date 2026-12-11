@@ -13,9 +13,13 @@ import type {
   ImplementationPlanItem,
   ProjectMemberOut,
   SprintDetailOut,
+  TeamReviewOut,
 } from '../api/types'
+import { TeamReviews } from './TeamReviews'
 import './artifact.css'
 import './sprints.css'
+
+export type SprintsSubtab = 'plan' | 'reviews'
 
 const MAX_SPRINT_TEXT = 2000
 const MAX_PLAN_ACTION = 500
@@ -39,6 +43,11 @@ export function Sprints({
   onSelectSprint,
   onChangeSprints,
   error,
+  activeTab = 'plan',
+  onTabChange,
+  reviews = [],
+  onChangeReviews,
+  reviewsError,
 }: {
   sprints: SprintDetailOut[]
   activeSprintId: string | null
@@ -47,6 +56,11 @@ export function Sprints({
   onSelectSprint: (id: string) => void
   onChangeSprints: (next: SprintDetailOut[]) => void
   error?: boolean
+  activeTab?: SprintsSubtab
+  onTabChange?: (tab: SprintsSubtab) => void
+  reviews?: TeamReviewOut[]
+  onChangeReviews?: (next: TeamReviewOut[]) => void
+  reviewsError?: boolean
 }) {
   const [pickerOpen, setPickerOpen] = useState(false)
   const [actionError, setActionError] = useState('')
@@ -75,6 +89,50 @@ export function Sprints({
   const currentSprint =
     sprints.find(sprint => sprint.id === activeSprintId) ?? sprints[0] ?? null
 
+  const subtabsBar = onTabChange ? (
+    <div className="sprints-top-bar">
+      <div className="sprints-subtabs" role="tablist" aria-label="Разделы спринтов">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'plan'}
+          className={activeTab === 'plan' ? 'sprints-subtab sprints-subtab--active' : 'sprints-subtab'}
+          onClick={() => onTabChange('plan')}
+        >
+          План спринта
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'reviews'}
+          className={activeTab === 'reviews' ? 'sprints-subtab sprints-subtab--active' : 'sprints-subtab'}
+          onClick={() => onTabChange('reviews')}
+        >
+          Встречи команды ({reviews.length})
+        </button>
+      </div>
+    </div>
+  ) : null
+
+  if (activeTab === 'reviews' && onChangeReviews) {
+    return (
+      <div className="artifact sprints">
+        <header className="sprints-header">
+          <h1>Встречи команды</h1>
+          {subtabsBar}
+        </header>
+        <TeamReviews
+          reviews={reviews}
+          sprints={sprints}
+          activeSprintId={currentSprint?.id ?? activeSprintId}
+          members={members}
+          onChange={onChangeReviews}
+          error={reviewsError}
+        />
+      </div>
+    )
+  }
+
   function handleCreateSprint() {
     const maxNumber = sprints.reduce((max, sprint) => Math.max(max, sprint.number), 0)
     const created = createSprintDraft(maxNumber + 1, members)
@@ -93,9 +151,12 @@ export function Sprints({
       <div className="artifact sprints">
         <header className="sprints-header">
           <h1>Планирование спринта</h1>
-          <button type="button" className="sprints-primary-btn" onClick={handleCreateSprint}>
-            + Новый спринт
-          </button>
+          <div className="sprints-header-controls">
+            {subtabsBar}
+            <button type="button" className="sprints-primary-btn" onClick={handleCreateSprint}>
+              + Новый спринт
+            </button>
+          </div>
         </header>
         <p className="sprints-empty-tasks">Спринтов пока нет. Создайте первый спринт для планирования.</p>
       </div>
@@ -350,6 +411,7 @@ export function Sprints({
       <header className="sprints-header">
         <h1>Планирование спринта</h1>
         <div className="sprints-header-controls">
+          {subtabsBar}
           <select
             className="sprints-selector"
             aria-label="Выбор спринта"
