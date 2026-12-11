@@ -10,6 +10,7 @@ type WorkspaceState = {
   projectExpanded: boolean
   historyOpen: boolean
   activeDialogs: DialogSelection
+  activeSprintId?: string | null
 }
 
 function key(email: string) {
@@ -67,6 +68,8 @@ export function readWorkspace(email: string): WorkspaceState {
       projectExpanded: saved.projectExpanded !== false,
       historyOpen: saved.historyOpen === true,
       activeDialogs,
+      activeSprintId: typeof saved.activeSprintId === 'string' || saved.activeSprintId === null
+        ? saved.activeSprintId : undefined,
     }
   } catch {
     return defaults

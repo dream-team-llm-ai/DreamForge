@@ -445,13 +445,18 @@
   line-height: 18px;
 }
 
-.backlog-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 30;
-  display: grid;
-  place-items: center;
-  padding: 20px;
+dialog.backlog-dialog {
+  width: min(100vw - 32px, 600px);
+  max-width: 600px;
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+dialog.backlog-dialog::backdrop {
   background: rgb(15 23 42 / 42%);
 }
 
@@ -459,8 +464,8 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
-  width: min(100%, 600px);
-  max-height: calc(100dvh - 40px);
+  width: 100%;
+  max-height: calc(100dvh - 32px);
   padding: 18px 20px;
   border: 1px solid var(--border);
   border-radius: 10px;

@@ -116,6 +116,22 @@
   color: var(--accent);
 }
 
+.story-map-role-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.story-map-confirm-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--danger);
+}
+
 .story-map-role-box {
   display: flex;
   align-items: center;
@@ -142,6 +158,11 @@
 .story-map-role-input::placeholder {
   color: var(--muted);
   opacity: 1;
+}
+
+.story-map-role-box:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .story-map-role-input:focus-visible {
@@ -208,6 +229,11 @@
 .story-map-goal-input::placeholder {
   color: #818cf8;
   opacity: 1;
+}
+
+.story-map-goal-header:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .story-map-goal-input:focus-visible {

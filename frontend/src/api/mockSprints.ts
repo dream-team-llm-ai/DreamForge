@@ -1,4 +1,4 @@
-import { mockDemoMembers } from './mockBacklog'
+import { isValidBacklogItem, mockDemoMembers } from './mockBacklog'
 import type {
   CapacityUnit,
   ProjectMemberOut,
@@ -80,12 +80,14 @@ export function computeSprintCapacity(params: {
   }
 }
 
-/** В проекте одновременно может быть активен только один спринт. */
+/** В проекте одновременно может быть активен только один непротиворечивый и неперегруженный спринт. */
 export function canStartSprint(
   sprint: SprintDetailOut,
   allSprints: readonly SprintDetailOut[],
 ): boolean {
   if (sprint.status !== 'draft') return false
+  if (sprint.capacity_summary.over_capacity) return false
+  if (sprint.start_date && sprint.end_date && sprint.end_date < sprint.start_date) return false
   return !allSprints.some(other => other.id !== sprint.id && other.status === 'active')
 }
 
@@ -173,12 +175,75 @@ function storageKey(email: string) {
   return `dreamforge.sprints.v1:${email.trim().toLowerCase()}`
 }
 
+function isValidPlanItem(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const row = value as Record<string, unknown>
+  return (
+    typeof row.action === 'string' &&
+    (row.executor === 'human' || row.executor === 'agent') &&
+    (row.assignee_user_id === undefined || row.assignee_user_id === null || typeof row.assignee_user_id === 'string') &&
+    (row.deadline === undefined || row.deadline === null || typeof row.deadline === 'string')
+  )
+}
+
+function isValidSprint(value: unknown): value is SprintDetailOut {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  const availability = record.team_availability
+  if (typeof availability !== 'object' || availability === null || Array.isArray(availability)) return false
+  const av = availability as Record<string, unknown>
+  const capacityUnitValid = record.capacity_unit === 'hours' || record.capacity_unit === 'sp'
+  const capacityLimitValid =
+    record.capacity_unit === 'sp'
+      ? typeof record.capacity_limit === 'number' &&
+        Number.isFinite(record.capacity_limit) &&
+        record.capacity_limit >= 0
+      : record.capacity_limit === undefined ||
+        record.capacity_limit === null ||
+        (typeof record.capacity_limit === 'number' &&
+          Number.isFinite(record.capacity_limit) &&
+          record.capacity_limit >= 0)
+  return (
+    typeof record.id === 'string' &&
+    typeof record.title === 'string' &&
+    typeof record.number === 'number' &&
+    Number.isFinite(record.number) &&
+    typeof record.status === 'string' &&
+    Object.prototype.hasOwnProperty.call(SPRINT_STATUS_LABELS, record.status) &&
+    typeof record.goal === 'string' &&
+    typeof record.definition_of_done === 'string' &&
+    capacityUnitValid &&
+    capacityLimitValid &&
+    (record.start_date === undefined || record.start_date === null || typeof record.start_date === 'string') &&
+    (record.end_date === undefined || record.end_date === null || typeof record.end_date === 'string') &&
+    typeof record.version === 'number' &&
+    Number.isFinite(record.version) &&
+    Array.isArray(av.members) &&
+    av.members.every(
+      m =>
+        typeof m === 'object' &&
+        m !== null &&
+        !Array.isArray(m) &&
+        typeof (m as Record<string, unknown>).user_id === 'string' &&
+        typeof (m as Record<string, unknown>).hours === 'number' &&
+        Number.isFinite((m as Record<string, unknown>).hours),
+    ) &&
+    typeof av.reserve_hours === 'number' &&
+    Number.isFinite(av.reserve_hours) &&
+    typeof av.notes === 'string' &&
+    Array.isArray(record.implementation_plan) &&
+    record.implementation_plan.every(isValidPlanItem) &&
+    Array.isArray(record.items) &&
+    record.items.every(isValidBacklogItem)
+  )
+}
+
 export const sprintsApi = {
   read(email: string): SprintDetailOut[] {
     try {
-      const saved = JSON.parse(localStorage.getItem(storageKey(email)) ?? 'null')
-      if (Array.isArray(saved)) {
-        return (saved as SprintDetailOut[]).map(sprint => ({
+      const saved = JSON.parse(localStorage.getItem(storageKey(email)) ?? 'null') as unknown
+      if (Array.isArray(saved) && saved.every(isValidSprint)) {
+        return saved.map(sprint => ({
           ...sprint,
           capacity_summary: computeSprintCapacity({
             capacity_unit: sprint.capacity_unit,

@@ -253,11 +253,44 @@ function storageKey(email: string) {
   return `dreamforge.backlog.v1:${email.trim().toLowerCase()}`
 }
 
+function hasOwnEnumKey(dict: Record<string, string>, value: unknown): value is string {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(dict, value)
+}
+
+export function isValidBacklogItem(value: unknown): value is BacklogItemOut {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.id === 'string' &&
+    typeof record.project_id === 'string' &&
+    typeof record.title === 'string' &&
+    hasOwnEnumKey(BACKLOG_TYPE_LABELS, record.item_type) &&
+    hasOwnEnumKey(BACKLOG_PRIORITY_LABELS, record.priority) &&
+    hasOwnEnumKey(BACKLOG_STATUS_LABELS, record.status) &&
+    typeof record.epic === 'string' &&
+    (record.assignee_user_id === null || typeof record.assignee_user_id === 'string') &&
+    hasOwnEnumKey(BACKLOG_EXECUTOR_LABELS, record.executor) &&
+    typeof record.executor_reason === 'string' &&
+    (record.estimate_hours === null ||
+      (typeof record.estimate_hours === 'number' && Number.isFinite(record.estimate_hours))) &&
+    (record.story_points === null ||
+      (typeof record.story_points === 'number' && Number.isFinite(record.story_points))) &&
+    Array.isArray(record.acceptance_criteria) &&
+    record.acceptance_criteria.every(c => typeof c === 'string') &&
+    typeof record.position === 'number' &&
+    Number.isFinite(record.position) &&
+    typeof record.version === 'number' &&
+    Number.isFinite(record.version) &&
+    typeof record.created_at === 'string' &&
+    typeof record.updated_at === 'string'
+  )
+}
+
 export const backlogApi = {
   read(email: string): BacklogItemOut[] {
     try {
-      const saved = JSON.parse(localStorage.getItem(storageKey(email)) ?? 'null')
-      if (Array.isArray(saved)) return saved as BacklogItemOut[]
+      const saved = JSON.parse(localStorage.getItem(storageKey(email)) ?? 'null') as unknown
+      if (Array.isArray(saved) && saved.every(isValidBacklogItem)) return saved
     } catch {
       // Демо-режим остаётся рабочим без localStorage.
     }

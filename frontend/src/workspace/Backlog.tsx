@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   BACKLOG_EXECUTOR_LABELS,
   BACKLOG_PRIORITY_LABELS,
@@ -74,16 +74,32 @@ function toFormState(item?: BacklogItemOut | null): BacklogFormState {
   }
 }
 
-function parseOptionalNumber(raw: string): number | null {
+const MAX_BACKLOG_TITLE = 255
+const MAX_BACKLOG_EPIC = 200
+const MAX_BACKLOG_REASON = 1000
+const MAX_BACKLOG_CRITERIA = 20
+const MAX_BACKLOG_CRITERION_LEN = 500
+const MAX_ESTIMATE_HOURS = 10_000
+const MAX_STORY_POINTS = 1000
+
+function parseEstimateHours(raw: string): { ok: true; value: number | null } | { ok: false; error: string } {
   const trimmed = raw.trim()
-  if (!trimmed) return null
+  if (!trimmed) return { ok: true, value: null }
   const num = Number(trimmed)
-  return Number.isFinite(num) && num >= 0 ? num : null
+  if (!Number.isFinite(num) || num < 0 || num > MAX_ESTIMATE_HOURS) {
+    return { ok: false, error: `Оценка в часах должна быть от 0 до ${MAX_ESTIMATE_HOURS}.` }
+  }
+  return { ok: true, value: num }
 }
 
-function parseOptionalInt(raw: string): number | null {
-  const num = parseOptionalNumber(raw)
-  return num === null ? null : Math.trunc(num)
+function parseStoryPoints(raw: string): { ok: true; value: number | null } | { ok: false; error: string } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { ok: true, value: null }
+  const num = Number(trimmed)
+  if (!Number.isFinite(num) || !Number.isInteger(num) || num < 0 || num > MAX_STORY_POINTS) {
+    return { ok: false, error: `Story Points должны быть целым числом от 0 до ${MAX_STORY_POINTS}.` }
+  }
+  return { ok: true, value: num }
 }
 
 export function Backlog({
@@ -107,6 +123,37 @@ export function Backlog({
   const [formError, setFormError] = useState('')
   const [briefItem, setBriefItem] = useState<BacklogItemOut | null>(null)
   const [copiedBrief, setCopiedBrief] = useState(false)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const editDialogRef = useRef<HTMLDialogElement | null>(null)
+  const briefDialogRef = useRef<HTMLDialogElement | null>(null)
+  const titleInputRef = useRef<HTMLInputElement | null>(null)
+  const briefCloseRef = useRef<HTMLButtonElement | null>(null)
+
+  useEffect(() => {
+    const dialog = editDialogRef.current
+    if (!dialog) return
+    if (editingItem !== null) {
+      if (!dialog.open) {
+        dialog.showModal()
+        titleInputRef.current?.focus()
+      }
+    } else if (dialog.open) {
+      dialog.close()
+    }
+  }, [editingItem])
+
+  useEffect(() => {
+    const dialog = briefDialogRef.current
+    if (!dialog) return
+    if (briefItem !== null) {
+      if (!dialog.open) {
+        dialog.showModal()
+        briefCloseRef.current?.focus()
+      }
+    } else if (dialog.open) {
+      dialog.close()
+    }
+  }, [briefItem])
 
   const filteredItems = filterBacklogItems(items, filters)
   const hasActiveFilters = Boolean(
@@ -133,10 +180,15 @@ export function Backlog({
   }
 
   function handleDelete(id: string) {
+    if (confirmDeleteId !== id) {
+      setConfirmDeleteId(id)
+      return
+    }
     const next = items
       .filter(item => item.id !== id)
       .map((item, position) => (item.position === position ? item : { ...item, position }))
     onChange(next)
+    setConfirmDeleteId(null)
     if (selectedId === id) selectRow(null)
     if (briefItem?.id === id) setBriefItem(null)
   }
@@ -148,7 +200,29 @@ export function Backlog({
       setFormError('Введите название задачи')
       return
     }
+    if (cleanTitle.length > MAX_BACKLOG_TITLE) {
+      setFormError(`Название задачи не должно превышать ${MAX_BACKLOG_TITLE} символов.`)
+      return
+    }
+    const hoursParsed = parseEstimateHours(form.estimate_hours)
+    if (!hoursParsed.ok) {
+      setFormError(hoursParsed.error)
+      return
+    }
+    const spParsed = parseStoryPoints(form.story_points)
+    if (!spParsed.ok) {
+      setFormError(spParsed.error)
+      return
+    }
     const cleanCriteria = form.acceptance_criteria.map(c => c.trim()).filter(Boolean)
+    if (cleanCriteria.length > MAX_BACKLOG_CRITERIA) {
+      setFormError(`Можно указать не более ${MAX_BACKLOG_CRITERIA} критериев приёмки.`)
+      return
+    }
+    if (cleanCriteria.some(c => c.length > MAX_BACKLOG_CRITERION_LEN)) {
+      setFormError(`Каждый критерий приёмки не должен превышать ${MAX_BACKLOG_CRITERION_LEN} символов.`)
+      return
+    }
     const now = new Date().toISOString()
 
     if (editingItem === 'new') {
@@ -159,12 +233,12 @@ export function Backlog({
         item_type: form.item_type,
         priority: form.priority,
         status: form.status,
-        epic: form.epic.trim(),
+        epic: form.epic.trim().slice(0, MAX_BACKLOG_EPIC),
         assignee_user_id: form.assignee_user_id || null,
         executor: form.executor,
-        executor_reason: form.executor_reason.trim(),
-        estimate_hours: parseOptionalNumber(form.estimate_hours),
-        story_points: parseOptionalInt(form.story_points),
+        executor_reason: form.executor_reason.trim().slice(0, MAX_BACKLOG_REASON),
+        estimate_hours: hoursParsed.value,
+        story_points: spParsed.value,
         acceptance_criteria: cleanCriteria,
         position: items.length,
         version: 1,
@@ -182,12 +256,12 @@ export function Backlog({
               item_type: form.item_type,
               priority: form.priority,
               status: form.status,
-              epic: form.epic.trim(),
+              epic: form.epic.trim().slice(0, MAX_BACKLOG_EPIC),
               assignee_user_id: form.assignee_user_id || null,
               executor: form.executor,
-              executor_reason: form.executor_reason.trim(),
-              estimate_hours: parseOptionalNumber(form.estimate_hours),
-              story_points: parseOptionalInt(form.story_points),
+              executor_reason: form.executor_reason.trim().slice(0, MAX_BACKLOG_REASON),
+              estimate_hours: hoursParsed.value,
+              story_points: spParsed.value,
               acceptance_criteria: cleanCriteria,
               version: item.version + 1,
               updated_at: now,
@@ -493,14 +567,34 @@ export function Backlog({
                           >
                             Изм.
                           </button>
-                          <button
-                            type="button"
-                            className="backlog-action-btn backlog-action-btn--danger"
-                            aria-label={`Удалить «${item.title}»`}
-                            onClick={() => handleDelete(item.id)}
-                          >
-                            ✕
-                          </button>
+                          {confirmDeleteId === item.id ? (
+                            <>
+                              <button
+                                type="button"
+                                className="backlog-action-btn backlog-action-btn--danger"
+                                aria-label={`Подтвердить удаление «${item.title}»`}
+                                onClick={() => handleDelete(item.id)}
+                              >
+                                Да
+                              </button>
+                              <button
+                                type="button"
+                                className="backlog-action-btn"
+                                onClick={() => setConfirmDeleteId(null)}
+                              >
+                                Нет
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              className="backlog-action-btn backlog-action-btn--danger"
+                              aria-label={`Удалить «${item.title}»`}
+                              onClick={() => handleDelete(item.id)}
+                            >
+                              ✕
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -518,21 +612,20 @@ export function Backlog({
         </p>
       )}
 
-      {editingItem !== null && (
-        <div
-          className="backlog-modal-backdrop"
-          role="presentation"
-          onClick={event => {
-            if (event.target === event.currentTarget) setEditingItem(null)
-          }}
-        >
-          <form
-            className="backlog-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="backlog-modal-title"
-            onSubmit={handleSaveForm}
-          >
+      <dialog
+        ref={editDialogRef}
+        className="backlog-dialog"
+        aria-labelledby="backlog-modal-title"
+        onCancel={event => {
+          event.preventDefault()
+          setEditingItem(null)
+        }}
+        onClick={event => {
+          if (event.target === event.currentTarget) setEditingItem(null)
+        }}
+      >
+        {editingItem !== null && (
+          <form className="backlog-modal" onSubmit={handleSaveForm}>
             <div className="backlog-modal-header">
               <h2 id="backlog-modal-title">
                 {editingItem === 'new' ? 'Новая задача бэклога' : 'Редактирование задачи'}
@@ -544,6 +637,8 @@ export function Backlog({
               <label className="backlog-field backlog-field--full">
                 Название *
                 <input
+                  ref={titleInputRef}
+                  maxLength={MAX_BACKLOG_TITLE}
                   value={form.title}
                   placeholder="Например: Автоматический поиск подписок по выписке"
                   onChange={event => {
@@ -604,6 +699,7 @@ export function Backlog({
               <label className="backlog-field">
                 Эпик
                 <input
+                  maxLength={MAX_BACKLOG_EPIC}
                   value={form.epic}
                   placeholder="Например: Подписки"
                   onChange={event => setForm(prev => ({ ...prev, epic: event.target.value }))}
@@ -646,10 +742,14 @@ export function Backlog({
                 <input
                   type="number"
                   min="0"
-                  step="0.5"
+                  max={MAX_ESTIMATE_HOURS}
+                  step="any"
                   placeholder="Например: 4"
                   value={form.estimate_hours}
-                  onChange={event => setForm(prev => ({ ...prev, estimate_hours: event.target.value }))}
+                  onChange={event => {
+                    setFormError('')
+                    setForm(prev => ({ ...prev, estimate_hours: event.target.value }))
+                  }}
                 />
               </label>
 
@@ -658,16 +758,21 @@ export function Backlog({
                 <input
                   type="number"
                   min="0"
+                  max={MAX_STORY_POINTS}
                   step="1"
                   placeholder="Например: 3"
                   value={form.story_points}
-                  onChange={event => setForm(prev => ({ ...prev, story_points: event.target.value }))}
+                  onChange={event => {
+                    setFormError('')
+                    setForm(prev => ({ ...prev, story_points: event.target.value }))
+                  }}
                 />
               </label>
 
               <label className="backlog-field backlog-field--full">
                 Обоснование выбора исполнителя
                 <textarea
+                  maxLength={MAX_BACKLOG_REASON}
                   placeholder="Почему задачу выполняет человек или ИИ-агент?"
                   value={form.executor_reason}
                   onChange={event => setForm(prev => ({ ...prev, executor_reason: event.target.value }))}
@@ -680,10 +785,12 @@ export function Backlog({
                   {form.acceptance_criteria.map((criterion, index) => (
                     <div key={index} className="backlog-criteria-row">
                       <input
+                        maxLength={MAX_BACKLOG_CRITERION_LEN}
                         aria-label={`Критерий приёмки ${index + 1}`}
                         placeholder="Опишите критерий приёмки"
                         value={criterion}
                         onChange={event => {
+                          setFormError('')
                           const nextCriteria = [...form.acceptance_criteria]
                           nextCriteria[index] = event.target.value
                           setForm(prev => ({ ...prev, acceptance_criteria: nextCriteria }))
@@ -710,6 +817,7 @@ export function Backlog({
                   <button
                     type="button"
                     className="backlog-secondary-btn"
+                    disabled={form.acceptance_criteria.length >= MAX_BACKLOG_CRITERIA}
                     onClick={() =>
                       setForm(prev => ({ ...prev, acceptance_criteria: [...prev.acceptance_criteria, ''] }))
                     }
@@ -735,30 +843,30 @@ export function Backlog({
               </button>
             </div>
           </form>
-        </div>
-      )}
+        )}
+      </dialog>
 
-      {activeBrief && (
-        <div
-          className="backlog-modal-backdrop"
-          role="presentation"
-          onClick={event => {
-            if (event.target === event.currentTarget) setBriefItem(null)
-          }}
-        >
-          <div
-            className="backlog-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="backlog-brief-title"
-          >
+      <dialog
+        ref={briefDialogRef}
+        className="backlog-dialog"
+        aria-labelledby="backlog-brief-title"
+        onCancel={event => {
+          event.preventDefault()
+          setBriefItem(null)
+        }}
+        onClick={event => {
+          if (event.target === event.currentTarget) setBriefItem(null)
+        }}
+      >
+        {activeBrief && (
+          <div className="backlog-modal">
             <div className="backlog-modal-header">
               <h2 id="backlog-brief-title">AgentBrief: {activeBrief.title}</h2>
               <div className="backlog-actions">
                 <span className={`backlog-executor-badge backlog-executor-badge--${activeBrief.executor}`}>
                   {BACKLOG_EXECUTOR_LABELS[activeBrief.executor]}
                 </span>
-                <IconButton icon="close" label="Закрыть AgentBrief" onClick={() => setBriefItem(null)} />
+                <IconButton ref={briefCloseRef} icon="close" label="Закрыть AgentBrief" onClick={() => setBriefItem(null)} />
               </div>
             </div>
 
@@ -799,8 +907,8 @@ export function Backlog({
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </dialog>
     </div>
   )
 }

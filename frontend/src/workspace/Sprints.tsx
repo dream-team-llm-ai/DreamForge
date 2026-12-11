@@ -17,10 +17,18 @@ import type {
 import './artifact.css'
 import './sprints.css'
 
+const MAX_SPRINT_TEXT = 2000
+const MAX_PLAN_ACTION = 500
+const MAX_PLAN_ITEMS = 50
+
 function sanitizeHours(raw: string): number {
   const num = Number(raw)
   if (!Number.isFinite(num) || num < 0) return 0
   return Math.min(1000, num)
+}
+
+function emptyPlanDraft(): ImplementationPlanItem {
+  return { action: '', executor: 'human', assignee_user_id: null, deadline: null }
 }
 
 export function Sprints({
@@ -41,6 +49,28 @@ export function Sprints({
   error?: boolean
 }) {
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const [confirmComplete, setConfirmComplete] = useState(false)
+  const [draftPlanRow, setDraftPlanRow] = useState<ImplementationPlanItem | null>(null)
+  const [planError, setPlanError] = useState('')
+  const [draftValues, setDraftValues] = useState<Record<string, string>>({})
+
+  function clearDraftKey(key: string) {
+    setDraftValues(prev => {
+      if (!(key in prev)) return prev
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+  }
+
+  function clearPlanDraftKeys() {
+    setDraftValues(prev => {
+      const hasPlanKey = Object.keys(prev).some(key => key.startsWith('plan:'))
+      if (!hasPlanKey) return prev
+      return Object.fromEntries(Object.entries(prev).filter(([key]) => !key.startsWith('plan:')))
+    })
+  }
 
   const currentSprint =
     sprints.find(sprint => sprint.id === activeSprintId) ?? sprints[0] ?? null
@@ -51,6 +81,11 @@ export function Sprints({
     onChangeSprints([...sprints, created])
     onSelectSprint(created.id)
     setPickerOpen(false)
+    setConfirmComplete(false)
+    setActionError('')
+    setDraftPlanRow(null)
+    setPlanError('')
+    setDraftValues({})
   }
 
   if (!currentSprint) {
@@ -69,6 +104,9 @@ export function Sprints({
 
   const isCompleted = currentSprint.status === 'completed'
   const startAllowed = canStartSprint(currentSprint, sprints)
+  const anotherActiveExists = sprints.some(
+    other => other.id !== currentSprint.id && other.status === 'active',
+  )
   const memberNameById = new Map(members.map(member => [member.user_id, member.name]))
   const memberHoursById = new Map(
     currentSprint.team_availability.members.map(entry => [entry.user_id, entry.hours]),
@@ -83,7 +121,8 @@ export function Sprints({
   function updateCurrentSprint(
     buildNext: (sprint: SprintDetailOut) => SprintDetailOut,
     options?: { deriveLimitFromAvailability?: boolean },
-  ) {
+  ): boolean {
+    let rejectedReason = ''
     const nextList = sprints.map(sprint => {
       if (sprint.id !== currentSprint.id) return sprint
       const updated = buildNext(sprint)
@@ -96,6 +135,23 @@ export function Sprints({
         team_availability: updated.team_availability,
         items: updated.items,
       })
+      const invalidDates = Boolean(
+        updated.start_date && updated.end_date && updated.end_date < updated.start_date,
+      )
+      const worsenedOverload =
+        updated.status === 'active' &&
+        summary.over_capacity &&
+        (!sprint.capacity_summary.over_capacity ||
+          summary.remaining_capacity < sprint.capacity_summary.remaining_capacity)
+      if (worsenedOverload) {
+        rejectedReason =
+          'Активный спринт нельзя перегрузить: уменьшите состав задач или увеличьте доступную ёмкость.'
+        return sprint
+      }
+      if (updated.status === 'active' && invalidDates) {
+        rejectedReason = 'Нельзя сохранить активный спринт с датой окончания раньше даты начала.'
+        return sprint
+      }
       return {
         ...updated,
         capacity_limit: summary.capacity_limit,
@@ -104,16 +160,22 @@ export function Sprints({
         updated_at: new Date().toISOString(),
       }
     })
+    if (rejectedReason) {
+      setActionError(rejectedReason)
+      return false
+    }
+    setActionError('')
     onChangeSprints(nextList)
+    return true
   }
 
-  function handleMemberHoursChange(userId: string, rawHours: string) {
+  function handleMemberHoursChange(userId: string, rawHours: string): boolean {
     const hours = sanitizeHours(rawHours)
     const autoSyncLimit =
       currentSprint.capacity_unit === 'hours' &&
       currentSprint.capacity_limit === currentSprint.capacity_summary.available_hours
 
-    updateCurrentSprint(
+    return updateCurrentSprint(
       sprint => {
         const exists = sprint.team_availability.members.some(entry => entry.user_id === userId)
         const nextMembers = exists
@@ -130,13 +192,13 @@ export function Sprints({
     )
   }
 
-  function handleReserveChange(rawReserve: string) {
+  function handleReserveChange(rawReserve: string): boolean {
     const reserve_hours = sanitizeHours(rawReserve)
     const autoSyncLimit =
       currentSprint.capacity_unit === 'hours' &&
       currentSprint.capacity_limit === currentSprint.capacity_summary.available_hours
 
-    updateCurrentSprint(
+    return updateCurrentSprint(
       sprint => ({
         ...sprint,
         team_availability: { ...sprint.team_availability, reserve_hours },
@@ -146,6 +208,7 @@ export function Sprints({
   }
 
   function handleCapacityUnitChange(unit: CapacityUnit) {
+    clearDraftKey('limit')
     updateCurrentSprint(
       sprint => ({
         ...sprint,
@@ -161,10 +224,60 @@ export function Sprints({
     )
   }
 
-  function handleCapacityLimitChange(rawLimit: string) {
+  function handleCapacityLimitChange(rawLimit: string): boolean {
     const parsed = Number(rawLimit)
     const safeLimit = Number.isFinite(parsed) && parsed >= 0 ? Math.min(10000, parsed) : 0
-    updateCurrentSprint(sprint => ({ ...sprint, capacity_limit: safeLimit }))
+    return updateCurrentSprint(sprint => ({ ...sprint, capacity_limit: safeLimit }))
+  }
+
+  function handleNumericInputChange(
+    key: string,
+    raw: string,
+    badInput: boolean,
+    apply: (validRaw: string) => boolean,
+  ) {
+    const trimmed = raw.trim()
+    const parsed = Number(trimmed)
+    const isValidNonNegative =
+      Boolean(trimmed) && !badInput && Number.isFinite(parsed) && parsed >= 0
+    if (currentSprint.status === 'active' || !isValidNonNegative) {
+      setDraftValues(prev => ({ ...prev, [key]: raw }))
+      return
+    }
+    clearDraftKey(key)
+    apply(trimmed)
+  }
+
+  function commitNumericDraft(key: string, apply: (raw: string) => boolean) {
+    if (!(key in draftValues)) return
+    const raw = draftValues[key]
+    clearDraftKey(key)
+    const trimmed = raw.trim()
+    const parsed = Number(trimmed)
+    if (!trimmed || !Number.isFinite(parsed) || parsed < 0) {
+      setActionError(
+        'Введите корректное неотрицательное число (пустое, отрицательное или нечисловое значение не сохранено).',
+      )
+      return
+    }
+    apply(trimmed)
+  }
+
+  function commitPlanActionDraft(index: number, fallbackAction: string) {
+    const planKey = `plan:${index}`
+    if (!(planKey in draftValues)) return
+    const raw = draftValues[planKey]
+    clearDraftKey(planKey)
+    const trimmed = raw.trim()
+    if (!trimmed) {
+      setPlanError('Описание шага плана не должно быть пустым (удалите строку или введите текст).')
+      return
+    }
+    if (trimmed !== fallbackAction) {
+      handleUpdatePlanRow(index, { action: trimmed.slice(0, MAX_PLAN_ACTION) })
+    } else {
+      setPlanError('')
+    }
   }
 
   function handleAddBacklogItem(item: BacklogItemOut) {
@@ -186,12 +299,39 @@ export function Sprints({
 
   function handleUpdatePlanRow(index: number, patch: Partial<ImplementationPlanItem>) {
     if (isCompleted) return
+    if (patch.action !== undefined && !patch.action.trim()) {
+      setPlanError('Описание шага плана не должно быть пустым (удалите строку или введите текст).')
+      return
+    }
+    setPlanError('')
     updateCurrentSprint(sprint => ({
       ...sprint,
       implementation_plan: sprint.implementation_plan.map((row, idx) =>
         idx === index ? { ...row, ...patch } : row,
       ),
     }))
+  }
+
+  function handleCommitDraftPlanRow() {
+    if (!draftPlanRow || isCompleted) return
+    const action = draftPlanRow.action.trim()
+    if (!action) {
+      setPlanError('Опишите действие для плана реализации.')
+      return
+    }
+    if (currentSprint.implementation_plan.length >= MAX_PLAN_ITEMS) {
+      setPlanError(`В плане реализации может быть не более ${MAX_PLAN_ITEMS} шагов.`)
+      return
+    }
+    setPlanError('')
+    updateCurrentSprint(sprint => ({
+      ...sprint,
+      implementation_plan: [
+        ...sprint.implementation_plan,
+        { ...draftPlanRow, action: action.slice(0, MAX_PLAN_ACTION) },
+      ],
+    }))
+    setDraftPlanRow(null)
   }
 
   const sprintItemIds = new Set(currentSprint.items.map(item => item.id))
@@ -216,6 +356,11 @@ export function Sprints({
             value={currentSprint.id}
             onChange={event => {
               setPickerOpen(false)
+              setConfirmComplete(false)
+              setActionError('')
+              setDraftPlanRow(null)
+              setPlanError('')
+              setDraftValues({})
               onSelectSprint(event.target.value)
             }}
           >
@@ -242,27 +387,52 @@ export function Sprints({
               title={
                 startAllowed
                   ? 'Перевести спринт в статус «Активный»'
-                  : 'Нельзя запустить: в проекте уже есть активный спринт'
+                  : anotherActiveExists
+                    ? 'Нельзя запустить: в проекте уже есть активный спринт'
+                    : currentSprint.capacity_summary.over_capacity
+                      ? 'Нельзя запустить: запланировано больше доступной ёмкости'
+                      : 'Нельзя запустить: дата окончания раньше даты начала'
               }
-              onClick={() =>
+              onClick={() => {
+                setConfirmComplete(false)
                 updateCurrentSprint(sprint => ({ ...sprint, status: 'active' }))
-              }
+              }}
             >
               Запустить
             </button>
           )}
 
           {currentSprint.status === 'active' && (
-            <button
-              type="button"
-              className="sprints-primary-btn"
-              onClick={() => {
-                setPickerOpen(false)
-                updateCurrentSprint(sprint => ({ ...sprint, status: 'completed' }))
-              }}
-            >
-              Завершить
-            </button>
+            confirmComplete ? (
+              <>
+                <button
+                  type="button"
+                  className="sprints-primary-btn"
+                  onClick={() => {
+                    setPickerOpen(false)
+                    setConfirmComplete(false)
+                    updateCurrentSprint(sprint => ({ ...sprint, status: 'completed' }))
+                  }}
+                >
+                  Подтвердить завершение
+                </button>
+                <button
+                  type="button"
+                  className="sprints-ghost-btn"
+                  onClick={() => setConfirmComplete(false)}
+                >
+                  Отмена
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="sprints-primary-btn"
+                onClick={() => setConfirmComplete(true)}
+              >
+                Завершить
+              </button>
+            )
           )}
         </div>
       </header>
@@ -273,15 +443,28 @@ export function Sprints({
         </div>
       )}
 
-      {currentSprint.status === 'draft' && !startAllowed && (
+      {actionError && (
+        <div className="sprints-warning sprints-warning--danger" role="alert">
+          {actionError}
+        </div>
+      )}
+
+      {currentSprint.status === 'draft' && anotherActiveExists && (
         <div className="sprints-warning sprints-warning--amber" role="status">
           В проекте уже есть активный спринт. Завершите его перед запуском этого спринта.
+        </div>
+      )}
+
+      {currentSprint.status === 'draft' && !anotherActiveExists && currentSprint.capacity_summary.over_capacity && (
+        <div className="sprints-warning sprints-warning--danger" role="status">
+          Запуск заблокирован: запланированный объём превышает лимит ёмкости спринта.
         </div>
       )}
 
       <section className="sprints-section" aria-labelledby="sprint-goal-heading">
         <h2 id="sprint-goal-heading">1. Цель спринта</h2>
         <textarea
+          maxLength={MAX_SPRINT_TEXT}
           className="sprints-textarea"
           aria-label="Цель спринта"
           placeholder="Какого результата должна достичь команда за этот спринт?"
@@ -338,27 +521,52 @@ export function Sprints({
         <h2 id="sprint-availability-heading">3. Доступность команды</h2>
         <div className="sprints-availability-card">
           <div className="sprints-members-grid">
-            {members.map(member => (
-              <label key={member.user_id} className="sprints-member-row">
-                <span className="sprints-member-name">{member.name}</span>
-                <span className="sprints-hours-wrap">
-                  <input
-                    type="number"
-                    min="0"
-                    max="1000"
-                    step="0.5"
-                    className="sprints-hours-input"
-                    aria-label={`Доступные часы: ${member.name}`}
-                    disabled={isCompleted}
-                    value={memberHoursById.get(member.user_id) ?? 0}
-                    onChange={event =>
-                      handleMemberHoursChange(member.user_id, event.target.value)
-                    }
-                  />
-                  <span>ч</span>
-                </span>
-              </label>
-            ))}
+            {members.map(member => {
+              const memberKey = `member:${member.user_id}`
+              const committedHours = memberHoursById.get(member.user_id) ?? 0
+              return (
+                <label key={member.user_id} className="sprints-member-row">
+                  <span className="sprints-member-name">{member.name}</span>
+                  <span className="sprints-hours-wrap">
+                    <input
+                      type="number"
+                      min="0"
+                      max="1000"
+                      step="any"
+                      className="sprints-hours-input"
+                      aria-label={`Доступные часы: ${member.name}`}
+                      disabled={isCompleted}
+                      value={draftValues[memberKey] ?? String(committedHours)}
+                      onChange={event => {
+                        handleNumericInputChange(
+                          memberKey,
+                          event.target.value,
+                          event.target.validity.badInput,
+                          validRaw => handleMemberHoursChange(member.user_id, validRaw),
+                        )
+                      }}
+                      onBlur={() => {
+                        commitNumericDraft(memberKey, raw =>
+                          handleMemberHoursChange(member.user_id, raw),
+                        )
+                      }}
+                      onKeyDown={event => {
+                        if (event.key === 'Enter' && memberKey in draftValues) {
+                          event.preventDefault()
+                          commitNumericDraft(memberKey, raw =>
+                            handleMemberHoursChange(member.user_id, raw),
+                          )
+                        } else if (event.key === 'Escape') {
+                          clearDraftKey(memberKey)
+                          setActionError('')
+                        }
+                      }}
+                    />
+                    <span>ч</span>
+                  </span>
+                </label>
+              )
+            })}
           </div>
 
           <div className="sprints-capacity-box">
@@ -369,11 +577,32 @@ export function Sprints({
                   type="number"
                   min="0"
                   max="1000"
-                  step="0.5"
+                  step="any"
                   className="sprints-input"
                   disabled={isCompleted}
-                  value={currentSprint.team_availability.reserve_hours}
-                  onChange={event => handleReserveChange(event.target.value)}
+                  value={
+                    draftValues.reserve ?? String(currentSprint.team_availability.reserve_hours)
+                  }
+                  onChange={event => {
+                    handleNumericInputChange(
+                      'reserve',
+                      event.target.value,
+                      event.target.validity.badInput,
+                      handleReserveChange,
+                    )
+                  }}
+                  onBlur={() => {
+                    commitNumericDraft('reserve', handleReserveChange)
+                  }}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' && 'reserve' in draftValues) {
+                      event.preventDefault()
+                      commitNumericDraft('reserve', handleReserveChange)
+                    } else if (event.key === 'Escape') {
+                      clearDraftKey('reserve')
+                      setActionError('')
+                    }
+                  }}
                 />
               </label>
 
@@ -398,11 +627,30 @@ export function Sprints({
                   type="number"
                   min="0"
                   max="10000"
-                  step={currentSprint.capacity_unit === 'hours' ? '0.5' : '1'}
+                  step={currentSprint.capacity_unit === 'hours' ? 'any' : '1'}
                   className="sprints-input"
                   disabled={isCompleted}
-                  value={currentSprint.capacity_limit}
-                  onChange={event => handleCapacityLimitChange(event.target.value)}
+                  value={draftValues.limit ?? String(currentSprint.capacity_limit)}
+                  onChange={event => {
+                    handleNumericInputChange(
+                      'limit',
+                      event.target.value,
+                      event.target.validity.badInput,
+                      handleCapacityLimitChange,
+                    )
+                  }}
+                  onBlur={() => {
+                    commitNumericDraft('limit', handleCapacityLimitChange)
+                  }}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' && 'limit' in draftValues) {
+                      event.preventDefault()
+                      commitNumericDraft('limit', handleCapacityLimitChange)
+                    } else if (event.key === 'Escape') {
+                      clearDraftKey('limit')
+                      setActionError('')
+                    }
+                  }}
                 />
               </label>
 
@@ -472,6 +720,7 @@ export function Sprints({
           </div>
 
           <textarea
+            maxLength={MAX_SPRINT_TEXT}
             className="sprints-textarea"
             aria-label="Заметки по доступности команды"
             placeholder="Доступное время участников, ограничения и предполагаемый объём работы"
@@ -620,104 +869,211 @@ export function Sprints({
               <span>Срок</span>
               <span />
             </div>
-            {currentSprint.implementation_plan.map((row, index) => (
-              <div key={index} className="sprints-plan-row">
-                <input
-                  className="sprints-input"
-                  aria-label={`Действие ${index + 1}`}
-                  placeholder="Действие"
-                  disabled={isCompleted}
-                  value={row.action}
-                  onChange={event =>
-                    handleUpdatePlanRow(index, { action: event.target.value })
-                  }
-                />
-                <select
-                  className="sprints-select"
-                  aria-label={`Исполнитель ${index + 1}`}
-                  disabled={isCompleted}
-                  value={row.executor}
-                  onChange={event =>
-                    handleUpdatePlanRow(index, {
-                      executor: event.target.value as BacklogExecutor,
-                    })
-                  }
-                >
-                  <option value="human">Человек</option>
-                  <option value="agent">ИИ-агент</option>
-                </select>
-                <select
-                  className="sprints-select"
-                  aria-label={`Ответственный ${index + 1}`}
-                  disabled={isCompleted}
-                  value={row.assignee_user_id ?? ''}
-                  onChange={event =>
-                    handleUpdatePlanRow(index, {
-                      assignee_user_id: event.target.value || null,
-                    })
-                  }
-                >
-                  <option value="">Не назначен</option>
-                  {members.map(member => (
-                    <option key={member.user_id} value={member.user_id}>
-                      {member.name}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="date"
-                  className="sprints-input"
-                  aria-label={`Срок ${index + 1}`}
-                  disabled={isCompleted}
-                  value={row.deadline ?? ''}
-                  onChange={event =>
-                    handleUpdatePlanRow(index, { deadline: event.target.value || null })
-                  }
-                />
-                <button
-                  type="button"
-                  className="sprints-remove-btn"
-                  aria-label={`Удалить действие ${index + 1}`}
-                  disabled={isCompleted}
-                  onClick={() =>
-                    updateCurrentSprint(sprint => ({
-                      ...sprint,
-                      implementation_plan: sprint.implementation_plan.filter(
-                        (_, idx) => idx !== index,
-                      ),
-                    }))
-                  }
-                >
-                  ✕
-                </button>
-              </div>
-            ))}
+            {currentSprint.implementation_plan.map((row, index) => {
+              const planKey = `plan:${index}`
+              return (
+                <div key={index} className="sprints-plan-row">
+                  <input
+                    maxLength={MAX_PLAN_ACTION}
+                    className="sprints-input"
+                    aria-label={`Действие ${index + 1}`}
+                    placeholder="Действие"
+                    disabled={isCompleted}
+                    value={draftValues[planKey] ?? row.action}
+                    onChange={event => {
+                      setPlanError('')
+                      setDraftValues(prev => ({ ...prev, [planKey]: event.target.value }))
+                    }}
+                    onBlur={() => commitPlanActionDraft(index, row.action)}
+                    onKeyDown={event => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault()
+                        commitPlanActionDraft(index, row.action)
+                      } else if (event.key === 'Escape') {
+                        clearDraftKey(planKey)
+                        setPlanError('')
+                      }
+                    }}
+                  />
+                  <select
+                    className="sprints-select"
+                    aria-label={`Исполнитель ${index + 1}`}
+                    disabled={isCompleted}
+                    value={row.executor}
+                    onChange={event =>
+                      handleUpdatePlanRow(index, {
+                        executor: event.target.value as BacklogExecutor,
+                      })
+                    }
+                  >
+                    <option value="human">Человек</option>
+                    <option value="agent">ИИ-агент</option>
+                  </select>
+                  <select
+                    className="sprints-select"
+                    aria-label={`Ответственный ${index + 1}`}
+                    disabled={isCompleted}
+                    value={row.assignee_user_id ?? ''}
+                    onChange={event =>
+                      handleUpdatePlanRow(index, {
+                        assignee_user_id: event.target.value || null,
+                      })
+                    }
+                  >
+                    <option value="">Не назначен</option>
+                    {members.map(member => (
+                      <option key={member.user_id} value={member.user_id}>
+                        {member.name}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="date"
+                    className="sprints-input"
+                    aria-label={`Срок ${index + 1}`}
+                    disabled={isCompleted}
+                    value={row.deadline ?? ''}
+                    onChange={event =>
+                      handleUpdatePlanRow(index, { deadline: event.target.value || null })
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="sprints-remove-btn"
+                    aria-label={`Удалить действие ${index + 1}`}
+                    disabled={isCompleted}
+                    onClick={() => {
+                      clearPlanDraftKeys()
+                      setPlanError('')
+                      updateCurrentSprint(sprint => ({
+                        ...sprint,
+                        implementation_plan: sprint.implementation_plan.filter(
+                          (_, idx) => idx !== index,
+                        ),
+                      }))
+                    }}
+                  >
+                    ✕
+                  </button>
+                </div>
+              )
+            })}
           </>
         )}
 
+        {draftPlanRow && !isCompleted && (
+          <div className="sprints-plan-row">
+            <input
+              autoFocus
+              maxLength={MAX_PLAN_ACTION}
+              className="sprints-input"
+              aria-label="Новое действие"
+              placeholder="Опишите действие"
+              value={draftPlanRow.action}
+              onChange={event => {
+                setPlanError('')
+                setDraftPlanRow(prev => (prev ? { ...prev, action: event.target.value } : null))
+              }}
+              onKeyDown={event => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  handleCommitDraftPlanRow()
+                } else if (event.key === 'Escape') {
+                  setDraftPlanRow(null)
+                  setPlanError('')
+                }
+              }}
+            />
+            <select
+              className="sprints-select"
+              aria-label="Исполнитель нового действия"
+              value={draftPlanRow.executor}
+              onChange={event =>
+                setDraftPlanRow(prev =>
+                  prev ? { ...prev, executor: event.target.value as BacklogExecutor } : null,
+                )
+              }
+            >
+              <option value="human">Человек</option>
+              <option value="agent">ИИ-агент</option>
+            </select>
+            <select
+              className="sprints-select"
+              aria-label="Ответственный нового действия"
+              value={draftPlanRow.assignee_user_id ?? ''}
+              onChange={event =>
+                setDraftPlanRow(prev =>
+                  prev ? { ...prev, assignee_user_id: event.target.value || null } : null,
+                )
+              }
+            >
+              <option value="">Не назначен</option>
+              {members.map(member => (
+                <option key={member.user_id} value={member.user_id}>
+                  {member.name}
+                </option>
+              ))}
+            </select>
+            <input
+              type="date"
+              className="sprints-input"
+              aria-label="Срок нового действия"
+              value={draftPlanRow.deadline ?? ''}
+              onChange={event =>
+                setDraftPlanRow(prev =>
+                  prev ? { ...prev, deadline: event.target.value || null } : null,
+                )
+              }
+            />
+            <button
+              type="button"
+              className="sprints-remove-btn"
+              aria-label="Отменить добавление действия"
+              onClick={() => {
+                setDraftPlanRow(null)
+                setPlanError('')
+              }}
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
+        {planError && (
+          <p className="field-error" role="alert">
+            {planError}
+          </p>
+        )}
+
         <div className="sprints-section-actions">
-          <button
-            type="button"
-            className="sprints-secondary-btn"
-            disabled={isCompleted}
-            onClick={() =>
-              updateCurrentSprint(sprint => ({
-                ...sprint,
-                implementation_plan: [
-                  ...sprint.implementation_plan,
-                  { action: '', executor: 'human', assignee_user_id: null, deadline: null },
-                ],
-              }))
-            }
-          >
-            + Добавить действие
-          </button>
+          {draftPlanRow && !isCompleted ? (
+            <button
+              type="button"
+              className="sprints-primary-btn"
+              onClick={handleCommitDraftPlanRow}
+            >
+              Сохранить шаг
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="sprints-secondary-btn"
+              disabled={isCompleted || currentSprint.implementation_plan.length >= MAX_PLAN_ITEMS}
+              onClick={() => {
+                setPlanError('')
+                setDraftPlanRow(emptyPlanDraft())
+              }}
+            >
+              + Добавить действие
+            </button>
+          )}
         </div>
       </section>
 
       <section className="sprints-section" aria-labelledby="sprint-dod-heading">
         <h2 id="sprint-dod-heading">6. Критерии готовности</h2>
         <textarea
+          maxLength={MAX_SPRINT_TEXT}
           className="sprints-textarea"
           aria-label="Критерии готовности"
           placeholder="Что необходимо выполнить и проверить в соответствии с критериями готовности команды?"

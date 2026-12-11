@@ -25,7 +25,7 @@ const titles: Record<Route['name'], string> = {
 
 function readSignedOut(): boolean {
   try {
-    return sessionStorage.getItem(signedOutKey) === '1'
+    return localStorage.getItem(signedOutKey) === '1'
   } catch {
     return false
   }
@@ -33,10 +33,10 @@ function readSignedOut(): boolean {
 
 function writeSignedOut(value: boolean) {
   try {
-    if (value) sessionStorage.setItem(signedOutKey, '1')
-    else sessionStorage.removeItem(signedOutKey)
+    if (value) localStorage.setItem(signedOutKey, '1')
+    else localStorage.removeItem(signedOutKey)
   } catch {
-    // Ignore storage restriction errors in sessionStorage.
+    // Ignore storage restriction errors in localStorage.
   }
 }
 
@@ -57,6 +57,7 @@ function resolveRedirect(route: Route, profile: Profile | null): string | null {
   const onboardingDone = project ? onboardingApi.readDraft(profile.email).completed : false
 
   if (route.name === 'unknown') return defaultProjectPath(profile.email)
+  if (route.name === 'project-new' && project) return '/projects'
   if (route.name === 'onboarding') {
     if (!project) return '/projects/new'
     if (route.projectId !== defaultProjectId) return routePath({ name: 'onboarding', projectId: defaultProjectId })
@@ -163,9 +164,11 @@ export function App() {
                 <p className="project-intro">Проектов пока нет.</p>
               )}
             </div>
-            <div className="projects-actions">
-              <PrimaryButton type="button" onClick={() => go('/projects/new')}>Создать проект</PrimaryButton>
-            </div>
+            {!project && (
+              <div className="projects-actions">
+                <PrimaryButton type="button" onClick={() => go('/projects/new')}>Создать проект</PrimaryButton>
+              </div>
+            )}
           </section>
         </main>
       </div>
@@ -178,7 +181,7 @@ export function App() {
         profile={profile}
         onProjects={openProjects}
         onLogout={logout}
-        onBack={() => go(project ? '/projects' : '/register')}
+        onBack={() => go('/projects')}
         onComplete={() => go(routePath({ name: 'onboarding', projectId: defaultProjectId }))}
       />
     )
@@ -190,7 +193,7 @@ export function App() {
         profile={profile}
         onProjects={openProjects}
         onLogout={logout}
-        onBack={() => go('/projects/new')}
+        onBack={() => go('/projects')}
         onComplete={() => go(routePath({ name: 'workspace', projectId: defaultProjectId }))}
       />
     )

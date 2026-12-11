@@ -1,8 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
+import { pythonJsonByteLength } from '../api/mockCanvas'
 import type { CanvasBlockKey, CanvasData, CanvasItem } from '../api/types'
 import { IconButton } from './Icon'
 import './artifact.css'
 import './canvas.css'
+
+const MAX_CANVAS_ITEMS_PER_BLOCK = 50
+const MAX_CANVAS_ITEM_TEXT = 2000
+const MAX_ARTIFACT_JSON_BYTES = 65_536
 
 interface CanvasBlockSpec {
   key: CanvasBlockKey
@@ -77,6 +82,7 @@ export function Canvas({ value, onChange, error }: {
   error?: boolean
 }) {
   const [focusItemId, setFocusItemId] = useState<string | null>(null)
+  const [limitError, setLimitError] = useState('')
   const itemRefs = useRef<Record<string, HTMLTextAreaElement | null>>({})
 
   useEffect(() => {
@@ -86,14 +92,26 @@ export function Canvas({ value, onChange, error }: {
     setFocusItemId(null)
   }, [focusItemId, value])
 
-  function updateBlock(blockKey: CanvasBlockKey, items: CanvasItem[]) {
-    onChange({ ...value, [blockKey]: items })
+  function updateBlock(blockKey: CanvasBlockKey, items: CanvasItem[]): boolean {
+    const next = { ...value, [blockKey]: items }
+    if (pythonJsonByteLength(next) > MAX_ARTIFACT_JSON_BYTES) {
+      setLimitError('Превышен лимит размера артефакта (64 КБ). Сократите текст или число карточек.')
+      return false
+    }
+    setLimitError('')
+    onChange(next)
+    return true
   }
 
   function handleAdd(blockKey: CanvasBlockKey) {
+    if (value[blockKey].length >= MAX_CANVAS_ITEMS_PER_BLOCK) {
+      setLimitError(`В одном блоке может быть не более ${MAX_CANVAS_ITEMS_PER_BLOCK} карточек.`)
+      return
+    }
     const id = crypto.randomUUID()
-    updateBlock(blockKey, [...value[blockKey], { id, text: '' }])
-    setFocusItemId(id)
+    if (updateBlock(blockKey, [...value[blockKey], { id, text: '' }])) {
+      setFocusItemId(id)
+    }
   }
 
   function handleEdit(blockKey: CanvasBlockKey, itemId: string, text: string) {
@@ -125,6 +143,7 @@ export function Canvas({ value, onChange, error }: {
                     itemRefs.current[item.id] = el
                   }}
                   rows={1}
+                  maxLength={MAX_CANVAS_ITEM_TEXT}
                   className="canvas-item-input"
                   aria-label={`${spec.title}: пункт ${index + 1}`}
                   placeholder="Опишите тезис..."
@@ -140,7 +159,12 @@ export function Canvas({ value, onChange, error }: {
             ))}
           </ul>
         )}
-        <button type="button" className="canvas-add-btn" onClick={() => handleAdd(spec.key)}>
+        <button
+          type="button"
+          className="canvas-add-btn"
+          disabled={items.length >= MAX_CANVAS_ITEMS_PER_BLOCK}
+          onClick={() => handleAdd(spec.key)}
+        >
           + Добавить
         </button>
       </section>
@@ -152,6 +176,7 @@ export function Canvas({ value, onChange, error }: {
       <h1>Lean Canvas</h1>
       <div className="canvas-top-grid">{TOP_BLOCKS.map(renderBlock)}</div>
       <div className="canvas-bottom-grid">{BOTTOM_BLOCKS.map(renderBlock)}</div>
+      {limitError && <p className="field-error" role="alert">{limitError}</p>}
       {error && <p className="field-error" role="alert">Не удалось сохранить Lean Canvas в этом браузере.</p>}
     </div>
   )

@@ -15,3 +15,12 @@
 ## 2026-11-30 — dev/frontend — Agent: antigravity (оператор: @denis)
 - Сделано: ветка создана, Sprint 0 начат.
 - Дальше: задачи из team/sprints/sprint-0.md.
+
+## 2026-12-11 — dev/frontend — Agent: antigravity (оператор: @denis)
+- Сделано:
+  - Добавлены [frontend/vite.config.ts](../../frontend/vite.config.ts) (dev-proxy `/api → http://127.0.0.1:8000`, таймаут `90 с`), минимальный History API роутер [frontend/src/router.ts](../../frontend/src/router.ts) и строгие DTO [frontend/src/api/types.ts](../../frontend/src/api/types.ts) под 46 операций `contracts/openapi.json` (`0 any`, коммит `2c3e519`).
+  - Реализованы и встроены в `Workspace.tsx` 4 экрана Волны 2 по Figma `0:1` (`Canvas 92:422`, `User Story Map 92:632` без `294:684`, `Бэклог 92:842` с `AgentBrief`, `Спринты 92:1052` с `computeSprintCapacity` и `start/complete`), скачаны локальные SVG-иконки вкладок (`0` временных URL Figma), пройдена визуальная сверка в браузере (коммит `a9b5e05`).
+  - По итогам ревью Codex и Opus исправлены модалки `<dialog>` в `Backlog`, блокировка запуска/правок перегруженного активного спринта, черновой шаг `implementation_plan`, лимиты Pydantic (`64 КБ`, длины/счётчики), защита от перезаписи единственного проекта в `/projects/new`, видимый фокус в `USM`, персистентность выхода и `activeSprintId`, а также актуализированы `frontend/AGENTS.md` (`revision: 0`) и `frontend/README.md`.
+- Изменены контракты/решения: `contracts/openapi.json` и `backend/` не менялись. Зафиксирован пробел `contracts/openapi.json`: коды `BACKLOG_VERSION_CONFLICT`, `SPRINT_VERSION_CONFLICT`, `SPRINT_INVALID_STATE`, `REVIEW_VERSION_CONFLICT` в `backend/app/services/` отсутствуют в OpenAPI-спеке и добавлены в `ErrorCode` на стороне фронтенда.
+- Нужно от других: `@backend` — при следующем обновлении контракта задокументировать 4 недостающих кода ошибок в `contracts/openapi.json`.
+- Дальше: вёрстка 3 компактных потоков без макета («Материалы и анализ», «Встречи Daily/Demo/Retro», «Команда 5–7 чел.»), подключение `/api/v1` (Шаг 2.4), `docs/decisions/0003-frontend-stack.md` и 12-шаговый E2E до Feature Freeze 14.12.

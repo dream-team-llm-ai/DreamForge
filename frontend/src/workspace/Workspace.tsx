@@ -54,10 +54,13 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
   const [storyMapError, setStoryMapError] = useState(false)
   const [backlog, setBacklog] = useState(() => backlogApi.read(profile.email))
   const [backlogError, setBacklogError] = useState(false)
+  const [initialWorkspace] = useState(() => readWorkspace(profile.email))
   const [sprints, setSprints] = useState(() => sprintsApi.read(profile.email))
   const [sprintsError, setSprintsError] = useState(false)
-  const [activeSprintId, setActiveSprintId] = useState<string | null>(() => sprints[0]?.id ?? null)
-  const [initialWorkspace] = useState(() => readWorkspace(profile.email))
+  const [activeSprintId, setActiveSprintId] = useState<string | null>(() => {
+    const savedId = initialWorkspace.activeSprintId
+    return savedId && sprints.some(sprint => sprint.id === savedId) ? savedId : sprints[0]?.id ?? null
+  })
   const [layout, dispatch] = useReducer(updateLayout, initialWorkspace.layout)
   const [stacked, setStacked] = useState(() => matchMedia(stackedPanels).matches)
   const [collapsed, setCollapsed] = useState(() => initialWorkspace.collapsed ?? matchMedia(stackedPanels).matches)
@@ -97,11 +100,11 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
 
   useEffect(() => {
     try {
-      saveWorkspace(profile.email, { layout, split, collapsed, projectExpanded, historyOpen, activeDialogs })
+      saveWorkspace(profile.email, { layout, split, collapsed, projectExpanded, historyOpen, activeDialogs, activeSprintId })
     } catch {
       // The current workspace remains usable if local storage is unavailable.
     }
-  }, [profile.email, layout, split, collapsed, projectExpanded, historyOpen, activeDialogs])
+  }, [profile.email, layout, split, collapsed, projectExpanded, historyOpen, activeDialogs, activeSprintId])
 
   useEffect(() => {
     const query = matchMedia(stackedPanels)
@@ -221,7 +224,6 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
     }
     const byId = new Map(next.map(item => [item.id, item]))
     saveSprints(sprints.map(sprint => {
-      if (sprint.status === 'completed') return sprint
       const items = sprint.items.flatMap(item => {
         const updated = byId.get(item.id)
         return updated ? [updated] : []

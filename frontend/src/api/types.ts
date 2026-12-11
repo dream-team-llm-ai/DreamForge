@@ -28,8 +28,12 @@ export type ErrorCode =
   | 'DRAFT_STALE'
   | 'DRAFT_DISMISSED'
   | 'ARTIFACT_VERSION_CONFLICT'
+  | 'BACKLOG_VERSION_CONFLICT'
   | 'SPRINT_CAPACITY_EXCEEDED'
+  | 'SPRINT_VERSION_CONFLICT'
+  | 'SPRINT_INVALID_STATE'
   | 'ACTIVE_SPRINT_EXISTS'
+  | 'REVIEW_VERSION_CONFLICT'
   | 'LLM_BUSY'
   | 'LLM_BUDGET_EXCEEDED'
   | 'LLM_REFUSED'
@@ -358,7 +362,7 @@ export interface ArtifactOut<M extends ArtifactModule = ArtifactModule> {
   module_type: M
   status: OverviewModuleStatus | (string & {})
   version: number
-  data: ArtifactDataMap[M]
+  data: ArtifactDataMap[M] | Record<string, never>
 }
 
 // --- Materials ---
@@ -518,6 +522,8 @@ export interface TeamAvailability {
   notes: string
 }
 
+export type TeamAvailabilityInput = Partial<TeamAvailability>
+
 export interface ImplementationPlanItem {
   action: string
   executor: BacklogExecutor
@@ -543,7 +549,7 @@ export interface SprintCreate {
   goal?: string
   start_date?: string | null
   end_date?: string | null
-  team_availability?: TeamAvailability
+  team_availability?: TeamAvailabilityInput
   capacity_unit?: CapacityUnit
   capacity_limit?: number | null
   implementation_plan?: ImplementationPlanItem[]
@@ -557,7 +563,7 @@ export interface SprintUpdate {
   goal?: string
   start_date?: string | null
   end_date?: string | null
-  team_availability?: TeamAvailability
+  team_availability?: TeamAvailabilityInput
   capacity_unit?: CapacityUnit
   capacity_limit?: number | null
   implementation_plan?: ImplementationPlanItem[]
@@ -566,7 +572,7 @@ export interface SprintUpdate {
 
 export interface SprintItemsReplaceRequest {
   expected_version: number
-  backlog_item_ids: string[]
+  backlog_item_ids?: string[]
 }
 
 export interface SprintOut {

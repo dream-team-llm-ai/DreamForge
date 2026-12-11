@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
+import { pythonJsonByteLength } from '../api/mockCanvas'
 import { MAX_STORY_MAP_NODES, canAddStoryMapNodes, countStoryMapNodes } from '../api/mockStoryMap'
 import type { StoryMapData, UsmGoal, UsmRole, UsmTask } from '../api/types'
 import { Icon, IconButton } from './Icon'
 import './artifact.css'
 import './storyMap.css'
 
-function findTaskInRole(role: UsmRole | null, taskId: string | null): { goal: UsmGoal; task: UsmTask } | null {
+const MAX_USM_ROLES = 20
+const MAX_USM_GOALS_PER_ROLE = 30
+const MAX_USM_TASKS_PER_GOAL = 50
+const MAX_ARTIFACT_JSON_BYTES = 65_536
+
+function findTaskInRole(role: UsmRole | null, taskId: string): { goal: UsmGoal; task: UsmTask } | null {
   if (!role || !taskId) return null
   for (const goal of role.goals) {
     const task = goal.tasks.find((item) => item.id === taskId)
@@ -28,20 +34,21 @@ export function StoryMap({ value, onChange, error }: {
   error?: boolean
 }) {
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(value.roles[0]?.id ?? null)
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(
-    firstTaskInRole(value.roles[0] ?? null)?.id ?? null,
+  const [selectedTaskId, setSelectedTaskId] = useState<string>(
+    firstTaskInRole(value.roles[0] ?? null)?.id ?? '',
   )
+  const [confirmDeleteRoleId, setConfirmDeleteRoleId] = useState<string | null>(null)
+  const [limitError, setLimitError] = useState('')
   const [focusTarget, setFocusTarget] = useState<'role' | 'task' | null>(null)
   const roleInputRef = useRef<HTMLInputElement | null>(null)
   const taskTitleRef = useRef<HTMLInputElement | null>(null)
 
   const totalNodes = countStoryMapNodes(value)
   const canAdd = canAddStoryMapNodes(value, 1)
+  const canAddRole = canAdd && value.roles.length < MAX_USM_ROLES
 
   const activeRole = value.roles.find((role) => role.id === selectedRoleId) ?? value.roles[0] ?? null
-  const activeTaskMatch = findTaskInRole(activeRole, selectedTaskId)
-  const fallbackTask = activeTaskMatch ? null : firstTaskInRole(activeRole)
-  const activeTask = activeTaskMatch?.task ?? fallbackTask
+  const activeTask = findTaskInRole(activeRole, selectedTaskId)?.task ?? null
 
   useEffect(() => {
     if (focusTarget === 'role' && roleInputRef.current) {
@@ -53,20 +60,34 @@ export function StoryMap({ value, onChange, error }: {
     }
   }, [focusTarget, activeRole?.id, activeTask?.id])
 
-  function updateRole(roleId: string, updater: (role: UsmRole) => UsmRole) {
-    onChange({
+  function commitMap(next: StoryMapData): boolean {
+    if (pythonJsonByteLength(next) > MAX_ARTIFACT_JSON_BYTES) {
+      setLimitError('Превышен лимит размера карты (64 КБ). Сократите описания или число карточек.')
+      return false
+    }
+    setLimitError('')
+    onChange(next)
+    return true
+  }
+
+  function updateRole(roleId: string, updater: (role: UsmRole) => UsmRole): boolean {
+    return commitMap({
       roles: value.roles.map((role) => (role.id === roleId ? updater(role) : role)),
     })
   }
 
   function handleSelectRole(roleId: string) {
+    setConfirmDeleteRoleId(null)
     setSelectedRoleId(roleId)
     const targetRole = value.roles.find((role) => role.id === roleId) ?? null
-    setSelectedTaskId(firstTaskInRole(targetRole)?.id ?? null)
+    setSelectedTaskId(firstTaskInRole(targetRole)?.id ?? '')
   }
 
   function handleAddRole() {
-    if (!canAdd) return
+    if (!canAddRole) {
+      setLimitError(`Достигнут лимит ролей (${MAX_USM_ROLES}) или общего числа узлов (${MAX_STORY_MAP_NODES}).`)
+      return
+    }
     const newRole: UsmRole = {
       id: crypto.randomUUID(),
       name: '',
@@ -83,24 +104,37 @@ export function StoryMap({ value, onChange, error }: {
       ? newRole
       : { ...newRole, goals: [] }
 
-    onChange({ roles: [...value.roles, nextRole] })
-    setSelectedRoleId(nextRole.id)
-    setSelectedTaskId(null)
-    setFocusTarget('role')
+    if (commitMap({ roles: [...value.roles, nextRole] })) {
+      setConfirmDeleteRoleId(null)
+      setSelectedRoleId(nextRole.id)
+      setSelectedTaskId('')
+      setFocusTarget('role')
+    }
   }
 
   function handleDeleteRole(roleId: string) {
+    const target = value.roles.find((role) => role.id === roleId)
+    const hasTasks = Boolean(target?.goals.some((goal) => goal.tasks.length > 0))
+    if (hasTasks && confirmDeleteRoleId !== roleId) {
+      setConfirmDeleteRoleId(roleId)
+      return
+    }
     const nextRoles = value.roles.filter((role) => role.id !== roleId)
-    onChange({ roles: nextRoles })
-    if (activeRole?.id === roleId) {
-      const nextActive = nextRoles[0] ?? null
-      setSelectedRoleId(nextActive?.id ?? null)
-      setSelectedTaskId(firstTaskInRole(nextActive)?.id ?? null)
+    if (commitMap({ roles: nextRoles })) {
+      setConfirmDeleteRoleId(null)
+      if (activeRole?.id === roleId) {
+        const nextActive = nextRoles[0] ?? null
+        setSelectedRoleId(nextActive?.id ?? null)
+        setSelectedTaskId(firstTaskInRole(nextActive)?.id ?? '')
+      }
     }
   }
 
   function handleAddGoal() {
-    if (!activeRole || !canAdd) return
+    if (!activeRole || !canAdd || activeRole.goals.length >= MAX_USM_GOALS_PER_ROLE) {
+      setLimitError(`У роли может быть не более ${MAX_USM_GOALS_PER_ROLE} целей (общий лимит ${MAX_STORY_MAP_NODES} узлов).`)
+      return
+    }
     const newGoal: UsmGoal = {
       id: crypto.randomUUID(),
       title: `Цель ${activeRole.goals.length + 1}`,
@@ -123,17 +157,21 @@ export function StoryMap({ value, onChange, error }: {
   function handleDeleteGoal(goalId: string) {
     if (!activeRole) return
     const removedGoal = activeRole.goals.find((goal) => goal.id === goalId)
-    updateRole(activeRole.id, (role) => ({
+    if (updateRole(activeRole.id, (role) => ({
       ...role,
       goals: role.goals.filter((goal) => goal.id !== goalId),
-    }))
-    if (removedGoal?.tasks.some((task) => task.id === activeTask?.id)) {
-      setSelectedTaskId(null)
+    })) && removedGoal?.tasks.some((task) => task.id === activeTask?.id)) {
+      setSelectedTaskId('')
     }
   }
 
   function handleAddTask(goalId: string) {
     if (!activeRole || !canAdd) return
+    const targetGoal = activeRole.goals.find((goal) => goal.id === goalId)
+    if (!targetGoal || targetGoal.tasks.length >= MAX_USM_TASKS_PER_GOAL) {
+      setLimitError(`В одной цели может быть не более ${MAX_USM_TASKS_PER_GOAL} задач.`)
+      return
+    }
     const newTask: UsmTask = {
       id: crypto.randomUUID(),
       title: '',
@@ -141,14 +179,15 @@ export function StoryMap({ value, onChange, error }: {
       description: '',
       expected_result: '',
     }
-    updateRole(activeRole.id, (role) => ({
+    if (updateRole(activeRole.id, (role) => ({
       ...role,
       goals: role.goals.map((goal) => (
         goal.id === goalId ? { ...goal, tasks: [...goal.tasks, newTask] } : goal
       )),
-    }))
-    setSelectedTaskId(newTask.id)
-    setFocusTarget('task')
+    }))) {
+      setSelectedTaskId(newTask.id)
+      setFocusTarget('task')
+    }
   }
 
   function handleUpdateSelectedTask(patch: Partial<Omit<UsmTask, 'id'>>) {
@@ -165,14 +204,15 @@ export function StoryMap({ value, onChange, error }: {
   function handleDeleteSelectedTask() {
     if (!activeRole || !activeTask) return
     const targetId = activeTask.id
-    updateRole(activeRole.id, (role) => ({
+    if (updateRole(activeRole.id, (role) => ({
       ...role,
       goals: role.goals.map((goal) => ({
         ...goal,
         tasks: goal.tasks.filter((task) => task.id !== targetId),
       })),
-    }))
-    setSelectedTaskId(null)
+    }))) {
+      setSelectedTaskId('')
+    }
   }
 
   return (
@@ -185,7 +225,7 @@ export function StoryMap({ value, onChange, error }: {
               Лимит {totalNodes}/{MAX_STORY_MAP_NODES} узлов
             </span>
           )}
-          <button type="button" className="story-map-btn-soft" onClick={handleAddRole} disabled={!canAdd}>
+          <button type="button" className="story-map-btn-soft" onClick={handleAddRole} disabled={!canAddRole}>
             + Добавить роль
           </button>
         </div>
@@ -194,7 +234,7 @@ export function StoryMap({ value, onChange, error }: {
       {!activeRole ? (
         <div className="story-map-empty">
           <p>В карте пока нет ролей пользователей. Добавьте первую роль, чтобы построить цели и задачи.</p>
-          <button type="button" className="story-map-btn-soft" onClick={handleAddRole} disabled={!canAdd}>
+          <button type="button" className="story-map-btn-soft" onClick={handleAddRole} disabled={!canAddRole}>
             + Добавить роль
           </button>
         </div>
@@ -203,15 +243,14 @@ export function StoryMap({ value, onChange, error }: {
           <div className="story-map-left">
             <div className="story-map-role-section">
               {value.roles.length > 1 && (
-                <div className="story-map-role-tabs" role="tablist" aria-label="Роли пользователей">
+                <div className="story-map-role-tabs" role="group" aria-label="Роли пользователей">
                   {value.roles.map((role, index) => {
                     const isCurrent = role.id === activeRole.id
                     return (
                       <button
                         key={role.id}
                         type="button"
-                        role="tab"
-                        aria-selected={isCurrent}
+                        aria-pressed={isCurrent}
                         className={`story-map-role-tab${isCurrent ? ' story-map-role-tab--active' : ''}`}
                         onClick={() => handleSelectRole(role.id)}
                       >
@@ -222,20 +261,34 @@ export function StoryMap({ value, onChange, error }: {
                 </div>
               )}
 
-              <div className="story-map-role-box">
-                <input
-                  ref={roleInputRef}
-                  className="story-map-role-input"
-                  aria-label="Роль пользователя"
-                  placeholder="Роль пользователя"
-                  value={activeRole.name}
-                  onChange={(event) => updateRole(activeRole.id, (role) => ({ ...role, name: event.target.value }))}
-                />
-                <IconButton
-                  icon="ikr-delete"
-                  label="Удалить роль"
-                  onClick={() => handleDeleteRole(activeRole.id)}
-                />
+              <div className="story-map-role-row">
+                <div className="story-map-role-box">
+                  <input
+                    ref={roleInputRef}
+                    maxLength={300}
+                    className="story-map-role-input"
+                    aria-label="Роль пользователя"
+                    placeholder="Роль пользователя"
+                    value={activeRole.name}
+                    onChange={(event) => updateRole(activeRole.id, (role) => ({ ...role, name: event.target.value }))}
+                  />
+                  <IconButton
+                    icon="ikr-delete"
+                    label="Удалить роль"
+                    onClick={() => handleDeleteRole(activeRole.id)}
+                  />
+                </div>
+                {confirmDeleteRoleId === activeRole.id && (
+                  <div className="story-map-confirm-inline" role="alert">
+                    <span>Удалить роль со всеми задачами?</span>
+                    <button type="button" className="story-map-delete-task" onClick={() => handleDeleteRole(activeRole.id)}>
+                      Удалить
+                    </button>
+                    <button type="button" className="story-map-btn-soft" onClick={() => setConfirmDeleteRoleId(null)}>
+                      Отмена
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -245,6 +298,7 @@ export function StoryMap({ value, onChange, error }: {
                   <div className="story-map-goal-header">
                     <textarea
                       rows={1}
+                      maxLength={300}
                       className="story-map-goal-input"
                       aria-label={`Название цели ${goalIndex + 1}`}
                       placeholder={`Цель ${goalIndex + 1}`}
@@ -282,7 +336,7 @@ export function StoryMap({ value, onChange, error }: {
                     type="button"
                     className="story-map-btn-soft"
                     onClick={() => handleAddTask(goal.id)}
-                    disabled={!canAdd}
+                    disabled={!canAdd || goal.tasks.length >= MAX_USM_TASKS_PER_GOAL}
                   >
                     + Добавить задачу
                   </button>
@@ -293,7 +347,7 @@ export function StoryMap({ value, onChange, error }: {
                 type="button"
                 className="story-map-btn-soft story-map-add-goal"
                 onClick={handleAddGoal}
-                disabled={!canAdd}
+                disabled={!canAdd || activeRole.goals.length >= MAX_USM_GOALS_PER_ROLE}
               >
                 + Добавить цель
               </button>
@@ -322,6 +376,7 @@ export function StoryMap({ value, onChange, error }: {
                   <span>Название</span>
                   <input
                     ref={taskTitleRef}
+                    maxLength={300}
                     className="story-map-field-input"
                     placeholder="Название задачи"
                     value={activeTask.title}
@@ -333,6 +388,7 @@ export function StoryMap({ value, onChange, error }: {
                   <span>Краткое описание</span>
                   <textarea
                     rows={2}
+                    maxLength={500}
                     className="artifact-textarea story-map-field-short"
                     placeholder="Краткое описание реализации в продукте"
                     value={activeTask.short_description}
@@ -343,6 +399,7 @@ export function StoryMap({ value, onChange, error }: {
                 <label className="story-map-field">
                   <span>Полное описание</span>
                   <textarea
+                    maxLength={2000}
                     className="artifact-textarea story-map-field-textarea"
                     placeholder="Как задача реализуется в продукте"
                     value={activeTask.description}
@@ -353,6 +410,7 @@ export function StoryMap({ value, onChange, error }: {
                 <label className="story-map-field">
                   <span>Ожидаемый результат</span>
                   <textarea
+                    maxLength={2000}
                     className="artifact-textarea story-map-field-textarea"
                     placeholder="Что получит пользователь"
                     value={activeTask.expected_result}
@@ -369,6 +427,7 @@ export function StoryMap({ value, onChange, error }: {
         </div>
       )}
 
+      {limitError && <p className="field-error" role="alert">{limitError}</p>}
       {error && <p className="field-error" role="alert">Не удалось сохранить User Story Map в этом браузере.</p>}
     </div>
   )
