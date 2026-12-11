@@ -142,7 +142,7 @@
 
 .backlog-table {
   width: 100%;
-  min-width: 0;
+  min-width: 660px;
   table-layout: fixed;
   border-collapse: collapse;
   text-align: left;
@@ -599,17 +599,17 @@ dialog.backlog-dialog::backdrop {
 
   .backlog-table th:nth-child(2),
   .backlog-table td:nth-child(2) {
-    width: 72px;
+    width: 94px;
   }
 
   .backlog-table th:nth-child(3),
   .backlog-table td:nth-child(3) {
-    width: 88px;
+    width: 102px;
   }
 
   .backlog-table th:nth-child(4),
   .backlog-table td:nth-child(4) {
-    width: 98px;
+    width: 110px;
   }
 
   .backlog-table th:nth-child(5),

@@ -239,60 +239,61 @@ export function StoryMap({ value, onChange, error }: {
           </button>
         </div>
       ) : (
-        <div className="story-map-layout">
-          <div className="story-map-left">
-            <div className="story-map-role-section">
-              {value.roles.length > 1 && (
-                <div className="story-map-role-tabs" role="group" aria-label="Роли пользователей">
-                  {value.roles.map((role, index) => {
-                    const isCurrent = role.id === activeRole.id
-                    return (
-                      <button
-                        key={role.id}
-                        type="button"
-                        aria-pressed={isCurrent}
-                        className={`story-map-role-tab${isCurrent ? ' story-map-role-tab--active' : ''}`}
-                        onClick={() => handleSelectRole(role.id)}
-                      >
-                        {role.name.trim() || `Роль ${index + 1}`}
-                      </button>
-                    )
-                  })}
+        <>
+          <div className="story-map-role-section">
+            {value.roles.length > 1 && (
+              <div className="story-map-role-tabs" role="group" aria-label="Роли пользователей">
+                {value.roles.map((role, index) => {
+                  const isCurrent = role.id === activeRole.id
+                  return (
+                    <button
+                      key={role.id}
+                      type="button"
+                      aria-pressed={isCurrent}
+                      className={`story-map-role-tab${isCurrent ? ' story-map-role-tab--active' : ''}`}
+                      onClick={() => handleSelectRole(role.id)}
+                    >
+                      {role.name.trim() || `Роль ${index + 1}`}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+
+            <div className="story-map-role-row">
+              <div className="story-map-role-box">
+                <input
+                  ref={roleInputRef}
+                  maxLength={300}
+                  className="story-map-role-input"
+                  aria-label="Роль пользователя"
+                  placeholder="Роль пользователя"
+                  value={activeRole.name}
+                  onChange={(event) => updateRole(activeRole.id, (role) => ({ ...role, name: event.target.value }))}
+                />
+                <IconButton
+                  icon="ikr-delete"
+                  label="Удалить роль"
+                  onClick={() => handleDeleteRole(activeRole.id)}
+                />
+              </div>
+              {confirmDeleteRoleId === activeRole.id && (
+                <div className="story-map-confirm-inline" role="alert">
+                  <span>Удалить роль со всеми задачами?</span>
+                  <button type="button" className="story-map-delete-task" onClick={() => handleDeleteRole(activeRole.id)}>
+                    Удалить
+                  </button>
+                  <button type="button" className="story-map-btn-soft" onClick={() => setConfirmDeleteRoleId(null)}>
+                    Отмена
+                  </button>
                 </div>
               )}
-
-              <div className="story-map-role-row">
-                <div className="story-map-role-box">
-                  <input
-                    ref={roleInputRef}
-                    maxLength={300}
-                    className="story-map-role-input"
-                    aria-label="Роль пользователя"
-                    placeholder="Роль пользователя"
-                    value={activeRole.name}
-                    onChange={(event) => updateRole(activeRole.id, (role) => ({ ...role, name: event.target.value }))}
-                  />
-                  <IconButton
-                    icon="ikr-delete"
-                    label="Удалить роль"
-                    onClick={() => handleDeleteRole(activeRole.id)}
-                  />
-                </div>
-                {confirmDeleteRoleId === activeRole.id && (
-                  <div className="story-map-confirm-inline" role="alert">
-                    <span>Удалить роль со всеми задачами?</span>
-                    <button type="button" className="story-map-delete-task" onClick={() => handleDeleteRole(activeRole.id)}>
-                      Удалить
-                    </button>
-                    <button type="button" className="story-map-btn-soft" onClick={() => setConfirmDeleteRoleId(null)}>
-                      Отмена
-                    </button>
-                  </div>
-                )}
-              </div>
             </div>
+          </div>
 
-            <div className="story-map-goals">
+          <div className="story-map-layout">
+            <div className="story-map-left">
+              <div className="story-map-goals">
               {activeRole.goals.map((goal, goalIndex) => (
                 <section key={goal.id} className="story-map-goal" aria-label={goal.title || `Цель ${goalIndex + 1}`}>
                   <div className="story-map-goal-header">
@@ -425,6 +426,7 @@ export function StoryMap({ value, onChange, error }: {
             )}
           </aside>
         </div>
+        </>
       )}
 
       {limitError && <p className="field-error" role="alert">{limitError}</p>}

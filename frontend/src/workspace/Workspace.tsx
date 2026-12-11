@@ -167,6 +167,14 @@ export function Workspace({ profile, project: initialProject, onProjects, onLogo
   }, [profile.email, layout, split, collapsed, projectExpanded, historyOpen, activeDialogs, activeSprintId])
 
   useEffect(() => {
+    for (const panel of layout.panels) {
+      if (!panel.active) continue
+      const tabButton = document.getElementById(`tab-${panel.id}-${panel.active}`)
+      tabButton?.closest('.workspace-tab')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+    }
+  }, [layout.panels])
+
+  useEffect(() => {
     const query = matchMedia(stackedPanels)
     const resize = (event: MediaQueryListEvent) => setStacked(event.matches)
     query.addEventListener('change', resize)

@@ -240,7 +240,7 @@
 }
 
 .workspace-tab-strip, .workspace-tabs, .workspace-tab, .workspace-toolbar-actions { display: flex; align-items: center; height: 100%; }
-.workspace-tab-strip { min-width: 0; }
+.workspace-tab-strip { flex: 1; min-width: 0; }
 .workspace-add-tab { display: grid; flex: none; place-items: center; width: 36.18px; height: 100%; }
 .workspace-add-tab [aria-expanded="true"] { background: var(--border); }
 .workspace-tabs { min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
@@ -248,7 +248,7 @@
   position: relative;
   flex: 0 1 160px;
   width: 160px;
-  min-width: 66px;
+  min-width: 116px;
   padding: 0 6px 0 11.511px;
   gap: 6.579px;
   color: var(--workspace-muted);
