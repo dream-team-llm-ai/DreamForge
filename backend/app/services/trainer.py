@@ -505,6 +505,7 @@ async def _mark_run_failed(
     duration_ms: int,
     *,
     model_requests_cnt: int = 0,
+    metered_tokens: tuple[int, int] | None = None,
     repair_triggered: bool = False,
     injection_flagged: bool = False,
     queue_wait_ms: int = 0,
@@ -531,6 +532,8 @@ async def _mark_run_failed(
     }
     if model_id:
         values["model_id"] = model_id
+    if metered_tokens is not None:
+        values["prompt_tokens"], values["completion_tokens"] = metered_tokens
     try:
         async with (
             asyncio.timeout(bounded_timeout_s),
@@ -609,6 +612,7 @@ async def _abort_turn(
     repair_triggered: bool = False,
     injection_flagged: bool = False,
     precached_prompt_tokens: int = 0,
+    metered_tokens: tuple[int, int] | None = None,
     update_run_in_db: bool = True,
 ) -> None:
     """Единый cleanup сбоя/отмены хода через track_shielded с записью полной телеметрии."""
@@ -625,6 +629,7 @@ async def _abort_turn(
                     error_code,
                     elapsed_ms,
                     model_requests_cnt=model_requests_cnt,
+                    metered_tokens=metered_tokens,
                     repair_triggered=repair_triggered,
                     injection_flagged=injection_flagged,
                     queue_wait_ms=queue_wait_ms,
@@ -645,6 +650,12 @@ async def _abort_turn(
         repair_triggered=repair_triggered,
         injection_flagged=injection_flagged,
     )
+
+
+def _metered_tokens(telemetry: TurnTelemetry) -> tuple[int, int] | None:
+    if telemetry.prompt_tokens or telemetry.completion_tokens:
+        return telemetry.prompt_tokens, telemetry.completion_tokens
+    return None
 
 
 async def _reconcile_phase2_outcome(
@@ -681,6 +692,12 @@ async def _reconcile_phase2_outcome(
             "status": "failed",
             "error_code": error_code,
             "model_requests_cnt": telemetry.model_requests_cnt,
+            "prompt_tokens": telemetry.prompt_tokens
+            if telemetry.prompt_tokens or telemetry.completion_tokens
+            else None,
+            "completion_tokens": telemetry.completion_tokens
+            if telemetry.prompt_tokens or telemetry.completion_tokens
+            else None,
             "repair_triggered": telemetry.repair_triggered,
             "injection_flagged": telemetry.injection_flagged,
             "queue_wait_ms": telemetry.queue_wait_ms,
@@ -1468,6 +1485,7 @@ async def _execute_locked_turn(
             repair_triggered=telemetry.repair_triggered,
             injection_flagged=telemetry.injection_flagged,
             precached_prompt_tokens=telemetry.precached_prompt_tokens,
+            metered_tokens=_metered_tokens(telemetry),
         )
         raise
     except TimeoutError as exc:
@@ -1486,6 +1504,7 @@ async def _execute_locked_turn(
             repair_triggered=telemetry.repair_triggered,
             injection_flagged=telemetry.injection_flagged,
             precached_prompt_tokens=telemetry.precached_prompt_tokens,
+            metered_tokens=_metered_tokens(telemetry),
         )
         raise AppError(
             code="LLM_TIMEOUT",
@@ -1508,6 +1527,7 @@ async def _execute_locked_turn(
             repair_triggered=telemetry.repair_triggered,
             injection_flagged=telemetry.injection_flagged,
             precached_prompt_tokens=telemetry.precached_prompt_tokens,
+            metered_tokens=_metered_tokens(telemetry),
         )
         raise
     except Exception as exc:
@@ -1526,6 +1546,7 @@ async def _execute_locked_turn(
             repair_triggered=telemetry.repair_triggered,
             injection_flagged=telemetry.injection_flagged,
             precached_prompt_tokens=telemetry.precached_prompt_tokens,
+            metered_tokens=_metered_tokens(telemetry),
         )
         raise AppError(
             code="LLM_PROVIDER_ERROR",
@@ -1564,6 +1585,7 @@ async def _execute_locked_turn(
             repair_triggered=telemetry.repair_triggered,
             injection_flagged=telemetry.injection_flagged,
             precached_prompt_tokens=telemetry.precached_prompt_tokens,
+            metered_tokens=_metered_tokens(telemetry),
         )
         raise AppError(
             code="LLM_TIMEOUT",
@@ -1591,6 +1613,12 @@ async def _execute_locked_turn(
                     model_id=resolved_model_id,
                     prompt_version=turn_result.prompt_version,
                     model_requests_cnt=telemetry.model_requests_cnt,
+                    prompt_tokens=telemetry.prompt_tokens
+                    if telemetry.prompt_tokens or telemetry.completion_tokens
+                    else None,
+                    completion_tokens=telemetry.completion_tokens
+                    if telemetry.prompt_tokens or telemetry.completion_tokens
+                    else None,
                     repair_triggered=telemetry.repair_triggered,
                     injection_flagged=telemetry.injection_flagged,
                     queue_wait_ms=telemetry.queue_wait_ms,
@@ -1704,6 +1732,7 @@ async def _execute_locked_turn(
             repair_triggered=telemetry.repair_triggered,
             injection_flagged=telemetry.injection_flagged,
             precached_prompt_tokens=telemetry.precached_prompt_tokens,
+            metered_tokens=_metered_tokens(telemetry),
         )
         raise AppError(code="NOT_FOUND", message="Проект не найден", status_code=404) from exc
     except AppError as exc:

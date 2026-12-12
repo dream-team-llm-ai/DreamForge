@@ -1,12 +1,13 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { AccountLayout, PasswordField, validAccountEmail } from './AccountLayout'
+import { LegalLinks, PILOT_DOCUMENT_VERSION } from './Legal'
 import { accountApi, type Profile } from './api/account'
 import { errorMessage } from './api/client'
 import type { AuthTokenResponse, RegisterRequest } from './api/types'
 import { navigate } from './router'
 import { Field, PrimaryButton } from './ui'
 
-type RegistrationValues = Omit<RegisterRequest, 'invite_code'> & { invite_code: string }
+type RegistrationValues = Omit<RegisterRequest, 'invite_code' | 'terms_version' | 'privacy_version'> & { invite_code: string }
 type Errors = Partial<Record<keyof RegistrationValues, string>>
 
 function validate({ name, email, password, invite_code }: RegistrationValues): Errors {
@@ -37,6 +38,8 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
   const [submitted, setSubmitted] = useState(false)
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState('')
+  const [termsAccepted, setTermsAccepted] = useState(false)
+  const [privacyAccepted, setPrivacyAccepted] = useState(false)
   const attempt = useRef<AbortController | null>(null)
   useLayoutEffect(() => () => attempt.current?.abort(), [])
   const errors = submitted ? validate(values) : {}
@@ -56,13 +59,20 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
       document.getElementById(invalidFields[0])?.focus()
       return
     }
+    if (!termsAccepted || !privacyAccepted) {
+      setNotice('Подтвердите соглашение и согласие на обработку данных отдельно.')
+      return
+    }
 
     const controller = new AbortController()
     attempt.current = controller
     const isCurrent = () => attempt.current === controller && !controller.signal.aborted
     setSaving(true)
     try {
-      const session = await accountApi.register({ ...values, invite_code: values.invite_code.trim() || null }, controller.signal)
+      const session = await accountApi.register({
+        ...values, invite_code: values.invite_code.trim() || null,
+        terms_version: PILOT_DOCUMENT_VERSION, privacy_version: PILOT_DOCUMENT_VERSION,
+      }, controller.signal)
       if (isCurrent()) onComplete(session)
     } catch (error) {
       if (isCurrent()) setNotice(errorMessage(error, 'Не удалось создать аккаунт. Попробуйте ещё раз.'))
@@ -89,6 +99,10 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
         <Field id="invite_code" name="invite_code" label="Код приглашения (если требуется)"
           value={values.invite_code} error={errors.invite_code}
           onChange={event => change('invite_code', event.target.value)} />
+        <label className="legal-choice"><input type="checkbox" checked={termsAccepted}
+          onChange={event => setTermsAccepted(event.target.checked)} /> <span>Принимаю <a href="/terms" target="_blank" rel="noreferrer">условия учебного пилота</a></span></label>
+        <label className="legal-choice"><input type="checkbox" checked={privacyAccepted}
+          onChange={event => setPrivacyAccepted(event.target.checked)} /> <span>Согласен на <a href="/consent" target="_blank" rel="noreferrer">обработку данных для учебного пилота</a></span></label>
         <div className="registration-submit">
           <PrimaryButton type="submit" disabled={saving} aria-busy={saving}>{saving ? 'Создаём…' : 'Зарегистрироваться'}</PrimaryButton>
         </div>
@@ -101,6 +115,7 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
         }}>Войти</a>
       </p>
       {notice && <p className="registration-notice" role="alert">{notice}</p>}
+      <LegalLinks />
     </AccountLayout>
   )
 }

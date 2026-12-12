@@ -205,7 +205,7 @@ export interface PollDialogOptions {
   requireExactMatch?: boolean
 }
 
-/** Опрашивает GET /dialogs/{id} до завершения хода ИИ-тренера (run_status !== 'running'). */
+/** Опрашивает GET /dialogs/{id} до конечного статуса хода ИИ-тренера. */
 export async function pollDialogUntilSettled(
   projectId: string,
   dialogId: string,
@@ -223,7 +223,7 @@ export async function pollDialogUntilSettled(
     const exactTurn = turns.find(turn => turn.user_message.client_message_id === clientMessageId)
     const matchingTurn = requireExactMatch ? exactTurn : exactTurn ?? turns.at(-1)
 
-    if (matchingTurn && matchingTurn.run_status !== 'running') {
+    if (matchingTurn?.run_status === 'succeeded' || matchingTurn?.run_status === 'failed') {
       return detail
     }
     if (Date.now() >= deadline) {

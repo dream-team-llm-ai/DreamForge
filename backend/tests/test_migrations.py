@@ -49,11 +49,12 @@ def test_alembic_upgrade_head_on_empty_db(tmp_path: Path) -> None:
             "sprints",
             "sprint_items",
             "team_reviews",
+            "moderation_events",
             "alembic_version",
         }.issubset(tables)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version == ("0004_wave2_backlog_sprints_reviews",)
+        assert version == ("0005_account_moderation",)
 
     # Проверяем обратимость 0004 -> 0003 -> head -> 0002 -> head -> 0001 -> head.
     command.downgrade(cfg, "0003_wave2_materials_research")

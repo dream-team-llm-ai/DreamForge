@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { accountCapabilities, type Profile } from './api/account'
+import type { Profile } from './api/account'
 import type { AuthTokenResponse } from './api/types'
 import { AccountAvatar, AccountSettingsModal } from './AccountSettingsModal'
 import './accountMenu.css'
@@ -11,12 +11,6 @@ export interface AccountMenuProps {
   onProfileChange?: (next: AuthTokenResponse) => void
   onAccountDeleted?: () => void
 }
-
-const hasAccountSettings =
-  accountCapabilities.editProfile ||
-  accountCapabilities.editAvatar ||
-  accountCapabilities.changePassword ||
-  accountCapabilities.deleteAccount
 
 export function AccountMenu({
   profile,
@@ -61,18 +55,18 @@ export function AccountMenu({
     if (!open) {
       setOpen(true)
       requestAnimationFrame(() => {
-        menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()
+        menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
       })
       return
     }
-    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()
+    menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
   }
 
   function handleMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') {
       return
     }
-    const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+    const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'))
     if (items.length === 0) return
 
     event.preventDefault()
@@ -129,7 +123,6 @@ export function AccountMenu({
           </div>
 
           <div className="account-menu-items">
-            {hasAccountSettings && (
               <button
                 type="button"
                 role="menuitem"
@@ -141,7 +134,7 @@ export function AccountMenu({
               >
                 Настройки аккаунта
               </button>
-            )}
+            {profile.is_admin && <a className="account-menu-item" role="menuitem" href="/admin">Администрирование</a>}
 
             {onProjects && (
               <button

@@ -1,4 +1,4 @@
-import { useImperativeHandle, useRef, useState, type FormEvent, type Ref } from 'react'
+import { useImperativeHandle, useRef, useState, type Dispatch, type FormEvent, type Ref, type SetStateAction } from 'react'
 import {
   HYPOTHESIS_VERDICT_LABELS,
   MATERIAL_KIND_LABELS,
@@ -34,6 +34,14 @@ type MaterialDraft = {
   content: string
 }
 
+export type MaterialEditorState = {
+  draft: MaterialDraft | null
+  initial: MaterialDraft | null
+  saving: boolean
+}
+
+export type MaterialEditorDispatch = Dispatch<SetStateAction<MaterialEditorState>>
+
 function emptyMaterialDraft(): MaterialDraft {
   return {
     id: null,
@@ -58,7 +66,7 @@ function toDraft(item: MaterialOut): MaterialDraft {
   }
 }
 
-export function materialPayload(draft: MaterialDraft, original?: MaterialOut): MaterialCreate & MaterialUpdate {
+export function materialPayload(draft: MaterialDraft, original?: MaterialOut | MaterialDraft): MaterialCreate & MaterialUpdate {
   const nextTitle = draft.title.trim()
   const nextPlanRef = draft.plan_action_ref.trim() || null
   if (!original) {
@@ -76,7 +84,7 @@ export function materialPayload(draft: MaterialDraft, original?: MaterialOut): M
   if (nextTitle !== original.title) patch.title = nextTitle
   if (draft.kind !== original.kind) patch.kind = draft.kind
   if (draft.status !== original.status) patch.status = draft.status
-  if (nextPlanRef !== (original.plan_action_ref ?? null)) patch.plan_action_ref = nextPlanRef
+  if (nextPlanRef !== (original.plan_action_ref || null)) patch.plan_action_ref = nextPlanRef
   if (draft.content !== original.content) patch.content = draft.content
   if (original.status !== draft.status || (original.conducted_at ?? '').slice(0, 10) !== draft.conducted_at) {
     patch.conducted_at = draft.status === 'conducted'
@@ -119,37 +127,42 @@ export function hasMaterialChanges(draft: MaterialDraft | null, initial: Materia
 export function ResearchMaterialsView({
   ref,
   materials,
+  editor,
+  setEditor,
   onSave,
   onAnalyze,
 }: {
   ref?: Ref<MaterialNavigation>
   materials: MaterialOut[]
+  editor: MaterialEditorState
+  setEditor: MaterialEditorDispatch
   onSave: (id: string | null, payload: MaterialCreate & MaterialUpdate) => Promise<MaterialOut | undefined>
   onAnalyze?: (code: string) => void
 }) {
   const [kindFilter, setKindFilter] = useState<MaterialKind | ''>('')
   const [statusFilter, setStatusFilter] = useState<MaterialStatus | ''>('')
-  const [draft, setDraft] = useState<MaterialDraft | null>(null)
+  const { draft, initial, saving } = editor
   const [formError, setFormError] = useState('')
   const [errorField, setErrorField] = useState<'title' | 'content' | null>(null)
-  const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState('')
   const [pendingTransition, setPendingTransition] = useState<(() => void) | null>(null)
-  const initialDraft = useRef<MaterialDraft | null>(null)
   const titleInputRef = useRef<HTMLInputElement>(null)
   const contentInputRef = useRef<HTMLTextAreaElement>(null)
 
   const matchesFilter = (item: MaterialOut) =>
     (!kindFilter || item.kind === kindFilter) && (!statusFilter || item.status === statusFilter)
   const filtered = materials.filter(matchesFilter)
-  const dirty = hasMaterialChanges(draft, initialDraft.current)
+  const dirty = hasMaterialChanges(draft, initial)
+
+  function setDraft(update: (previous: MaterialDraft | null) => MaterialDraft | null) {
+    setEditor(previous => ({ ...previous, draft: update(previous.draft) }))
+  }
 
   function openDraft(next: MaterialDraft | null) {
-    initialDraft.current = next
     setPendingTransition(null)
     setFormError('')
     setErrorField(null)
-    setDraft(next)
+    setEditor({ draft: next, initial: next, saving: false })
   }
 
   function navigate(transition: () => void) {
@@ -177,9 +190,8 @@ export function ResearchMaterialsView({
       return
     }
 
-    const original = materials.find(item => item.id === draft.id)
-    const payload = materialPayload(draft, original)
-    setSaving(true)
+    const payload = materialPayload(draft, initial?.id ? initial : undefined)
+    setEditor(previous => ({ ...previous, saving: true }))
     setFormError('')
     try {
       const saved = await onSave(draft.id, payload)
@@ -192,7 +204,7 @@ export function ResearchMaterialsView({
     } catch (error) {
       setFormError(errorMessage(error, 'Не удалось сохранить материал.'))
     } finally {
-      setSaving(false)
+      setEditor(previous => ({ ...previous, saving: false }))
     }
   }
 

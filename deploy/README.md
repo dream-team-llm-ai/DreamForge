@@ -10,7 +10,7 @@
 Предварительно разместите на хосте VPS файл корневого сертификата Минцифры (`Root + Sub CA`, формат PEM, **строго вне Git**) по пути `/etc/ssl/certs/russian_trusted_root_ca.pem` (либо укажите свой путь в `GIGACHAT_CA_HOST_PATH`).
 
 > [!IMPORTANT]
-> Если файл сертификата по пути `GIGACHAT_CA_HOST_PATH` отсутствует на хосте, Docker создаст вместо него пустой каталог при bind-mount, и `backend` упадёт на старте (`validate_gigachat_ca_bundle` требует существующий файл даже при `LLM_PROVIDER=mock`). Для резервного `mock`-стенда без сертификата Минцифры задайте `LLM_PROVIDER=mock` и укажите существующий на хосте файл, например `GIGACHAT_CA_HOST_PATH=/etc/ssl/certs/ca-certificates.crt`.
+> Если путь `GIGACHAT_CA_HOST_PATH` отсутствует, Compose прервёт запуск. Для резервного `mock`-стенда без сертификата Минцифры задайте `LLM_PROVIDER=mock` и укажите существующий на хосте файл, например `GIGACHAT_CA_HOST_PATH=/etc/ssl/certs/ca-certificates.crt`.
 
 ```bash
 # Сгенерируйте уникальный JWT_SECRET (>= 32 байт без заглушек change-me-*)
@@ -32,13 +32,14 @@ CORS_ORIGINS=https://<vps-ip>.sslip.io
 # Живой GigaChat PERS (обязательно для LLM_PROVIDER=gigachat):
 GIGACHAT_AUTH_KEY=<ключ_авторизации_GigaChat_PERS>
 GIGACHAT_SCOPE=GIGACHAT_API_PERS
-GIGACHAT_MODEL=GigaChat-2-Pro
 GIGACHAT_CA_HOST_PATH=/etc/ssl/certs/russian_trusted_root_ca.pem
 GIGACHAT_CA_BUNDLE=/etc/ssl/certs/russian_trusted_root_ca.pem
 
-# Обязательно включите на публичном VPS до подключения живой LLM (инвайт и/или домены):
+# Задайте инвайт до публичного запуска. Allowlist проверяет домен, а подтверждения адреса по почте пока нет.
 REGISTRATION_INVITE_CODE=<секретный_код_команды>
 # REGISTRATION_ALLOWED_EMAIL_DOMAINS=urfu.ru,urfu.me
+# После регистрации доверенного аккаунта укажите его UUID из GET /api/v1/auth/me.
+# ADMIN_USER_IDS=uuid1,uuid2
 
 RATE_LIMIT_ENABLED=true
 AUTH_REGISTER_RATE_LIMIT_PER_MIN=10
@@ -59,7 +60,7 @@ FORWARDED_ALLOW_IPS=172.28.0.10,127.0.0.1
 ```
 
 > [!WARNING]
-> Порт `8000` у `backend` не публикуется наружу (`expose: ["8000"]`). Весь внешний трафик идёт через `caddy` (`80`/`443`). На VPS при `LLM_ENV=prod` маршруты `/docs`, `/redoc` и `/openapi.json` отключены — для отладки используйте локальный стенд или SSH-туннель на изолированном dev-контуре.
+> Порт `8000` у `backend` не публикуется наружу (`expose: ["8000"]`). Весь внешний трафик идёт через `caddy` (`80`/`443`). Приложение и Compose фиксируют `GigaChat-2-Pro`. При `LLM_ENV=prod` и `LLM_PROVIDER=gigachat` без ключа `GIGACHAT_AUTH_KEY` backend не запустится. Маршруты `/docs`, `/redoc` и `/openapi.json` отключены в production.
 
 ## 2. Резервная копия, миграции Alembic и запуск
 
@@ -72,7 +73,8 @@ ENV_FILE=/etc/dreamforge/prod.env
 COMPOSE="docker compose --env-file ${ENV_FILE} -f deploy/docker-compose.yml"
 TS=$(date -u +%Y%m%dT%H%M%SZ)
 
-# 0. Preflight-проверка CA-файла на хосте (до сборки и старта, чтобы Docker не создал каталог)
+# 0. Проверка Compose и CA-файла перед сборкой и остановкой рабочего backend
+$COMPOSE config --quiet
 CA_HOST_PATH=$(grep -E '^GIGACHAT_CA_HOST_PATH=' "${ENV_FILE}" | tail -n1 | cut -d= -f2- || true)
 CA_HOST_PATH="${CA_HOST_PATH:-/etc/ssl/certs/russian_trusted_root_ca.pem}"
 test -f "${CA_HOST_PATH}" || { echo "FAIL: не найден файл CA на хосте: ${CA_HOST_PATH}"; exit 1; }
@@ -95,7 +97,13 @@ BACKUP_PATH="/data/dreamforge.backup-${TS}.sqlite"
     "${ENV_FILE}" "${TS}" "${BACKUP_PATH}" "${BACKEND_TAG}" "${ROLLBACK_IMAGE}" > "${ROLLBACK_META}"
 )
 
+# Caddyfile и статика SPA входят в один образ caddy.
 $COMPOSE build
+CADDY_TAG=$($COMPOSE config --images | grep -E '(^|[-_/])caddy(:|$)')
+CADDY_DOMAIN=$($COMPOSE config --format json caddy | python3 -c \
+  'import json, sys; print(json.load(sys.stdin)["services"]["caddy"]["environment"]["DREAMFORGE_DOMAIN"])')
+docker run --rm --network none -e "DREAMFORGE_DOMAIN=${CADDY_DOMAIN}" "${CADDY_TAG}" \
+  caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
 # 2. Остановите запись старого backend, сделайте уникальный UTC-бэкап SQLite и примените миграции (при сбое скрипт прервётся до up)
 $COMPOSE stop backend
@@ -118,7 +126,7 @@ $COMPOSE run --rm --no-deps backend alembic upgrade head
 $COMPOSE run --rm --no-deps backend alembic check
 
 # 3. Поднимите сервисы и проверьте статус (выполняется только после успешных upgrade и check)
-$COMPOSE up -d
+$COMPOSE up --wait --wait-timeout 120
 $COMPOSE ps
 ```
 
@@ -147,31 +155,39 @@ $COMPOSE run --rm --no-deps -e BACKUP_PATH="${BACKUP_PATH}" backend python -c "
 import os, sqlite3
 b, d = os.environ['BACKUP_PATH'], '/data/dreamforge.sqlite'
 assert os.path.isfile(b) and os.path.getsize(b) > 0, f'Бэкап не найден или пуст: {b}'
-src, dst = sqlite3.connect(b), sqlite3.connect(d)
+src = sqlite3.connect(f'file:{b}?mode=ro', uri=True)
+assert src.execute('PRAGMA quick_check').fetchall() == [('ok',)], f'Бэкап повреждён: {b}'
+dst = sqlite3.connect(d)
 src.backup(dst)
 dst.close()
 src.close()
 "
-$COMPOSE up -d --no-build backend
+$COMPOSE up --no-build --wait --wait-timeout 120 backend
 $COMPOSE ps
 ```
 
 ### Опционально: демо-данные только на тестовом стенде
 
-Модуль `app.seed` блокирует выполнение при `LLM_ENV=prod`. На изолированном тестовом стенде (`LLM_ENV=dev`) можно наполнить БД демо-проектом «Сканер подписок» и материалом `M01`:
+На уже запущенном изолированном стенде с отдельным Compose-проектом (`LLM_ENV=dev`, `LLM_PROVIDER=mock`) можно наполнить БД демо-проектом «Сканер подписок» и материалом `M01`:
 
 ```bash
-docker compose --env-file /etc/dreamforge/prod.env -f deploy/docker-compose.yml exec -e LLM_ENV=dev backend python -m app.seed
+docker compose --env-file /etc/dreamforge/test.env -f deploy/docker-compose.yml -p dreamforge-test exec -T backend python -m app.seed
 ```
 
 ## 3. Верификация после деплоя
 
-Подставьте свой домен `DOMAIN=<vps-ip>.sslip.io`:
+Для допуска в `/admin` задайте `ADMIN_USER_IDS` и пересоздайте backend. Проверьте отказ `403` для обычного пользователя. В панели показываются фактически полученные счётчики GigaChat и доля ходов, для которых известны токены. Расходы до миграции `0005_account_moderation` не восстанавливаются.
+
+После удаления аккаунтов миграция может блокировать откат на старую схему из-за обезличенных сообщений и версий артефактов. В таком случае используйте процедуру восстановления из резервной копии. Перед открытием восстановленной БД повторно примените запросы на удаление, появившиеся после снимка.
+
+Для live-проверки перед выкладкой укажите целевую модель явно. Из `backend/` запустите `python scripts/run_evals.py --provider gigachat --models GigaChat-2-Pro` в виртуальном окружении с настроенной авторизацией. Проверьте E03 и повторите в UI анализ проведённого материала с дословной цитатой и применением черновика.
+
+Подставьте свой домен и выполните проверку в оболочке, где задана переменная `COMPOSE` из шага 2.
 
 ```bash
-DOMAIN=<vps-ip>.sslip.io
+DOMAIN='203.0.113.10.sslip.io'
 
-# 1. HTTPS и healthcheck API (ожидается 200 OK и JSON {"status":"ok",...})
+# 1. HTTPS и healthcheck API (для live-стенда ожидается status=ok, db=ok, llm_provider=gigachat)
 curl -fsS "https://${DOMAIN}/api/v1/health"
 
 # 2. SPA deep link должен отдавать index.html с Cache-Control: no-cache и CSP/HSTS
@@ -193,12 +209,15 @@ except urllib.error.HTTPError as e:
 done
 
 # 6. Персистентность контрольных данных после --force-recreate (login + проверка проектов, а не только /health!)
-$COMPOSE up -d --force-recreate backend
+$COMPOSE up --no-build --force-recreate --wait --wait-timeout 120 backend
 curl -fsS "https://${DOMAIN}/api/v1/health"
 TOKEN=$(curl -fsS -X POST "https://${DOMAIN}/api/v1/auth/login" -H "Content-Type: application/json" -d '{"email":"<control_email>","password":"<control_password>"}' | python3 -c "import sys, json; print(json.load(sys.stdin)['access_token'])")
 curl -fsS -H "Authorization: Bearer ${TOKEN}" "https://${DOMAIN}/api/v1/projects"
 
-# 7. Нагрузочные прогоны (с --invite-code и при необходимости --email-domain для allowlist):
+# 7. Нагрузочные прогоны. Если регистрация защищена инвайтом, введите его в приглашении.
+read -rsp 'Инвайт стенда (Enter, если не задан): ' REGISTRATION_INVITE_CODE
+printf '\n'
 python3 backend/scripts/load_test_3_accounts.py --base-url "https://${DOMAIN}" --accounts 3 --invite-code "${REGISTRATION_INVITE_CODE:-}" --email-domain "urfu.ru"
 python3 backend/scripts/load_test_3_accounts.py --base-url "https://${DOMAIN}" --accounts 7 --mode general --shared-project --invite-code "${REGISTRATION_INVITE_CODE:-}" --email-domain "urfu.ru"
+unset REGISTRATION_INVITE_CODE
 ```
