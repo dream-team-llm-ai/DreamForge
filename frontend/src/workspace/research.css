@@ -81,13 +81,40 @@
 .trainer-proposal-details dd { margin: 2px 0 0; color: #334155; font-size: 12.5px; }
 .research-reflection { display: grid; gap: 5px; margin-top: 14px; }
 .research-reflection > strong { color: var(--accent); font-size: 12px; }
-@container (max-width: 450px) {
+@container (max-width: 460px) {
   .artifact.research { padding-inline: 12px; }
-  .research :is(th, td) { padding-inline: 5px; }
-  .research td { overflow-wrap: anywhere; }
-  .research th { white-space: normal; overflow-wrap: anywhere; font-size: 11px; line-height: 14px; padding-block: 6px; }
-  .research :is(th, td):nth-child(2) { width: 20%; }
-  .research :is(th, td):nth-child(3) { width: 41%; }
+  .research table { display: block; }
+  .research thead { display: none; }
+  .research tbody { display: grid; gap: 8px; padding: 8px; }
+  .research tbody tr {
+    position: relative;
+    display: grid;
+    gap: 6px;
+    padding: 10px 44px 10px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+  }
+  .research tbody tr.research-table-empty-row { padding: 10px 12px; border: 0; background: transparent; }
+  .research tbody td {
+    position: static;
+    display: grid;
+    gap: 2px;
+    height: auto;
+    width: auto !important;
+    padding: 0;
+    border-top: 0;
+    overflow-wrap: anywhere;
+  }
+  .research tbody td:not([colspan])::before {
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 14px;
+    font-weight: 500;
+  }
+  .research td:last-child input { padding-right: 0; }
+  .research-delete-task { top: 8px; right: 8px; opacity: 1; pointer-events: auto; }
   .research-hypothesis-details:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
 }
 
@@ -447,4 +474,45 @@
   .research-citation-bar {
     padding-left: 0;
   }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .research-list li > button,
+  .research-delete-hypothesis,
+  .research-delete-task { opacity: 1; pointer-events: auto; }
+
+  .research-delete-hypothesis { position: static; grid-column: 1 / -1; justify-self: start; }
+}
+
+@media (pointer: coarse) {
+  .research-subtab,
+  .research-flow-primary,
+  .research-flow-ghost,
+  .research-flow-select,
+  .research-flow-input,
+  .research-source-chip { min-height: 40px; height: auto; padding-block: 6px; }
+
+  .research-hypothesis-row .workspace-icon-button,
+  .research-verdict-actions .workspace-icon-button,
+  .research-finding-row .workspace-icon-button,
+  .research-list li > button,
+  .research .research-delete-task,
+  .research .research-delete-hypothesis {
+    width: 38px;
+    height: 38px;
+    @media (max-width: 1023px) { width: 40px; height: 40px; }
+  }
+}
+
+@media (max-width: 760px) and (pointer: coarse) {
+  .research :is(input, select, textarea),
+  .research-hypothesis-details :is(input, select) { font-size: 16px; }
+
+  .research-hypothesis-details :is(input, select),
+  .research-flow-field input,
+  .research-flow-field select { min-height: 42px; height: auto; }
+}
+
+@media (min-width: 1600px) {
+  .artifact.research { padding-inline: max(20px, calc((100% - 1160px) / 2)); }
 }

@@ -84,6 +84,10 @@ export interface WorkspaceState {
   workspaceError: string
   layout: Layout
   visiblePanels: Panel[]
+  renderedPanels: Panel[]
+  isMobile: boolean
+  isCompactViewport: boolean
+  mobileNavOpen: boolean
   stacked: boolean
   collapsed: boolean
   split: number
@@ -141,6 +145,8 @@ export interface WorkspaceActions {
   onCreateProject?: () => void
   dispatchLayout: Dispatch<LayoutAction>
   setCollapsed: (updater: (current: boolean) => boolean) => void
+  setMobileNavOpen: (open: boolean) => void
+  closeMobileNav: (restoreFocus?: boolean) => void
   setSplit: (updater: number | ((value: number) => number)) => void
   clampSplit: (value: number) => number
   setMenu: (panel: PanelId | null) => void
@@ -188,6 +194,8 @@ export interface WorkspaceMeta {
   trainerChat: RefObject<HTMLDivElement | null>
   historyHandle: RefObject<HTMLButtonElement | null>
   historyClose: RefObject<HTMLButtonElement | null>
+  mobileNavTriggerRef: RefObject<HTMLButtonElement | null>
+  mobileNavCloseRef: RefObject<HTMLButtonElement | null>
   menuRef: RefObject<HTMLDivElement | null>
 }
 
@@ -301,12 +309,11 @@ export function WorkspaceProvider({
 
   const layoutState = useWorkspaceLayout({
     initialWorkspace,
-    initialRevisionZero: initialData.workspace.revision === 0,
     researchTab: artifacts.researchTab,
     sprintsTab: planning.sprintsTab,
   })
 
-  const closeHistoryOnMobile = useCallback(() => {
+  const closeHistoryOverlay = useCallback(() => {
     layoutState.setHistoryOpen(false)
   }, [layoutState.setHistoryOpen])
 
@@ -325,7 +332,7 @@ export function WorkspaceProvider({
     mountedRef,
     unmountAbortRef,
     trainerChatRef: layoutState.trainerChat,
-    closeHistoryOnMobile,
+    closeHistoryOverlay,
     flushArtifact: artifacts.flushArtifact,
     reloadArtifact: artifacts.reloadArtifact,
     reloadBacklog: planning.reloadBacklog,
@@ -410,7 +417,11 @@ export function WorkspaceProvider({
     if (layoutState.overviewVisible) void refreshOverview()
   }, [layoutState.overviewVisible, refreshOverview])
 
-  const [teamModalOpen, setTeamModalOpen] = useState(false)
+  const [teamModalOpen, setTeamModalOpenState] = useState(false)
+  const setTeamModalOpen = useCallback((open: boolean) => {
+    if (open) layoutState.setMobileNavOpen(false)
+    setTeamModalOpenState(open)
+  }, [layoutState.setMobileNavOpen])
 
   const updateProject = useCallback(
     async (next: { title?: string; description?: string }) => {
@@ -474,6 +485,10 @@ export function WorkspaceProvider({
         workspaceError,
         layout: layoutState.layout,
         visiblePanels: layoutState.visiblePanels,
+        renderedPanels: layoutState.renderedPanels,
+        isMobile: layoutState.isMobile,
+        isCompactViewport: layoutState.isCompactViewport,
+        mobileNavOpen: layoutState.mobileNavOpen,
         stacked: layoutState.stacked,
         collapsed: layoutState.collapsed,
         split: layoutState.split,
@@ -530,6 +545,8 @@ export function WorkspaceProvider({
         onCreateProject: guardNavigation(onCreateProject),
         dispatchLayout: layoutState.dispatch,
         setCollapsed: layoutState.setCollapsed,
+        setMobileNavOpen: layoutState.setMobileNavOpen,
+        closeMobileNav: layoutState.closeMobileNav,
         setSplit: layoutState.setSplit,
         clampSplit: layoutState.clampSplit,
         setMenu: layoutState.setMenu,
@@ -576,6 +593,8 @@ export function WorkspaceProvider({
         trainerChat: layoutState.trainerChat,
         historyHandle: layoutState.historyHandle,
         historyClose: layoutState.historyClose,
+        mobileNavTriggerRef: layoutState.mobileNavTriggerRef,
+        mobileNavCloseRef: layoutState.mobileNavCloseRef,
         menuRef: layoutState.menuRef,
       },
     }),
@@ -604,6 +623,7 @@ export function WorkspaceProvider({
       profile,
       project,
       reorderBacklog,
+      setTeamModalOpen,
       teamModalOpen,
       trainer,
       updateBacklogItem,

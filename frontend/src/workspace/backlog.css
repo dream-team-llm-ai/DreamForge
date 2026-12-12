@@ -472,9 +472,9 @@
 }
 
 dialog.backlog-dialog {
-  width: min(100vw - 32px, 600px);
+  width: min(calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)), 600px);
   max-width: 600px;
-  max-height: calc(100dvh - 32px);
+  max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   margin: auto;
   padding: 0;
   border: 0;
@@ -515,9 +515,10 @@ dialog.backlog-dialog[open]::backdrop {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  width: 100%;
-  max-height: calc(100dvh - 32px);
+  width: min(calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)), 600px);
+  max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   padding: 18px 20px;
+  padding-bottom: max(18px, env(safe-area-inset-bottom));
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface);
@@ -754,8 +755,17 @@ dialog.backlog-dialog[open]::backdrop {
 
 @container (max-width: 620px) {
   .backlog-search {
-    width: 100%;
+    flex: 1 1 100%;
+    max-width: none;
   }
+
+  .backlog-filter-select {
+    flex: 1 1 calc(50% - 3px);
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .backlog-modal-header { flex-wrap: wrap; }
 
   .backlog-empty-header {
     display: none;
@@ -764,4 +774,25 @@ dialog.backlog-dialog[open]::backdrop {
   .backlog-form-grid {
     grid-template-columns: 1fr;
   }
+}
+
+@media (pointer: coarse) {
+  .backlog-primary-btn,
+  .backlog-secondary-btn,
+  .backlog-ghost-btn,
+  .backlog-search,
+  .backlog-filter-select { min-height: 40px; height: auto; }
+
+  .backlog-action-btn { min-width: 40px; min-height: 40px; height: auto; padding: 0 10px; }
+  .backlog-field select { min-height: 42px; height: auto; }
+}
+
+@media (max-width: 760px) and (pointer: coarse) {
+  .backlog-search,
+  .backlog-filter-select,
+  .backlog-field :is(input, select, textarea) { font-size: 16px; }
+}
+
+@media (min-width: 1600px) {
+  .artifact.backlog { padding-inline: max(20px, calc((100% - 1440px) / 2)); }
 }

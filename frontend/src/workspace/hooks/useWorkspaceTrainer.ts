@@ -114,7 +114,7 @@ export function useWorkspaceTrainer(params: {
   mountedRef: RefObject<boolean>
   unmountAbortRef: RefObject<AbortController | null>
   trainerChatRef: RefObject<HTMLDivElement | null>
-  closeHistoryOnMobile: () => void
+  closeHistoryOverlay: () => void
   flushArtifact: (module: ArtifactModule) => Promise<void>
   reloadArtifact: (module: ArtifactModule) => Promise<void>
   reloadBacklog: () => Promise<void>
@@ -139,7 +139,7 @@ export function useWorkspaceTrainer(params: {
     mountedRef,
     unmountAbortRef,
     trainerChatRef,
-    closeHistoryOnMobile,
+    closeHistoryOverlay,
     flushArtifact,
     reloadArtifact,
     reloadBacklog,
@@ -257,14 +257,17 @@ export function useWorkspaceTrainer(params: {
       setMaterialIds([])
       setChatError('')
       setChatStatusNotice('')
-      if (trainerChatRef.current && getComputedStyle(trainerChatRef.current).display === 'none') {
-        closeHistoryOnMobile()
+      const historyBackdrop = trainerChatRef.current
+        ?.closest('.trainer-region--with-history')
+        ?.querySelector('.trainer-history-backdrop')
+      if (historyBackdrop && getComputedStyle(historyBackdrop).display !== 'none') {
+        closeHistoryOverlay()
         requestAnimationFrame(() =>
           trainerChatRef.current?.querySelector<HTMLTextAreaElement>('.trainer-input')?.focus(),
         )
       }
     },
-    [closeHistoryOnMobile, dialogScope, trainerChatRef],
+    [closeHistoryOverlay, dialogScope, trainerChatRef],
   )
 
   const send = useCallback(

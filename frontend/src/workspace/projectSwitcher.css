@@ -197,19 +197,16 @@
   background: #fee2e2;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 1023px) {
   .project-switcher-popover {
-    width: min(248px, calc(100vw - 72px));
-    max-width: calc(100vw - 20px);
-    transform-origin: top left;
+    width: 100%;
+    max-width: calc(100vw - 32px);
   }
+}
 
-  .workspace--collapsed .project-switcher-popover,
-  .project-switcher-popover[data-collapsed="true"] {
-    left: calc(100% + 8px);
-    width: min(248px, calc(100vw - 72px));
-    transform-origin: top left;
-  }
+@media (max-width: 1023px) and (pointer: coarse) {
+  .project-switcher .workspace-project,
+  .project-switcher-item, .project-switcher-action, .project-switcher-retry { min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

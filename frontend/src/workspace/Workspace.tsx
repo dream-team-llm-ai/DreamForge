@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { AppHeader, SkipLink } from '../ui'
 import { TeamMembersModal } from './TeamMembersModal'
 import { WorkspaceProvider, useWorkspaceContext, type WorkspaceProps } from './WorkspaceContext'
@@ -78,23 +79,80 @@ function WorkspaceErrorView({
 
 function WorkspaceShell() {
   const { state, actions, meta } = useWorkspaceContext()
+  const { closeMobileNav } = actions
+  const desktopCollapsed = !state.isCompactViewport && state.collapsed
+
+  useEffect(() => {
+    if (!state.mobileNavOpen) return
+
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (document.querySelector('#workspace-project-switcher, dialog[open]')) return
+      event.preventDefault()
+      closeMobileNav(true)
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [state.mobileNavOpen, closeMobileNav])
 
   return (
-    <div className={state.collapsed ? 'workspace workspace--collapsed' : 'workspace'}>
+    <div className={['workspace', desktopCollapsed ? 'workspace--collapsed' : '', state.mobileNavOpen ? 'workspace--mobile-nav-open' : ''].filter(Boolean).join(' ')}>
       <SkipLink />
       <WorkspaceSidebar />
+      <div className="workspace-sidebar-backdrop" aria-hidden="true" onClick={() => closeMobileNav(true)} />
       <main className="workspace-main" id="main-content" tabIndex={-1}>
         <AppHeader
           profile={state.profile}
-          workspace
+          workspace={!state.isCompactViewport ? true : (
+            <div className="workspace-mobile-header">
+              <button
+                ref={meta.mobileNavTriggerRef}
+                type="button"
+                className="workspace-mobile-nav-trigger"
+                aria-label="Открыть меню навигации"
+                aria-expanded={state.mobileNavOpen}
+                aria-controls="workspace-sidebar-drawer"
+                onClick={() => {
+                  actions.setMobileNavOpen(true)
+                  requestAnimationFrame(() => meta.mobileNavCloseRef.current?.focus())
+                }}
+              >
+                <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                  <path d="M2.5 4.5H15.5M2.5 9H15.5M2.5 13.5H15.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                </svg>
+              </button>
+              <span className="workspace-mobile-project-title" title={state.project.title}>
+                {state.project.title}
+              </span>
+            </div>
+          )}
           onProjects={actions.onProjects}
           onLogout={actions.onLogout}
           onProfileChange={actions.onProfileChange}
           onAccountDeleted={actions.onAccountDeleted}
         />
         {state.workspaceError && <p className="workspace-error-banner" role="alert">{state.workspaceError}</p>}
+        {state.isMobile && state.visiblePanels.length === 2 && (
+          <div className="workspace-mobile-panels" role="group" aria-label="Переключение панелей">
+            {state.visiblePanels.map((panel, index) => {
+              const active = panel.id === state.layout.focused
+              return (
+                <button
+                  key={panel.id}
+                  type="button"
+                  className={active ? 'workspace-mobile-panel-btn workspace-mobile-panel-btn--active' : 'workspace-mobile-panel-btn'}
+                  aria-pressed={active}
+                  onClick={() => actions.dispatchLayout({ type: 'focus', panel: panel.id })}
+                >
+                  {panel.active ? meta.tabLabel(panel.active) : index === 0 ? 'Панель 1' : 'Панель 2'}
+                </button>
+              )
+            })}
+          </div>
+        )}
         <div className="workspace-panels" ref={meta.panelArea}>
-          {state.visiblePanels.map((panel, index) => {
+          {state.renderedPanels.map((panel, index) => {
             const other = state.layout.panels.find(candidate => candidate.id !== panel.id)
             return (
               <div
@@ -104,7 +162,7 @@ function WorkspaceShell() {
                   meta.slotRefs.current[index] = node
                 }}
                 style={
-                  state.visiblePanels.length === 2
+                  state.renderedPanels.length === 2
                     ? { flex: index === 0 ? state.split : 100 - state.split }
                     : undefined
                 }

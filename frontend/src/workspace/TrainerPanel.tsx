@@ -22,6 +22,19 @@ export function TrainerPanel() {
     chatError,
   } = state
   const historyRef = useRef<HTMLElement>(null)
+  const drawerCloseRef = useRef<HTMLButtonElement>(null)
+
+  function openHistory() {
+    actions.setHistoryOpen(true)
+    requestAnimationFrame(() => {
+      const drawerClose = drawerCloseRef.current
+      if (drawerClose && drawerClose.offsetParent !== null) {
+        drawerClose.focus()
+      } else {
+        meta.historyClose.current?.focus()
+      }
+    })
+  }
 
   function closeHistory() {
     const focused = document.activeElement
@@ -40,7 +53,13 @@ export function TrainerPanel() {
         closeHistory()
       }}
     >
-      {historyOpen ? (
+      <div
+        className="trainer-history-backdrop"
+        aria-hidden="true"
+        onPointerDown={event => event.preventDefault()}
+        onClick={closeHistory}
+      />
+      {!state.isMobile && (historyOpen ? (
         <button
           ref={meta.historyClose}
           type="button"
@@ -60,14 +79,11 @@ export function TrainerPanel() {
           aria-label="Открыть историю диалогов"
           aria-expanded="false"
           aria-controls="trainer-history"
-          onClick={() => {
-            actions.setHistoryOpen(true)
-            requestAnimationFrame(() => meta.historyClose.current?.focus())
-          }}
+          onClick={openHistory}
         >
           ›
         </button>
-      )}
+      ))}
       <div className="trainer-history-drawer" inert={!historyOpen}>
         <aside
           ref={historyRef}
@@ -82,6 +98,15 @@ export function TrainerPanel() {
               label="Новый диалог"
               onClick={() => actions.selectDialog()}
             />
+            <button
+              ref={drawerCloseRef}
+              type="button"
+              className="trainer-history-close-btn"
+              aria-label="Закрыть историю"
+              onClick={closeHistory}
+            >
+              ✕
+            </button>
           </header>
           <ul className="trainer-history-list">
             {dialogs.map(dialog => (
@@ -100,6 +125,27 @@ export function TrainerPanel() {
         </aside>
       </div>
       <div className="trainer-chat" ref={meta.trainerChat}>
+        {state.isMobile && (
+          <div className="trainer-mobile-bar">
+            <button
+              ref={meta.historyHandle}
+              type="button"
+              className="trainer-mobile-btn"
+              aria-expanded={historyOpen}
+              aria-controls="trainer-history"
+              onClick={openHistory}
+            >
+              Диалоги ({dialogs.length})
+            </button>
+            <button
+              type="button"
+              className="trainer-mobile-btn"
+              onClick={() => actions.selectDialog()}
+            >
+              Новый диалог
+            </button>
+          </div>
+        )}
         <Trainer
           dialog={trainerDialog}
           draft={draft}

@@ -8,8 +8,12 @@ import { useWorkspaceContext } from './WorkspaceContext'
 
 /** Левая навигационная панель (320:3) с переключателем проекта, командой и инструментами. */
 export function WorkspaceSidebar() {
-  const { state, actions } = useWorkspaceContext()
-  const { collapsed, project, members, selectedTool, scope, visiblePanels } = state
+  const { state, actions, meta } = useWorkspaceContext()
+  const { collapsed, isCompactViewport, mobileNavOpen, project, members, selectedTool, scope, visiblePanels } = state
+
+  function closeCompactNav() {
+    if (isCompactViewport) actions.closeMobileNav(false)
+  }
 
   function navigationButton(tool: keyof typeof tools) {
     const theory = isTheoryTab(tool)
@@ -30,7 +34,10 @@ export function WorkspaceSidebar() {
         }
         aria-current={selected ? 'page' : undefined}
         title={label}
-        onClick={() => (theory ? actions.openTheory() : actions.openTool(tool))}
+        onClick={() => {
+          theory ? actions.openTheory() : actions.openTool(tool)
+          closeCompactNav()
+        }}
       >
         <Icon name={tool === 'trainer' ? 'trainer-nav' : tools[tool].icon} />
         <span>{label}</span>
@@ -39,30 +46,54 @@ export function WorkspaceSidebar() {
   }
 
   return (
-    <aside className="workspace-sidebar">
+    <aside
+      className="workspace-sidebar"
+      id="workspace-sidebar-drawer"
+      aria-label={isCompactViewport ? 'Навигация проекта' : undefined}
+      inert={isCompactViewport && !mobileNavOpen}
+    >
       <div className="workspace-brand">
         <strong>AI PDLC-тренер</strong>
+        {isCompactViewport && (
+          <button
+            ref={meta.mobileNavCloseRef}
+            type="button"
+            className="workspace-sidebar-close"
+            aria-label="Закрыть меню навигации"
+            onClick={() => actions.closeMobileNav(true)}
+          >
+            ✕
+          </button>
+        )}
       </div>
-      <button
-        type="button"
-        className="workspace-sidebar-handle"
-        aria-label={collapsed ? 'Развернуть меню' : 'Свернуть меню'}
-        aria-expanded={!collapsed}
-        onClick={() => actions.setCollapsed(current => !current)}
-      >
-        {collapsed ? '›' : '‹'}
-      </button>
+      {!isCompactViewport && (
+        <button
+          type="button"
+          className="workspace-sidebar-handle"
+          aria-label={collapsed ? 'Развернуть меню' : 'Свернуть меню'}
+          aria-expanded={!collapsed}
+          onClick={() => actions.setCollapsed(current => !current)}
+        >
+          {collapsed ? '›' : '‹'}
+        </button>
+      )}
       <div className="workspace-project-bar">
         <ProjectSwitcher
           currentProject={project}
-          collapsed={collapsed}
+          collapsed={!isCompactViewport && collapsed}
           onLoadProjects={() => projectApi.listProjects()}
           onSelectProject={item => {
-            if (item.id === project.id) return
-            actions.onSelectProject?.(item)
+            if (item.id !== project.id) actions.onSelectProject?.(item)
+            closeCompactNav()
           }}
-          onCreateProject={() => actions.onCreateProject?.()}
-          onOpenProjects={() => actions.onProjects?.()}
+          onCreateProject={() => {
+            actions.onCreateProject?.()
+            closeCompactNav()
+          }}
+          onOpenProjects={() => {
+            actions.onProjects?.()
+            closeCompactNav()
+          }}
         />
         <button
           type="button"

@@ -301,11 +301,13 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
         <div className="workspace-toolbar-actions">
           {other ? (
             <>
-              <IconButton
-                icon={state.layout.maximized ? 'minimize' : 'maximize'}
-                label={state.layout.maximized ? 'Восстановить панели' : 'Развернуть панель'}
-                onClick={() => actions.dispatchLayout({ type: 'maximize', panel: panel.id })}
-              />
+              {!state.isMobile && (
+                <IconButton
+                  icon={state.layout.maximized ? 'minimize' : 'maximize'}
+                  label={state.layout.maximized ? 'Восстановить панели' : 'Развернуть панель'}
+                  onClick={() => actions.dispatchLayout({ type: 'maximize', panel: panel.id })}
+                />
+              )}
               <IconButton
                 icon="panel-close"
                 label="Закрыть панель"

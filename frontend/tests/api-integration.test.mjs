@@ -1072,6 +1072,32 @@ test('OpenAPI query-фильтры (backlog/materials/team-reviews), formatSprin
   assert.match(membersMod.formatMemberError(ownerErr, 'fallback'), /Владелец проекта не может покинуть/)
 })
 
+test('workspaceStorage: revision 0 сохраняет раскрытую боковую панель независимо от мобильного меню', () => {
+  const restored = workspaceMod.restoreWorkspace({
+    project_id: 'p1',
+    schema_version: 1,
+    revision: 0,
+    state: {
+      panels: [],
+      active_panel_id: null,
+      maximized_panel_id: null,
+      sidebar_collapsed: false,
+      active_dialog_id: null,
+      theory_positions: {},
+      trainer_seen_tools: [],
+    },
+    updated_at: null,
+  }, [])
+
+  assert.equal(restored.collapsed, false)
+
+  const closedDrawer = workspaceMod.workspaceDocument({ ...restored, mobileNavOpen: false }, null)
+  const openDrawer = workspaceMod.workspaceDocument({ ...restored, mobileNavOpen: true }, null)
+  assert.equal(closedDrawer.sidebar_collapsed, false)
+  assert.deepEqual(openDrawer, closedDrawer)
+  assert.equal(Object.hasOwn(openDrawer, 'mobileNavOpen'), false)
+})
+
 test('гигиена frontend/src: 0 mock*.ts, 0 импортов mock* и localStorage только для JWT в client.ts', () => {
   const srcRoot = join(root, 'src')
   const walk = dir => {

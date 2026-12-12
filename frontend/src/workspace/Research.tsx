@@ -209,7 +209,7 @@ export function Research({
             ) : plan.tasks.map((task, index) => (
               <tr key={task.id}>
                 {taskColumns.map(([key, title]) => (
-                  <td key={key}>
+                  <td key={key} data-label={title}>
                     <input aria-label={`${title}, строка ${index + 1}`} value={task[key]}
                       maxLength={key === 'text' ? 1000 : 200}
                       onChange={event => editTask(task.id, { [key]: event.target.value })} />

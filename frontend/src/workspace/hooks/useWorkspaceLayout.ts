@@ -39,7 +39,8 @@ import {
 type RestoredWorkspace = ReturnType<typeof restoreWorkspace>
 
 const tabTransferType = 'application/x-dreamforge-tab'
-const stackedPanels = '(max-width: 760px)'
+const MOBILE_VIEWPORT = '(max-width: 767px)'
+const COMPACT_VIEWPORT = '(max-width: 1023px)'
 
 const STAGE_TO_MODULE_KEY: Partial<Record<StageId, string>> = {
   research: 'research_plan',
@@ -85,17 +86,16 @@ function scopeToTrainerMode(
 /** Управляет раскладкой 320:3, перетаскиванием вкладок, меню инструментов и ресайзом панелей. */
 export function useWorkspaceLayout(params: {
   initialWorkspace: RestoredWorkspace
-  initialRevisionZero: boolean
   researchTab: ResearchSubtab
   sprintsTab: SprintsSubtab
 }) {
-  const { initialWorkspace, initialRevisionZero, researchTab, sprintsTab } = params
+  const { initialWorkspace, researchTab, sprintsTab } = params
 
   const [layout, dispatch] = useReducer(updateLayout, initialWorkspace.layout)
-  const [stacked, setStacked] = useState(() => matchMedia(stackedPanels).matches)
-  const [collapsed, setCollapsed] = useState(() =>
-    initialRevisionZero ? matchMedia(stackedPanels).matches : Boolean(initialWorkspace.collapsed),
-  )
+  const [isMobile, setIsMobile] = useState(() => matchMedia(MOBILE_VIEWPORT).matches)
+  const [isCompactViewport, setIsCompactViewport] = useState(() => matchMedia(COMPACT_VIEWPORT).matches)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [collapsed, setCollapsed] = useState(() => Boolean(initialWorkspace.collapsed))
   const [split, setSplit] = useState(initialWorkspace.split)
   const [menu, setMenu] = useState<PanelId | null>(null)
   const [menuPos, setMenuPos] = useState({ left: 8, originX: 18 })
@@ -109,10 +109,16 @@ export function useWorkspaceLayout(params: {
   const trainerChat = useRef<HTMLDivElement>(null)
   const historyHandle = useRef<HTMLButtonElement>(null)
   const historyClose = useRef<HTMLButtonElement>(null)
+  const mobileNavTriggerRef = useRef<HTMLButtonElement>(null)
+  const mobileNavCloseRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null)
 
+  const stacked = isCompactViewport && !isMobile
   const visiblePanels = layout.panels.filter(panel => !layout.maximized || panel.id === layout.maximized)
+  const renderedPanels = isMobile && visiblePanels.length === 2
+    ? [visiblePanels.find(panel => panel.id === layout.focused) ?? visiblePanels[0]]
+    : visiblePanels
   const trainerPanel = layout.panels.find(panel => panel.active === 'trainer')
   const editor = layout.panels.find(panel => panel.id !== trainerPanel?.id)?.active
   const context = editor && isTheoryTab(editor) ? theorySection(layout, editor) : editor
@@ -124,7 +130,8 @@ export function useWorkspaceLayout(params: {
   const dialogScope: StageId | 'general' = scope ?? 'general'
   const selectedTool = layout.panels.find(panel => panel.id === layout.focused)?.active
   const tabsAtLimit = tabCount(layout) >= tabLimit
-  const overviewVisible = visiblePanels.some(panel => panel.active === 'overview')
+  const overviewVisible = renderedPanels.some(panel => panel.active === 'overview')
+  const mobileFocusedPanel = isMobile ? layout.focused : null
 
   useEffect(() => {
     const raf = window.requestAnimationFrame(() => {
@@ -135,13 +142,24 @@ export function useWorkspaceLayout(params: {
       }
     })
     return () => window.cancelAnimationFrame(raf)
-  }, [layout.panels])
+  }, [layout.panels, mobileFocusedPanel])
 
   useEffect(() => {
-    const query = matchMedia(stackedPanels)
-    const resize = (event: MediaQueryListEvent) => setStacked(event.matches)
-    query.addEventListener('change', resize)
-    return () => query.removeEventListener('change', resize)
+    const mobile = matchMedia(MOBILE_VIEWPORT)
+    const compact = matchMedia(COMPACT_VIEWPORT)
+    const updateMobile = () => setIsMobile(mobile.matches)
+    const updateCompact = () => {
+      setIsCompactViewport(compact.matches)
+      if (!compact.matches) setMobileNavOpen(false)
+    }
+    mobile.addEventListener('change', updateMobile)
+    compact.addEventListener('change', updateCompact)
+    updateMobile()
+    updateCompact()
+    return () => {
+      mobile.removeEventListener('change', updateMobile)
+      compact.removeEventListener('change', updateCompact)
+    }
   }, [])
 
   useEffect(() => {
@@ -222,6 +240,11 @@ export function useWorkspaceLayout(params: {
     if (restoreFocus) requestAnimationFrame(() => historyHandle.current?.focus())
   }, [])
 
+  const closeMobileNav = useCallback((restoreFocus = false) => {
+    setMobileNavOpen(false)
+    if (restoreFocus) requestAnimationFrame(() => mobileNavTriggerRef.current?.focus())
+  }, [])
+
   const resizePanels = useCallback(
     (event: PointerEvent<HTMLDivElement>) => {
       if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
@@ -267,6 +290,11 @@ export function useWorkspaceLayout(params: {
     layout,
     dispatch,
     stacked,
+    isMobile,
+    isCompactViewport,
+    mobileNavOpen,
+    setMobileNavOpen,
+    closeMobileNav,
     collapsed,
     setCollapsed,
     split,
@@ -282,6 +310,7 @@ export function useWorkspaceLayout(params: {
     setDraggedTab,
     tabTransferType,
     visiblePanels,
+    renderedPanels,
     scope,
     dialogScope,
     trainerMode,
@@ -302,6 +331,8 @@ export function useWorkspaceLayout(params: {
     trainerChat,
     historyHandle,
     historyClose,
+    mobileNavTriggerRef,
+    mobileNavCloseRef,
     menuRef,
   }
 }
