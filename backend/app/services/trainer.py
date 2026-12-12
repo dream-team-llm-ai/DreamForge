@@ -1350,7 +1350,12 @@ async def _execute_locked_turn(
                 user_msg_alias = aliased(Message)
                 recent_pairs = (
                     await session.execute(
-                        select(user_msg_alias.content, Message.content)
+                        select(
+                            user_msg_alias.content,
+                            user_msg_alias.mode,
+                            Message.content,
+                            Message.mode,
+                        )
                         .join(
                             user_msg_alias,
                             (Message.reply_to_id == user_msg_alias.id)
@@ -1366,9 +1371,13 @@ async def _execute_locked_turn(
                     )
                 ).all()
                 history: list[dict[str, str]] = []
-                for user_content, assistant_content in reversed(recent_pairs):
-                    history.append({"role": "user", "content": user_content})
-                    history.append({"role": "assistant", "content": assistant_content})
+                for user_content, user_mode, assistant_content, assistant_mode in reversed(
+                    recent_pairs
+                ):
+                    history.append({"role": "user", "content": user_content, "mode": user_mode})
+                    history.append(
+                        {"role": "assistant", "content": assistant_content, "mode": assistant_mode}
+                    )
 
                 llm_request = LLMRequest(
                     project_id=project_id,

@@ -5,10 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
+from httpx import AsyncClient
 
 from app.config import Settings
 from app.core.concurrency import RuntimeLocks
@@ -26,6 +29,8 @@ from app.llm.base import (
     TurnTelemetry,
 )
 from app.llm.prompts import PROMPT_VERSION
+
+ClientFactory = Callable[..., AbstractAsyncContextManager[tuple[FastAPI, AsyncClient]]]
 
 _JWT_SECRET = "test-secret-key-with-at-least-32-bytes-for-harness"
 
@@ -96,6 +101,290 @@ class _ScriptedTransport:
 
     async def aclose(self) -> None:
         return None
+
+
+@pytest.fixture
+async def scripted_trainer(app_client_factory: ClientFactory) -> Any:
+    """Записывает запросы модели и выдаёт заранее подготовленные ответы."""
+    responses: list[ChatCompletionResponse] = []
+    captured: list[ChatCompletionRequest] = []
+
+    def complete(
+        request: ChatCompletionRequest,
+        _deadline: float,
+        before_send: BeforePhysicalSendHook | None,
+        _on_http: OnCompletionsHttpHook | None,
+    ) -> ChatCompletionResponse:
+        assert before_send is not None
+        before_send(request, False)
+        captured.append(request)
+        return responses.pop(0)
+
+    transport = _ScriptedTransport(complete_impl=complete, cancel_cooldown_s=0)
+    async with app_client_factory(llm_provider=transport) as (_, client):
+        registration = await client.post(
+            "/api/v1/auth/register",
+            json={"name": "Тест", "email": "scripted@example.com", "password": "Password123!"},
+        )
+        assert registration.status_code == 201
+        client.headers.update({"Authorization": f"Bearer {registration.json()['access_token']}"})
+        project = await client.post(
+            "/api/v1/projects",
+            json={
+                "title": "Сканер подписок",
+                "description": "Студенты замечают продление подписки только после списания.",
+            },
+        )
+        assert project.status_code == 201
+        yield client, f"/api/v1/projects/{project.json()['id']}", responses, captured
+
+
+def _scripted_stop(mode: str, **fields: object) -> ChatCompletionResponse:
+    return ChatCompletionResponse(
+        finish_reason="stop",
+        model_id="scripted-model",
+        text=json.dumps(
+            {"mode": mode, "reply": "Могу предложить вариант.", "draft": None} | fields,
+            ensure_ascii=False,
+        ),
+    )
+
+
+def _scripted_tool(name: str, **arguments: Any) -> ChatCompletionResponse:
+    return ChatCompletionResponse(
+        finish_reason="function_call",
+        model_id="scripted-model",
+        tool_call=ChatToolCall(name=name, arguments=arguments),
+    )
+
+
+def _ikr_field_draft(field: str) -> dict[str, object]:
+    return {
+        "artifact_type": "ikr",
+        "scope": "field",
+        "target_field": field,
+        "target_label": "Уровень ИКР",
+        "summary": "Уведомление о продлении",
+        "patch": {field: "Система заранее предупредит студента о продлении подписки."},
+    }
+
+
+@pytest.mark.parametrize(
+    ("content", "mode", "first_fields", "repair"),
+    [
+        ("Обсудим ИКР", "ikr", {"reply": "Черновик подготовлен."}, True),
+        ("Подготовь черновик ИКР", "ikr", {}, True),
+        ("Сформулируй первый уровень", "ikr", {}, True),
+        (
+            "Уточни первый уровень",
+            "ikr",
+            {"draft": _ikr_field_draft("level_2_no_system")},
+            True,
+        ),
+        ("Подготовь черновик", "general", {"reply": "Черновик готов."}, False),
+        ("Подготовь черновик", "ikr", {"questions": ["Кто пользователь?"]}, False),
+        ("Подготовь черновик", "ikr", {"reply": "Не хватает сведений о пользователе."}, False),
+    ],
+)
+async def test_draft_post_validation_and_mode_tagged_history(
+    scripted_trainer: Any,
+    content: str,
+    mode: str,
+    first_fields: dict[str, Any],
+    repair: bool,
+) -> None:
+    from uuid import uuid4
+
+    client, route, responses, captured = scripted_trainer
+    dialog_id = str(uuid4())
+    responses.append(_scripted_stop("general", reply="Обсудим подписки."))
+    prior = await client.post(
+        f"{route}/dialogs/first-message",
+        json={
+            "dialog_id": dialog_id,
+            "client_message_id": "prior",
+            "content": "Расскажи о проекте",
+            "mode": "general",
+        },
+    )
+    assert prior.status_code == 200
+    assert prior.json()["assistant_message"]["draft"] is None
+
+    field = "level_1_self_service"
+    if repair:
+        responses.append(_scripted_tool("get_artifact", stage="ikr"))
+    responses.append(_scripted_stop(mode, **first_fields))
+    if repair:
+        responses.append(_scripted_stop("ikr", draft=_ikr_field_draft(field)))
+    result = await client.post(
+        f"{route}/dialogs/{dialog_id}/messages",
+        json={
+            "client_message_id": "action",
+            "content": content,
+            "mode": mode,
+            "active_field": field if mode == "ikr" else None,
+        },
+    )
+    assert result.status_code == 200
+    history = captured[1].messages
+    if mode != "general":
+        assert "[mode=general] Расскажи о проекте" in history[1]["content"]
+        assert "[mode=general] Обсудим подписки." in history[2]["content"]
+    else:
+        assert all("[mode=general]" not in message["content"] for message in history)
+        assert "Расскажи о проекте" in history[1]["content"]
+        assert "Обсудим подписки." in history[2]["content"]
+    assistant = result.json()["assistant_message"]
+    if repair:
+        assert assistant["draft"]["target_field"] == field
+        assert len(captured) == 4
+        assert captured[-1].function_call == "none"
+        repair_message = captured[-1].messages[-1]["content"]
+        assert f'target_field="{field}"' in repair_message
+        assert "AIEnvelope" in repair_message
+        assert "reply" in repair_message
+        assert "без свободного текста" not in repair_message
+    else:
+        assert assistant["draft"] is None
+        assert len(captured) == 2
+    assert responses == []
+
+
+@pytest.mark.parametrize(
+    "repair_quote", ['Чёткий сигнал — "подписка продлена".', "Заметил поздно."]
+)
+async def test_quote_repair_is_bound_to_read_source(
+    scripted_trainer: Any, caplog: pytest.LogCaptureFixture, repair_quote: str
+) -> None:
+    from uuid import uuid4
+
+    client, route, responses, captured = scripted_trainer
+    exact_quote = 'Чёткий сигнал — "подписка продлена".'
+    for kind, status, content in (
+        ("interview", "conducted", exact_quote),
+        ("note", "conducted", "Заметил поздно."),
+        ("survey", "planned", "Запланированные ответы нельзя цитировать."),
+    ):
+        material = await client.post(
+            f"{route}/materials",
+            json={"title": kind, "kind": kind, "status": status, "content": content},
+        )
+        assert material.status_code == 201
+
+    mode = "research_analysis"
+    responses.append(_scripted_tool("get_materials", source_ids=["R01", "M02", "R03"]))
+    for quote in ('Четкий сигнал - "подписка продлена".', repair_quote):
+        responses.append(
+            _scripted_stop(
+                mode,
+                cited_source_ids=["R01"],
+                evidence_quotes=[{"source_id": "R01", "quote": quote}],
+                draft={
+                    "artifact_type": mode,
+                    "scope": "field",
+                    "target_field": "summary",
+                    "target_label": "Итог",
+                    "summary": "Сигнал автопродления",
+                    "patch": {"summary": "Респондент заметил продление после списания."},
+                },
+            )
+        )
+    result = await client.post(
+        f"{route}/dialogs/first-message",
+        json={
+            "dialog_id": str(uuid4()),
+            "client_message_id": "analysis",
+            "content": "Подготовь черновик анализа",
+            "mode": mode,
+            "active_field": "summary",
+            "material_ids": ["R01", "M02", "R03"],
+        },
+    )
+    assert len(captured) == 3
+    tool_msg = next(msg for msg in captured[1].messages if msg["role"] == "function")
+    tool_payload = json.loads(tool_msg["content"])
+    assert {item["code"] for item in tool_payload["materials"]} == {"R01", "M02"}
+    assert tool_payload["skipped_planned_ids"] == ["R03"]
+    assert "Запланированные ответы" not in tool_msg["content"]
+
+    repair = captured[-1].messages[-1]["content"]
+    assert "дословно" in repair and "AIEnvelope" in repair and "draft" in repair
+    assert "source_id=R01" in repair
+    json_fragment = repair.splitlines()[-2]
+    assert json.loads(json_fragment) == exact_quote
+    assert "Заметил поздно" not in repair
+    assert exact_quote not in caplog.text
+    assert "Заметил поздно." not in caplog.text
+    if repair_quote == exact_quote:
+        assert result.status_code == 200
+        assistant = result.json()["assistant_message"]
+        assert assistant["evidence_quotes"] == [{"source_id": "R01", "quote": exact_quote}]
+        assert assistant["draft"]["target_field"] == "summary"
+    else:
+        assert result.status_code == 502
+        assert result.json()["error"]["details"] == {
+            "reason": "evidence_quote_mismatch",
+            "violations": ["EVIDENCE_QUOTE_MISMATCH"],
+        }
+        assert "подписка продлена" not in result.text
+        assert "Заметил поздно" not in result.text
+        assert "R01" not in result.text
+
+
+async def test_team_review_repairs_empty_reply(
+    scripted_trainer: tuple[
+        AsyncClient, str, list[ChatCompletionResponse], list[ChatCompletionRequest]
+    ],
+) -> None:
+    from uuid import uuid4
+
+    client, route, responses, captured = scripted_trainer
+    reply = "На дейли обсудите прогресс, планы и блокеры."
+    responses.extend(
+        [_scripted_stop("team_review", reply=""), _scripted_stop("team_review", reply=reply)]
+    )
+
+    result = await client.post(
+        f"{route}/dialogs/first-message",
+        json={
+            "dialog_id": str(uuid4()),
+            "client_message_id": "team-review-repair",
+            "content": "Что обсудить на дейли?",
+            "mode": "team_review",
+        },
+    )
+
+    assert len(captured) == 2
+    repair = captured[1].messages[-1]["content"]
+    assert 'корневое поле "reply" непустой строкой на русском (1–2 предложения)' in repair
+    assert "Коды нарушений: string_too_short" in repair
+    assert "Поля схемы: reply" in repair
+    assert result.status_code == 200
+    assert result.json()["assistant_message"]["reply"] == reply
+
+
+async def test_empty_material_tool_accepts_null_draft(scripted_trainer: Any) -> None:
+    from uuid import uuid4
+
+    client, route, responses, captured = scripted_trainer
+    responses.extend(
+        [
+            _scripted_tool("get_materials", source_ids=["R01"]),
+            _scripted_stop("research_analysis", reply="Материал R01 отсутствует в проекте."),
+        ]
+    )
+    result = await client.post(
+        f"{route}/dialogs/first-message",
+        json={
+            "dialog_id": str(uuid4()),
+            "client_message_id": "missing",
+            "content": "Подготовь черновик анализа по R01",
+            "mode": "research_analysis",
+        },
+    )
+    assert result.status_code == 200
+    assert result.json()["assistant_message"]["draft"] is None
+    assert len(captured) == 2
 
 
 async def test_gateway_cancel_during_cooldown_releases_semaphore_without_extending() -> None:

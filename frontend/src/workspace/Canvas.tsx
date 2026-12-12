@@ -78,8 +78,9 @@ const BOTTOM_BLOCKS: readonly CanvasBlockSpec[] = [
   },
 ] as const
 
-export function Canvas({ value: data, onChange, error }: {
+export function Canvas({ value: data, onChange, error, onFieldFocus }: {
   value: CanvasData
+  onFieldFocus?: (field: string) => void
   onChange: (next: CanvasData) => void
   error?: string
 }) {
@@ -152,6 +153,7 @@ export function Canvas({ value: data, onChange, error }: {
                   aria-label={`${spec.title}: пункт ${index + 1}`}
                   placeholder="Опишите тезис…"
                   value={item.text}
+                  onFocus={() => onFieldFocus?.(spec.key)}
                   onChange={(event) => handleEdit(spec.key, item.id, event.target.value)}
                 />
                 <IconButton

@@ -32,8 +32,9 @@ function firstTaskInRole(role: UsmRole | null): UsmTask | null {
   return null
 }
 
-export function StoryMap({ value: data, onChange, error }: {
+export function StoryMap({ value: data, onChange, error, onFieldFocus }: {
   value: StoryMapData
+  onFieldFocus?: (field: string) => void
   onChange: (next: StoryMapData) => void
   error?: string
 }) {
@@ -274,6 +275,7 @@ export function StoryMap({ value: data, onChange, error }: {
                   aria-label="Роль пользователя"
                   placeholder="Роль пользователя"
                   value={activeRole.name}
+                  onFocus={() => onFieldFocus?.('roles')}
                   onChange={(event) => updateRole(activeRole.id, (role) => ({ ...role, name: event.target.value }))}
                 />
                 <IconButton
@@ -309,6 +311,7 @@ export function StoryMap({ value: data, onChange, error }: {
                       aria-label={`Название цели ${goalIndex + 1}`}
                       placeholder={`Цель ${goalIndex + 1}`}
                       value={goal.title}
+                      onFocus={() => onFieldFocus?.('roles')}
                       onChange={(event) => handleRenameGoal(goal.id, event.target.value)}
                     />
                     <IconButton
@@ -386,6 +389,7 @@ export function StoryMap({ value: data, onChange, error }: {
                     className="story-map-field-input"
                     placeholder="Название задачи"
                     value={activeTask.title}
+                    onFocus={() => onFieldFocus?.('roles')}
                     onChange={(event) => handleUpdateSelectedTask({ title: event.target.value })}
                   />
                 </label>
@@ -398,6 +402,7 @@ export function StoryMap({ value: data, onChange, error }: {
                     className="artifact-textarea story-map-field-short"
                     placeholder="Краткое описание реализации в продукте"
                     value={activeTask.short_description}
+                    onFocus={() => onFieldFocus?.('roles')}
                     onChange={(event) => handleUpdateSelectedTask({ short_description: event.target.value })}
                   />
                 </label>
@@ -409,6 +414,7 @@ export function StoryMap({ value: data, onChange, error }: {
                     className="artifact-textarea story-map-field-textarea"
                     placeholder="Как задача реализуется в продукте"
                     value={activeTask.description}
+                    onFocus={() => onFieldFocus?.('roles')}
                     onChange={(event) => handleUpdateSelectedTask({ description: event.target.value })}
                   />
                 </label>
@@ -420,6 +426,7 @@ export function StoryMap({ value: data, onChange, error }: {
                     className="artifact-textarea story-map-field-textarea"
                     placeholder="Что получит пользователь"
                     value={activeTask.expected_result}
+                    onFocus={() => onFieldFocus?.('roles')}
                     onChange={(event) => handleUpdateSelectedTask({ expected_result: event.target.value })}
                   />
                 </label>

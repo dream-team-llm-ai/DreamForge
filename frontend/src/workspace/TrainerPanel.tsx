@@ -156,6 +156,10 @@ export function TrainerPanel() {
           busy={Boolean(pendingDialog)}
           statusNotice={chatStatusNotice}
           mode={trainerMode}
+          activeField={state.activeField}
+          reviewTargetId={state.trainerReviewTargetId}
+          reviews={state.teamReviews}
+          onClearField={() => actions.setActiveField(trainerMode, null)}
           onDraft={actions.setDraft}
           onMaterialIds={actions.setMaterialIds}
           onSend={actions.send}

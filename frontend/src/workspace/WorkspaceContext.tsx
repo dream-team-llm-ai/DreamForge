@@ -100,6 +100,8 @@ export interface WorkspaceState {
   selectedTool: ToolId | null | undefined
   scope: StageId | undefined
   trainerMode: TrainerMode
+  activeField: string | null
+  trainerReviewTargetId: string | null
   teamModalOpen: boolean
   members: ProjectMemberOut[]
   materials: MaterialOut[]
@@ -137,6 +139,8 @@ export interface WorkspaceState {
 }
 
 export interface WorkspaceActions {
+  setActiveField: (mode: TrainerMode, field: string | null) => void
+  setTrainerReviewTargetId: (id: string | null) => void
   onProjects?: () => void
   onLogout?: () => void
   onProfileChange?: (next: AuthTokenResponse) => void
@@ -163,7 +167,7 @@ export interface WorkspaceActions {
   setTeamModalOpen: (open: boolean) => void
   updateProject: (next: { title?: string; description?: string }) => Promise<void>
   setResearchTab: (tab: ResearchSubtab) => void
-  saveMaterial: (id: string | null, payload: MaterialCreate & MaterialUpdate) => Promise<void>
+  saveMaterial: (id: string | null, payload: MaterialCreate & MaterialUpdate) => Promise<MaterialOut | undefined>
   setBacklogFilters: (next: BacklogFilters) => void
   createBacklogItem: (data: BacklogItemCreate) => Promise<BacklogItemOut>
   updateBacklogItem: (id: string, data: BacklogItemUpdate) => Promise<BacklogItemOut>
@@ -181,7 +185,7 @@ export interface WorkspaceActions {
   selectDialog: (id?: string) => void
   setDraft: (value: string) => void
   setMaterialIds: (ids: string[]) => void
-  send: (text: string, topic?: PromptId) => Promise<void> | void
+  send: (text: string, topic?: PromptId, quickReplySourceIds?: string[]) => Promise<void> | void
   applyDraft: (dialogId: string, draft: DraftOut, rationale?: string) => Promise<void>
   dismissDraft: (dialogId: string, draft: DraftOut) => Promise<void>
 }
@@ -312,6 +316,19 @@ export function WorkspaceProvider({
     researchTab: artifacts.researchTab,
     sprintsTab: planning.sprintsTab,
   })
+  const [fieldMode, setFieldMode] = useState(layoutState.trainerMode)
+  const [selectedField, setSelectedField] = useState<string | null>(null)
+  const [trainerReviewTargetId, setTrainerReviewTargetId] = useState<string | null>(null)
+  const sameMode = fieldMode === layoutState.trainerMode
+  const activeField = sameMode ? selectedField : null
+  if (!sameMode) {
+    setFieldMode(layoutState.trainerMode)
+    setSelectedField(null)
+    setTrainerReviewTargetId(null)
+  }
+  const setActiveField = useCallback((mode: TrainerMode, field: string | null) => {
+    if (mode === layoutState.trainerMode) setSelectedField(field)
+  }, [layoutState.trainerMode])
 
   const closeHistoryOverlay = useCallback(() => {
     layoutState.setHistoryOpen(false)
@@ -326,8 +343,9 @@ export function WorkspaceProvider({
     scope: layoutState.scope,
     dialogScope: layoutState.dialogScope,
     trainerMode: layoutState.trainerMode,
-    activeField: artifacts.smarterEditor.value.expanded ?? null,
+    activeField,
     targetSprintId: planning.activeSprintId,
+    targetReviewId: trainerReviewTargetId,
     enqueue,
     mountedRef,
     unmountAbortRef,
@@ -501,6 +519,8 @@ export function WorkspaceProvider({
         selectedTool: layoutState.selectedTool,
         scope: layoutState.scope,
         trainerMode: layoutState.trainerMode,
+        activeField,
+        trainerReviewTargetId,
         teamModalOpen,
         members: planning.members,
         materials: artifacts.materials,
@@ -537,6 +557,8 @@ export function WorkspaceProvider({
         chatStatusNotice: trainer.chatStatusNotice,
       },
       actions: {
+        setActiveField,
+        setTrainerReviewTargetId,
         onProjects: guardNavigation(onProjects),
         onLogout: guardNavigation(onLogout),
         onProfileChange,
@@ -599,6 +621,9 @@ export function WorkspaceProvider({
       },
     }),
     [
+      activeField,
+      setActiveField,
+      trainerReviewTargetId,
       artifacts.analysisEditor,
       artifacts.canvasEditor,
       artifacts.ikrEditor,

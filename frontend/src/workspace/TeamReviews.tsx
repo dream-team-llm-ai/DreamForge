@@ -45,6 +45,8 @@ export function TeamReviews({
   members,
   onChange,
   error,
+  trainerTargetId,
+  onTrainerTarget,
 }: {
   reviews: TeamReviewOut[]
   sprints: SprintDetailOut[]
@@ -52,6 +54,8 @@ export function TeamReviews({
   members: ProjectMemberOut[]
   onChange: (next: TeamReviewOut, optimistic?: boolean) => Promise<TeamReviewOut>
   error?: string
+  trainerTargetId?: string | null
+  onTrainerTarget?: (id: string | null) => void
 }) {
   const [kindFilter, setKindFilter] = useState<TeamReviewKind | 'all'>('all')
   const [sprintScope, setSprintScope] = useState<'active' | 'all'>('all')
@@ -140,6 +144,7 @@ export function TeamReviews({
     const saved = await submitReview('create', createTeamReviewDraft(kind, activeSprintId ?? null))
     if (!saved) return
     setSelectedId(saved.id)
+    onTrainerTarget?.(null)
     setKindFilter('all')
   }
 
@@ -276,7 +281,10 @@ export function TeamReviews({
               className={
                 kindFilter === 'all' ? 'team-reviews-pill team-reviews-pill--active' : 'team-reviews-pill'
               }
-              onClick={() => setKindFilter('all')}
+              onClick={() => {
+                if (kindFilter !== 'all') onTrainerTarget?.(null)
+                setKindFilter('all')
+              }}
             >
               Все
             </button>
@@ -290,7 +298,10 @@ export function TeamReviews({
                     ? 'team-reviews-pill team-reviews-pill--active'
                     : 'team-reviews-pill'
                 }
-                onClick={() => setKindFilter(kind)}
+                onClick={() => {
+                  if (kindFilter !== kind) onTrainerTarget?.(null)
+                  setKindFilter(kind)
+                }}
               >
                 {TEAM_REVIEW_KIND_LABELS[kind]}
               </button>
@@ -302,7 +313,10 @@ export function TeamReviews({
               type="button"
               aria-pressed={sprintScope === 'active'}
               className="sprints-ghost-btn"
-              onClick={() => setSprintScope(scope => (scope === 'active' ? 'all' : 'active'))}
+              onClick={() => {
+                onTrainerTarget?.(null)
+                setSprintScope(scope => (scope === 'active' ? 'all' : 'active'))
+              }}
             >
               {sprintScope === 'active' ? 'Только выбранный спринт' : 'Все спринты'}
             </button>
@@ -350,6 +364,7 @@ export function TeamReviews({
                     : 'team-reviews-item'
                 }
                 onClick={() => {
+                  if (currentReview.id !== review.id) onTrainerTarget?.(null)
                   setSelectedId(review.id)
                 }}
               >
@@ -370,6 +385,17 @@ export function TeamReviews({
           </aside>
 
           <div className="team-reviews-editor">
+            {onTrainerTarget && (
+              <label className="sprints-field">
+                Цель черновика тренера
+                <select className="sprints-select"
+                  value={trainerTargetId === currentReview.id ? 'current' : 'new'}
+                  onChange={event => onTrainerTarget(event.target.value === 'current' ? currentReview.id : null)}>
+                  <option value="new">Новая встреча</option>
+                  <option value="current">Изменить текущую встречу</option>
+                </select>
+              </label>
+            )}
             <div className="team-reviews-meta-grid">
               <label className="sprints-field">
                 Формат встречи

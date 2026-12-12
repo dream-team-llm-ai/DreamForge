@@ -41,6 +41,7 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             value={state.ikrEditor.value}
             onChange={state.ikrEditor.change}
             error={state.ikrEditor.error}
+            onFieldFocus={field => actions.setActiveField('ikr', field)}
           />
         </>
       )
@@ -52,6 +53,7 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             value={state.smarterEditor.value}
             onChange={state.smarterEditor.change}
             error={state.smarterEditor.error}
+            onFieldFocus={field => actions.setActiveField('smarter', field)}
           />
         </>
       )
@@ -71,6 +73,10 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             analysis={state.analysisEditor.value}
             onChangeAnalysis={state.analysisEditor.change}
             analysisError={state.analysisEditor.error}
+            onFieldFocus={field => actions.setActiveField(
+              state.researchTab === 'analysis' ? 'research_analysis' : 'research_plan', field,
+            )}
+            onAnalyzeMaterial={code => actions.setMaterialIds([code])}
           />
         </>
       )
@@ -82,6 +88,7 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             value={state.canvasEditor.value}
             onChange={state.canvasEditor.change}
             error={state.canvasEditor.error}
+            onFieldFocus={field => actions.setActiveField('canvas', field)}
           />
         </>
       )
@@ -93,6 +100,7 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             value={state.storyMapEditor.value}
             onChange={state.storyMapEditor.change}
             error={state.storyMapEditor.error}
+            onFieldFocus={field => actions.setActiveField('story_map', field)}
           />
         </>
       )
@@ -135,6 +143,8 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             reviews={state.teamReviews}
             onChangeReviews={actions.saveTeamReview}
             reviewsError={state.teamReviewsError}
+            trainerReviewTargetId={state.trainerReviewTargetId}
+            onTrainerReviewTarget={actions.setTrainerReviewTargetId}
           />
         </>
       )

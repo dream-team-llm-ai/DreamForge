@@ -10,9 +10,11 @@ const fields = [
 ] as const
 
 const funnelTransfer = 'application/x-dreamforge-funnel'
+const ikrLevelFields = ['level_1_self_service', 'level_2_no_system', 'level_3_no_need'] as const
 
-export function Ikr({ value, onChange, error }: {
+export function Ikr({ value, onChange, error, onFieldFocus }: {
   value: IkrValue
+  onFieldFocus?: (field: string) => void
   onChange: (value: IkrValue) => void
   error: string
 }) {
@@ -40,6 +42,7 @@ export function Ikr({ value, onChange, error }: {
             <label key={title}>
               <span className="ikr-field-label"><span aria-hidden="true">{index + 1}</span>{title}</span>
               <textarea className="artifact-textarea" placeholder={placeholder} value={value.levels[index]} maxLength={4000}
+                onFocus={() => onFieldFocus?.(ikrLevelFields[index])}
                 onChange={event => {
                   const levels: IkrValue['levels'] = [...value.levels]
                   levels[index] = event.target.value
@@ -79,6 +82,7 @@ export function Ikr({ value, onChange, error }: {
                 setDragged(level.id)
               }} onDragEnd={() => setDragged(null)}>{index + 1}</span>
               <input aria-label={`Уровень воронки ${index + 1}`} placeholder="Опишите уровень" maxLength={2000} value={level.text}
+                onFocus={() => onFieldFocus?.('funnel_levels')}
                 aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
                 onChange={event => onChange({ ...value, funnel: value.funnel.map(row => row.id === level.id
                   ? { ...row, text: event.target.value } : row) })}

@@ -9,6 +9,7 @@ import pytest
 from app.core.errors import AppError
 from app.llm.base import ChatCompletionRequest, LLMRequest, MaterialCatalogItem
 from app.llm.parser import (
+    EvidenceQuoteMismatch,
     _validate_list_diff_guard,
     check_output_security,
     normalize_quote_text,
@@ -673,6 +674,31 @@ def test_parse_list_diff_guard_protects_siblings_and_allows_addition() -> None:
         )
     assert del_grow_exc.value.status_code == 502
     assert del_grow_exc.value.code == "LLM_INVALID_JSON"
+
+
+@pytest.mark.parametrize("quote", ["Через полгода - уже поздно.", "Списание было неожиданным."])
+def test_quote_mismatch_keeps_source_id_out_of_public_details(quote: str) -> None:
+    source = "Через полгода — уже поздно."
+    with pytest.raises(EvidenceQuoteMismatch) as exc:
+        parse_and_validate_envelope(
+            raw_text=_envelope_json(
+                {
+                    "cited_source_ids": ["R01"],
+                    "evidence_quotes": [{"source_id": "R01", "quote": quote}],
+                }
+            ),
+            requested_mode="smarter",
+            read_source_codes={"R01", "R02"},
+            read_source_slices={"R01": source, "R02": "Списание было неожиданным."},
+            current_artifact_data={},
+        )
+    assert exc.value.source_id == "R01"
+    assert exc.value.details == {
+        "reason": "evidence_quote_mismatch",
+        "violations": ["EVIDENCE_QUOTE_MISMATCH"],
+    }
+    assert source not in str(exc.value)
+    assert quote not in str(exc.value)
 
 
 def test_parse_evidence_quotes_slice_normalization_and_strict_rejects() -> None:
@@ -2521,6 +2547,38 @@ def test_parse_recovers_single_missing_eof_closing_brace_only_on_valid_envelope(
             )
         assert exc_info.value.status_code == 502
         assert exc_info.value.code == "LLM_INVALID_JSON"
+
+
+@pytest.mark.parametrize("suffix", [" }", "}"])
+def test_parse_accepts_single_extra_closing_brace(suffix: str) -> None:
+    raw = _envelope_json()
+    expected = parse_and_validate_envelope(
+        raw_text=raw,
+        requested_mode="smarter",
+        read_source_codes=set(),
+        current_artifact_data={},
+    )
+    parsed = parse_and_validate_envelope(
+        raw_text=raw + suffix,
+        requested_mode="smarter",
+        read_source_codes=set(),
+        current_artifact_data={},
+    )
+    assert parsed == expected
+
+
+@pytest.mark.parametrize("suffix", ["}}", "} }", " text", "]"])
+def test_parse_rejects_other_trailing_text(suffix: str) -> None:
+    with pytest.raises(AppError) as exc_info:
+        parse_and_validate_envelope(
+            raw_text=_envelope_json() + suffix,
+            requested_mode="smarter",
+            read_source_codes=set(),
+            current_artifact_data={},
+        )
+    assert exc_info.value.status_code == 502
+    assert exc_info.value.code == "LLM_INVALID_JSON"
+    assert exc_info.value.details["reason"] == "trailing_text"
 
 
 def test_confirmed_ikr_prompt_s4_and_budget() -> None:

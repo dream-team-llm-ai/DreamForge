@@ -948,6 +948,22 @@ def _validate_draft(
         ) from exc
 
 
+class EvidenceQuoteMismatch(AppError):
+    """Хранит код источника для repair отдельно от публичных деталей ошибки."""
+
+    def __init__(self, source_id: str) -> None:
+        super().__init__(
+            code="LLM_INVALID_JSON",
+            message="Цитата не найдена дословно в прочитанном фрагменте материала",
+            status_code=502,
+            details={
+                "reason": "evidence_quote_mismatch",
+                "violations": ["EVIDENCE_QUOTE_MISMATCH"],
+            },
+        )
+        self.source_id = source_id
+
+
 def _validate_evidence_quotes(
     envelope: AIEnvelope,
     read_source_slices: dict[str, str] | None,
@@ -966,15 +982,7 @@ def _validate_evidence_quotes(
         if read_source_slices is not None:
             slice_text = read_source_slices.get(quote_item.source_id)
             if slice_text is None or norm_quote not in normalize_quote_text(slice_text):
-                raise AppError(
-                    code="LLM_INVALID_JSON",
-                    message="Цитата не найдена дословно в прочитанном фрагменте материала",
-                    status_code=502,
-                    details={
-                        "reason": "evidence_quote_mismatch",
-                        "violations": ["EVIDENCE_QUOTE_MISMATCH"],
-                    },
-                )
+                raise EvidenceQuoteMismatch(quote_item.source_id)
         quoted_source_ids.add(quote_item.source_id)
 
     if read_source_slices is not None:
@@ -1129,7 +1137,8 @@ def parse_and_validate_envelope(
                 details={"reason": "invalid_json", "violations": ["INVALID_JSON"]},
             ) from exc
 
-    if cleaned[end_idx:].strip():
+    trailing = cleaned[end_idx:].strip()
+    if trailing and not (trailing == "}" and isinstance(decoded_obj, dict)):
         raise AppError(
             code="LLM_INVALID_JSON",
             message="Обнаружен лишний текст после JSON-ответа модели",

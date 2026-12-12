@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useImperativeHandle, useRef, useState, type FormEvent, type Ref } from 'react'
 import {
   HYPOTHESIS_VERDICT_LABELS,
   MATERIAL_KIND_LABELS,
@@ -110,12 +110,22 @@ function formatDateRu(iso: string | null): string {
   return year && month && day ? `${day}.${month}.${year}` : datePart
 }
 
+export type MaterialNavigation = { navigate: (transition: () => void) => void }
+
+export function hasMaterialChanges(draft: MaterialDraft | null, initial: MaterialDraft | null) {
+  return draft !== null && JSON.stringify(draft) !== JSON.stringify(initial)
+}
+
 export function ResearchMaterialsView({
+  ref,
   materials,
   onSave,
+  onAnalyze,
 }: {
+  ref?: Ref<MaterialNavigation>
   materials: MaterialOut[]
-  onSave: (id: string | null, payload: MaterialCreate & MaterialUpdate) => Promise<void>
+  onSave: (id: string | null, payload: MaterialCreate & MaterialUpdate) => Promise<MaterialOut | undefined>
+  onAnalyze?: (code: string) => void
 }) {
   const [kindFilter, setKindFilter] = useState<MaterialKind | ''>('')
   const [statusFilter, setStatusFilter] = useState<MaterialStatus | ''>('')
@@ -123,14 +133,32 @@ export function ResearchMaterialsView({
   const [formError, setFormError] = useState('')
   const [errorField, setErrorField] = useState<'title' | 'content' | null>(null)
   const [saving, setSaving] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [pendingTransition, setPendingTransition] = useState<(() => void) | null>(null)
+  const initialDraft = useRef<MaterialDraft | null>(null)
   const titleInputRef = useRef<HTMLInputElement>(null)
   const contentInputRef = useRef<HTMLTextAreaElement>(null)
 
-  const filtered = materials.filter(item => {
-    if (kindFilter && item.kind !== kindFilter) return false
-    if (statusFilter && item.status !== statusFilter) return false
-    return true
-  })
+  const matchesFilter = (item: MaterialOut) =>
+    (!kindFilter || item.kind === kindFilter) && (!statusFilter || item.status === statusFilter)
+  const filtered = materials.filter(matchesFilter)
+  const dirty = hasMaterialChanges(draft, initialDraft.current)
+
+  function openDraft(next: MaterialDraft | null) {
+    initialDraft.current = next
+    setPendingTransition(null)
+    setFormError('')
+    setErrorField(null)
+    setDraft(next)
+  }
+
+  function navigate(transition: () => void) {
+    if (saving) return
+    if (dirty) setPendingTransition(() => transition)
+    else transition()
+  }
+
+  useImperativeHandle(ref, () => ({ navigate }))
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -154,9 +182,13 @@ export function ResearchMaterialsView({
     setSaving(true)
     setFormError('')
     try {
-      await onSave(draft.id, payload)
-      setErrorField(null)
-      setDraft(null)
+      const saved = await onSave(draft.id, payload)
+      if (!draft.id && saved) {
+        const hidden = matchesFilter(saved) ? '' : ' Активный фильтр скрывает новую карточку.'
+        setNotice(`Материал ${saved.code} создан.${hidden}`)
+      }
+      openDraft(null)
+      pendingTransition?.()
     } catch (error) {
       setFormError(errorMessage(error, 'Не удалось сохранить материал.'))
     } finally {
@@ -171,6 +203,7 @@ export function ResearchMaterialsView({
           <select
             className="research-flow-select"
             aria-label="Фильтр по типу материала"
+            disabled={saving}
             value={kindFilter}
             onChange={event => setKindFilter(event.target.value as MaterialKind | '')}
           >
@@ -184,6 +217,7 @@ export function ResearchMaterialsView({
           <select
             className="research-flow-select"
             aria-label="Фильтр по статусу материала"
+            disabled={saving}
             value={statusFilter}
             onChange={event => setStatusFilter(event.target.value as MaterialStatus | '')}
           >
@@ -199,16 +233,16 @@ export function ResearchMaterialsView({
           type="button"
           className="research-flow-primary"
           disabled={saving}
-          onClick={() => {
-            setFormError('')
-            setErrorField(null)
-
-            setDraft(emptyMaterialDraft())
-          }}
+          onClick={() => navigate(() => openDraft(emptyMaterialDraft()))}
         >
           + Добавить материал
         </button>
       </div>
+      <p className="research-flow-empty-inline">
+        Код присваивается автоматически по типу материала: Mxx для заметок, Rxx для интервью и опросов.
+        При редактировании код сохраняется.
+      </p>
+      {notice && <p role="status">{notice}</p>}
 
       {draft && (
         <form className="research-material-form" onSubmit={handleSubmit} noValidate>
@@ -220,11 +254,7 @@ export function ResearchMaterialsView({
               icon="close"
               label="Отменить редактирование материала"
               disabled={saving}
-              onClick={() => {
-                setFormError('')
-                setErrorField(null)
-                setDraft(null)
-              }}
+              onClick={() => openDraft(null)}
             />
           </div>
 
@@ -350,20 +380,17 @@ export function ResearchMaterialsView({
           )}
 
           <div className="research-material-form-actions">
+            {pendingTransition && <span role="status">В материале есть несохранённые изменения.</span>}
             <button
               type="button"
               className="research-flow-ghost"
               disabled={saving}
-              onClick={() => {
-                setFormError('')
-                setErrorField(null)
-                setDraft(null)
-              }}
+              onClick={() => pendingTransition ? setPendingTransition(null) : openDraft(null)}
             >
-              Отмена
+              {pendingTransition ? 'Отменить переход' : 'Отмена'}
             </button>
             <button type="submit" disabled={saving} className="research-flow-primary">
-              {draft.id ? 'Сохранить материал' : 'Создать материал'}
+              {pendingTransition ? 'Сохранить и перейти' : draft.id ? 'Сохранить материал' : 'Создать материал'}
             </button>
           </div>
         </form>
@@ -411,14 +438,17 @@ export function ResearchMaterialsView({
                   type="button"
                   className="research-flow-ghost" disabled={saving}
                   onClick={() => {
-                    setFormError('')
-                    setErrorField(null)
-
-                    setDraft(toDraft(item))
+                    if (draft?.id !== item.id) navigate(() => openDraft(toDraft(item)))
                   }}
                 >
                   Редактировать
                 </button>
+                {item.status === 'conducted' && onAnalyze && (
+                  <button type="button" className="research-flow-ghost" disabled={saving}
+                    onClick={() => navigate(() => onAnalyze(item.code))}>
+                    Анализировать с тренером
+                  </button>
+                )}
               </div>
             </li>
           ))}
@@ -435,12 +465,14 @@ export function ResearchAnalysisView({
   planHypotheses,
   onChange,
   error,
+  onFieldFocus,
 }: {
   analysis: ResearchAnalysisData
   materials: MaterialOut[]
   planHypotheses: Hypothesis[]
   onChange: (next: ResearchAnalysisData) => void
   error?: string
+  onFieldFocus?: (field: string) => void
 }) {
   const [sizeError, setSizeError] = useState('')
   const availableCodes = materials.map(item => item.code)
@@ -506,11 +538,12 @@ export function ResearchAnalysisView({
           maxLength={4000}
           placeholder="Сформулируйте главный вывод по собранным материалам…"
           value={analysis.summary}
+          onFocus={() => onFieldFocus?.('summary')}
           onChange={event => commit({ ...analysis, summary: event.target.value })}
         />
       </section>
 
-      <section className="research-section">
+      <section className="research-section" onFocus={() => onFieldFocus?.('findings')}>
         <header>
           <h2>Выводы с опорой на источники ({analysis.findings.length})</h2>
           <IconButton
@@ -604,7 +637,7 @@ export function ResearchAnalysisView({
         )}
       </section>
 
-      <section className="research-section">
+      <section className="research-section" onFocus={() => onFieldFocus?.('hypothesis_verdicts')}>
         <header>
           <h2>Вердикты по гипотезам</h2>
           <div className="research-verdict-actions">
@@ -709,7 +742,7 @@ export function ResearchAnalysisView({
         )}
       </section>
 
-      <section className="research-section">
+      <section className="research-section" onFocus={() => onFieldFocus?.('next_actions')}>
         <header>
           <h2>Следующие шаги</h2>
           <IconButton

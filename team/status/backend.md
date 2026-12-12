@@ -373,3 +373,18 @@
   - `0` миграций БД, `0` правок [`contracts/openapi.json`](../../contracts/openapi.json) и `backend/data/prompts/*`.
 - Нужно от других: **`@salkaroo` (`ai`)** — на следующем проходе по `backend/data/prompts/research_plan-v2.txt` перевести чтение ИКР с `get_artifact("ikr")` на серверный `confirmed_ikr` (`null` при неподтверждённом ИКР) для снижения частоты `repair_triggered` на `E02`.
 - Дальше: влив PR `dev/backend -> main` (`confirmed_ikr`) → Шаг `2.4` до `14.12`.
+
+## 2026-12-12 (dev/fullstack: доработка требований 1 и 5) — dev/fullstack — Agent: antigravity (оператор: @denis)
+- Сделано: по аудиту Codex `gpt-6.3-astra` и правкам `gpt-6.2-sol` доработан AI-контур. `AgentRunner` проверяет `DRAFT_REQUIRED` и `DRAFT_TARGET_FIELD_MISMATCH` с узким repair; repair цитат получает короткий дословный фрагмент источника (проверка цитат осталась строгой); в `research_analysis` берутся только проведённые материалы с текстом; в историю ходов добавлен тег `[mode=...]` при смене режима; парсер принимает ровно одну лишнюю `}` после валидного JSON (так отвечал live GigaChat). Обновлены `system-v2.1.txt`, `ikr-v2.txt`, `research_analysis-v2.txt`, `json-first-v2.json`.
+- Проверки: `ruff` и `mypy --strict` без ошибок, `pytest` 192/192, mock-evals 10/10. Live `GigaChat-2-Pro` через API: ИКР (`level_1_self_service`), анализ по `M01` и по `R02` вернули `200` с черновиком и цитатой с первой попытки.
+- Изменены контракты/решения: `contracts/openapi.json` и миграции не менялись.
+- Нужно от других: `@ai` — просмотреть добавленные примеры в промптах `ikr-v2.txt` и `research_analysis-v2.txt`.
+- Дальше: ручная проверка UI на live GigaChat, затем пилот.
+
+## 2026-12-12 (dev/fullstack: мультипроектный live-прогон GigaChat и фикс repair `reply` в `team_review`) — dev/fullstack — Agent: antigravity (оператор: @denis)
+- Сделано:
+  - при мультипроектном стресс-прогоне live `GigaChat` (`«Сканер подписок»` + новый проект `«Тест стабильности GigaChat»`) выявлено падение `502 LLM_INVALID_JSON` (`string_too_short` по полю `reply`) в режиме `team_review`;
+  - через Codex (`gpt-6.2-sol`) обновлены [runner.py](../../backend/app/agent/runner.py) (явное требование непустого корневого `reply` 1–2 предложения в `_build_safe_repair_message` при `schema_validation_error`), промпты [team_review-v2.txt](../../backend/data/prompts/team_review-v2.txt) и [sprint-v2.txt](../../backend/data/prompts/sprint-v2.txt), а также добавлен unit-тест `test_team_review_repairs_empty_reply` в [test_agent_harness.py](../../backend/tests/test_agent_harness.py).
+- Проверки: `ruff format --check` (99), `ruff check`, `mypy` (66), `pytest` `193/193`, `scripts/run_evals.py --provider mock` `10/10 PASS`. В повторном мультипроектном live-прогоне `GigaChat`: Проект 1 (`ikr level_1`, `research_analysis M01` + `apply`, `smarter specific`, `canvas problem`) — 4/4 `200`; Проект 2 (`ikr level_2` + `apply`, `team_review` — `200`, `research_analysis R01` прошёл в первом прогоне с `apply -> 200`, во втором дал стохастический `502 EVIDENCE_QUOTE_MISMATCH` при строгом сохранении дословности цитат).
+- Изменены контракты/решения: `contracts/openapi.json` и миграции не менялись.
+- Дальше: push/PR `dev/fullstack -> main` по команде, выкладка `deploy/` на VPS и пилот на 3 командах 5–7 чел. (`14–18.12`).

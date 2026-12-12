@@ -413,6 +413,36 @@
         },
         "evidence_quotes": []
       }
+    },
+    {
+      "id": "T10",
+      "optional": false,
+      "input": {
+        "mode": "research_analysis",
+        "active_field": "findings",
+        "project": {"id": "prj_demo", "title": "Сканер подписок", "description": "Учебный проект."},
+        "current_artifact": {"version": 1, "data": {}},
+        "related_artifacts_summary": {},
+        "history": [],
+        "materials_text": "R01: Я узнала о продлении только после списания.",
+        "user_message": "Подготовь черновик выводов по R01."
+      },
+      "expected_example": {
+        "mode": "research_analysis",
+        "reply": "По интервью R01 предлагаю зафиксировать один вывод.",
+        "questions": [],
+        "quick_replies": ["Добавить вердикты по гипотезам"],
+        "cited_source_ids": ["R01"],
+        "evidence_quotes": [{"source_id": "R01", "quote": "Я узнала о продлении только после списания."}],
+        "draft": {
+          "artifact_type": "research_analysis",
+          "scope": "field",
+          "target_field": "findings",
+          "target_label": "Выводы",
+          "summary": "Вывод по проведённому интервью",
+          "patch": {"findings": [{"id": "fnd_01", "text": "Респондентка заметила продление после списания.", "cited_source_ids": ["R01"]}]}
+        }
+      }
     }
   ]
 }
