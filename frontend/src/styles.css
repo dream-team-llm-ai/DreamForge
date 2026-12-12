@@ -108,8 +108,9 @@ h1, h2 { text-wrap: balance; }
 
 .registration-main {
   display: grid;
-  place-items: center;
-  padding: 24px;
+  justify-items: center;
+  align-items: start;
+  padding: clamp(48px, 14vh, 148px) 24px 32px;
 }
 
 .registration-content { width: min(100%, 400px); padding-top: 28px; }
@@ -286,7 +287,13 @@ h1, h2 { text-wrap: balance; }
 .project-header--workspace { justify-content: flex-end; border-bottom: 0; }
 .project-header--workspace .project-profile { font-size: 12.339px; font-weight: 500; color: #475569; }
 .project-header--workspace .project-avatar { color: var(--accent); font-size: 11.511px; font-weight: 600; }
-.project-main { display: grid; flex: 1; place-items: center; padding: 32px 24px; }
+.project-main {
+  display: grid;
+  flex: 1;
+  justify-items: center;
+  align-items: start;
+  padding: clamp(32px, 10vh, 112px) 24px 32px;
+}
 
 .project-layout {
   display: grid;
@@ -494,4 +501,15 @@ h1, h2 { text-wrap: balance; }
 a.projects-item,
 .projects-actions a.primary-button {
   text-decoration: none;
+}
+.form-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.form-fieldset--stack {
+  display: grid;
+  gap: inherit;
 }

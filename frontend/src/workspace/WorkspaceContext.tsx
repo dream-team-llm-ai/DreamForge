@@ -14,6 +14,7 @@ import {
 } from 'react'
 import type { Profile } from '../api/account'
 import { backlogApi, type BacklogFilters } from '../api/backlog'
+import { ApiError, errorMessage } from '../api/client'
 import { projectApi, type Project } from '../api/projects'
 import type {
   AgentBriefOut,
@@ -38,7 +39,7 @@ import type {
   TrainerMode,
 } from '../api/types'
 import type { Ikr as IkrValue, ResearchPlan, SmarterDraft } from '../api/artifacts'
-import type { Dialog } from '../api/trainer'
+import type { Dialog, DraftOperation } from '../api/trainer'
 import type { ResearchSubtab } from './Research'
 import type { SprintsSubtab } from './Sprints'
 import type { PromptId } from './Trainer'
@@ -124,7 +125,7 @@ export interface WorkspaceState {
   draft: string
   materialIds: string[]
   draftErrors: Record<string, string>
-  applyingDrafts: ReadonlySet<string>
+  draftOperations: ReadonlyMap<string, DraftOperation>
   applyingModules: ReadonlySet<string>
   pendingDialog: string | undefined
   chatError: string
@@ -148,7 +149,7 @@ export interface WorkspaceActions {
   openTool: (tool: ToolId, panel?: PanelId, section?: StageId) => void
   openTheory: (panel?: PanelId) => void
   toggleMenu: (panel: PanelId, anchor?: HTMLButtonElement) => void
-  closeHistory: () => void
+  closeHistory: (restoreFocus: boolean) => void
   resizePanels: (event: PointerEvent<HTMLDivElement>) => void
   finishResize: () => void
   allowDrop: (event: DragEvent) => void
@@ -293,6 +294,7 @@ export function WorkspaceProvider({
     unmountAbortRef,
     onProjectBacklogVersion,
     onSaved: notifySaved,
+    onBeforeLeaveProject: flushAllEditors,
     onLeaveProject: onProjects,
     onUnauthorized,
   })
@@ -334,10 +336,9 @@ export function WorkspaceProvider({
     onDraftApplied: notifySaved,
   })
 
-  const workspaceError = useWorkspaceSync({
+  const layoutSync = useWorkspaceSync({
     projectId,
-    initialRevision: initialWorkspace.revision,
-    initialTrainerSeenTools: initialData.workspace.state.trainer_seen_tools ?? [],
+    initialWorkspace: initialData.workspace,
     initialTheorySeenTools: initialData.preferences.theory_seen_tools ?? [],
     layout: layoutState.layout,
     split: layoutState.split,
@@ -349,6 +350,56 @@ export function WorkspaceProvider({
     activeSprintId: planning.activeSprintId,
     enqueue,
   })
+
+  const [navigationError, setNavigationError] = useState('')
+  const workspaceError = navigationError || layoutSync.workspaceError
+  const leavingRef = useRef(false)
+  const hasUnsaved = () => artifacts.hasUnsavedArtifacts() || planning.sprintEditor.hasUnsaved() ||
+    planning.hasUnsavedReviews() || layoutSync.hasUnsaved()
+  const hasUnsavedRef = useRef(hasUnsaved)
+  hasUnsavedRef.current = hasUnsaved
+
+  useEffect(() => {
+    function confirmUnload(event: BeforeUnloadEvent) {
+      if (!hasUnsavedRef.current()) return
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener('beforeunload', confirmUnload)
+    return () => window.removeEventListener('beforeunload', confirmUnload)
+  }, [])
+
+  async function flushAllEditors() {
+    do {
+      const results = await Promise.allSettled([
+        artifacts.flushArtifacts(),
+        planning.sprintEditor.flush(),
+        planning.flushReviews(),
+        layoutSync.flush(),
+      ])
+      const failed = results.find(result => result.status === 'rejected')
+      if (failed) throw failed.reason
+    } while (hasUnsaved())
+  }
+
+  function guardNavigation<Args extends unknown[]>(action?: (...args: Args) => void) {
+    if (!action) return undefined
+    return async (...args: Args) => {
+      if (leavingRef.current) return
+      leavingRef.current = true
+      setNavigationError('')
+      try {
+        await flushAllEditors()
+        if (mountedRef.current) action(...args)
+      } catch (error) {
+        if (mountedRef.current && !(error instanceof ApiError && error.status === 401)) {
+          setNavigationError(errorMessage(error, 'Не удалось сохранить изменения перед выходом из проекта.'))
+        }
+      } finally {
+        leavingRef.current = false
+      }
+    }
+  }
 
   const didMountOverviewRef = useRef(false)
   useEffect(() => {
@@ -376,19 +427,30 @@ export function WorkspaceProvider({
 
   const createBacklogItem = useCallback(
     (data: BacklogItemCreate) =>
-      planning.mutateBacklog(() => backlogApi.create(projectId, data)),
+      planning.mutateBacklog(() => backlogApi.create(projectId, data), (item, previous) => ({
+        ...previous,
+        items: previous.items.some(row => row.id === item.id) ? previous.items : [...previous.items, item],
+      })),
     [planning.mutateBacklog, projectId],
   )
 
   const updateBacklogItem = useCallback(
     (id: string, data: BacklogItemUpdate) =>
-      planning.mutateBacklog(() => backlogApi.update(projectId, id, data)),
+      planning.mutateBacklog(() => backlogApi.update(projectId, id, data), (item, previous) => ({
+        ...previous,
+        items: previous.items.some(row => row.id === id)
+          ? previous.items.map(row => row.id === id && row.version <= item.version ? item : row)
+          : [...previous.items, item],
+      })),
     [planning.mutateBacklog, projectId],
   )
 
   const deleteBacklogItem = useCallback(
     (id: string) =>
-      planning.mutateBacklog(() => backlogApi.remove(projectId, id)),
+      planning.mutateBacklog(() => backlogApi.remove(projectId, id), (_, previous) => ({
+        ...previous,
+        items: previous.items.filter(item => item.id !== id),
+      })),
     [planning.mutateBacklog, projectId],
   )
 
@@ -397,6 +459,7 @@ export function WorkspaceProvider({
       await planning.mutateBacklog(
         () => backlogApi.reorder(projectId, request),
         list => list,
+        true,
       )
     },
     [planning.mutateBacklog, projectId],
@@ -452,19 +515,19 @@ export function WorkspaceProvider({
         draft: trainer.draft,
         materialIds: trainer.materialIds,
         draftErrors: trainer.draftErrors,
-        applyingDrafts: trainer.applyingDrafts,
+        draftOperations: trainer.draftOperations,
         applyingModules: trainer.applyingModules,
         pendingDialog: trainer.pendingDialog,
         chatError: trainer.chatError,
         chatStatusNotice: trainer.chatStatusNotice,
       },
       actions: {
-        onProjects,
-        onLogout,
+        onProjects: guardNavigation(onProjects),
+        onLogout: guardNavigation(onLogout),
         onProfileChange,
         onAccountDeleted,
-        onSelectProject,
-        onCreateProject,
+        onSelectProject: guardNavigation(onSelectProject),
+        onCreateProject: guardNavigation(onCreateProject),
         dispatchLayout: layoutState.dispatch,
         setCollapsed: layoutState.setCollapsed,
         setSplit: layoutState.setSplit,

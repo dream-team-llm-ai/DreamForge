@@ -184,7 +184,12 @@ export function Sprints({
           </div>
         )}
         {error && <p className="field-error" role="alert">{error}</p>}
-        <p className="sprints-empty-tasks">Спринтов пока нет. Создайте первый спринт для планирования.</p>
+        <div className="sprints-empty-state">
+          <p>Спринтов пока нет. Создайте первый спринт, чтобы задать цель, оценить доступность команды и набрать задачи из бэклога.</p>
+          <button type="button" className="sprints-primary-btn" disabled={creating} onClick={handleCreateSprint}>
+            + Новый спринт
+          </button>
+        </div>
       </div>
     )
   }

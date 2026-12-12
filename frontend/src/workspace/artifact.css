@@ -75,7 +75,7 @@
 .ikr-funnel [draggable="true"] { cursor: grab; }
 .ikr-funnel .ikr-funnel-dragged { opacity: 0.6; }
 .trainer--context { padding-bottom: 10.8px; }
-.trainer--context .trainer-composer { height: 41.4px; }
+.trainer--context .trainer-composer { min-height: 41.4px; }
 .trainer--context .trainer-messages { font-size: 12.6px; line-height: 18.9px; }
 .trainer-context-prompts { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10.8px; }
 .trainer-context-prompts button {

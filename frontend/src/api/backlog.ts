@@ -54,12 +54,18 @@ export const DEFAULT_BACKLOG_FILTERS: BacklogFilters = {
   executor: '',
 }
 
+export const MAX_BACKLOG_QUERY_LENGTH = 200
+
+export function normalizeBacklogQuery(query: string): string {
+  return query.trim().slice(0, MAX_BACKLOG_QUERY_LENGTH).trimEnd()
+}
+
 /** Фильтрует список задач бэклога по текстовому запросу и параметрам. */
 export function filterBacklogItems(
   items: readonly BacklogItemOut[],
   filters: Partial<BacklogFilters>,
 ): BacklogItemOut[] {
-  const query = (filters.search ?? '').trim().toLowerCase()
+  const query = normalizeBacklogQuery(filters.search ?? '').toLowerCase()
   return items.filter(item => {
     if (filters.item_type && item.item_type !== filters.item_type) return false
     if (filters.priority && item.priority !== filters.priority) return false
@@ -163,7 +169,7 @@ export const backlogApi = {
   /** Загружает список задач бэклога (с опциональной серверной фильтрацией) и backlog_version. */
   list(projectId: string, options?: BacklogListOptions): Promise<BacklogListResponse> {
     const params = new URLSearchParams()
-    const query = options?.q?.trim()
+    const query = normalizeBacklogQuery(options?.q ?? '')
     if (query) params.set('q', query)
     if (options?.type) params.set('type', options.type)
     if (options?.priority) params.set('priority', options.priority)

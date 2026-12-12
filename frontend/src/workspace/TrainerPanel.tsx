@@ -1,3 +1,4 @@
+import { useRef } from 'react'
 import { IconButton } from './Icon'
 import { Trainer } from './Trainer'
 import { useWorkspaceContext } from './WorkspaceContext'
@@ -14,15 +15,31 @@ export function TrainerPanel() {
     materials,
     materialIds,
     draftErrors,
-    applyingDrafts,
+    draftOperations,
     pendingDialog,
     chatStatusNotice,
     trainerMode,
     chatError,
   } = state
+  const historyRef = useRef<HTMLElement>(null)
+
+  function closeHistory() {
+    const focused = document.activeElement
+    actions.closeHistory(
+      focused === meta.historyClose.current || Boolean(historyRef.current?.contains(focused)),
+    )
+  }
 
   return (
-    <div className={historyOpen ? 'trainer-region trainer-region--with-history' : 'trainer-region'}>
+    <div
+      className={historyOpen ? 'trainer-region trainer-region--with-history' : 'trainer-region'}
+      onKeyDown={event => {
+        if (!historyOpen || event.defaultPrevented || event.key !== 'Escape') return
+        event.preventDefault()
+        event.stopPropagation()
+        closeHistory()
+      }}
+    >
       {historyOpen ? (
         <button
           ref={meta.historyClose}
@@ -31,7 +48,7 @@ export function TrainerPanel() {
           aria-label="Закрыть историю"
           aria-expanded="true"
           aria-controls="trainer-history"
-          onClick={actions.closeHistory}
+          onClick={closeHistory}
         >
           ‹
         </button>
@@ -53,12 +70,10 @@ export function TrainerPanel() {
       )}
       <div className="trainer-history-drawer" inert={!historyOpen}>
         <aside
+          ref={historyRef}
           className="trainer-history"
           id="trainer-history"
           aria-labelledby="trainer-history-title"
-          onKeyDown={event => {
-            if (event.key === 'Escape') actions.closeHistory()
-          }}
         >
           <header className="trainer-history-header">
             <h2 id="trainer-history-title">Диалоги</h2>
@@ -91,7 +106,7 @@ export function TrainerPanel() {
           materials={materials}
           materialIds={materialIds}
           draftErrors={draftErrors}
-          applyingDrafts={applyingDrafts}
+          draftOperations={draftOperations}
           busy={Boolean(pendingDialog)}
           statusNotice={chatStatusNotice}
           mode={trainerMode}

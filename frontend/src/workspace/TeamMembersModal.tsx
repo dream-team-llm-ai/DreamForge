@@ -136,7 +136,7 @@ export function TeamMembersModal({
             aria-label="Email участника"
             aria-invalid={Boolean(formError)}
             aria-describedby={formError ? 'team-form-error' : undefined}
-            placeholder="teammate@urfu.ru"
+            placeholder="name@university.ru"
             disabled={atLimit || busy}
             value={email}
             onChange={event => {

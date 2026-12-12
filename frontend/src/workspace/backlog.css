@@ -680,7 +680,7 @@ dialog.backlog-dialog[open]::backdrop {
 
   .backlog-table th:nth-child(5),
   .backlog-table td:nth-child(5) {
-    width: 104px;
+    width: 110px;
   }
 
   .backlog-table th:nth-child(6),
@@ -689,11 +689,70 @@ dialog.backlog-dialog[open]::backdrop {
   }
 }
 
-@container (max-width: 620px) {
+@container (max-width: 680px) {
   .artifact.backlog {
     padding: 14px 12px;
   }
 
+  .backlog-table {
+    min-width: 0;
+    display: block;
+  }
+
+  .backlog-table thead {
+    display: none;
+  }
+
+  .backlog-table tbody {
+    display: grid;
+    gap: 8px;
+    padding: 8px;
+  }
+
+  .backlog-table tr.backlog-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+  }
+
+  .backlog-table tr.backlog-row--selected {
+    background: #eef2ff;
+  }
+
+  .backlog-table td {
+    width: auto !important;
+    padding: 0;
+    border-bottom: 0;
+  }
+
+  .backlog-table td:first-child {
+    flex: 1 1 100%;
+  }
+
+  .backlog-table td:nth-child(5) {
+    flex: 1 1 100%;
+  }
+
+  .backlog-assignee-cell {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .backlog-table td:last-child {
+    flex: 1 1 100%;
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+  }
+}
+
+@container (max-width: 620px) {
   .backlog-search {
     width: 100%;
   }

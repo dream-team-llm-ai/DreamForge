@@ -60,6 +60,21 @@
 .research :is(th, td):nth-child(3) { width: 24%; }
 .research td { position: relative; height: 37px; border-top: 1px solid var(--border); }
 .research td:last-child input { padding-right: 16px; }
+.research-grid-empty {
+  margin: 0;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 17px;
+}
+.research-table-empty-row td {
+  height: auto;
+  padding: 10px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 17px;
+}
 .research-delete-task { position: absolute; top: 5px; right: 1px; }
 .trainer-proposal-details { display: grid; gap: 7px; margin: -3px 0 0; padding-top: 7px; border-top: 1px solid var(--border); }
 .trainer-proposal-details dt { color: var(--muted); font-size: 11.5px; }
@@ -70,7 +85,9 @@
   .artifact.research { padding-inline: 12px; }
   .research :is(th, td) { padding-inline: 5px; }
   .research td { overflow-wrap: anywhere; }
-  .research th { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .research th { white-space: normal; overflow-wrap: anywhere; font-size: 11px; line-height: 14px; padding-block: 6px; }
+  .research :is(th, td):nth-child(2) { width: 20%; }
+  .research :is(th, td):nth-child(3) { width: 41%; }
   .research-hypothesis-details:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
 }
 

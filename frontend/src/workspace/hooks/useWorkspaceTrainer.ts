@@ -6,6 +6,7 @@ import {
   sendTurnWithRecovery,
   trainerApi,
   type Dialog,
+  type DraftOperation,
   type Message,
 } from '../../api/trainer'
 import type {
@@ -69,6 +70,20 @@ function updateDraftInDialog(
     }
   })
   return changed ? { ...dialog, messages } : dialog
+}
+
+function mergeDialogDetail(detail: DialogDetailOut, previous?: Dialog): Dialog {
+  const view = dialogDetailToView(detail)
+  for (const message of previous?.messages ?? []) {
+    const draft = message.draft
+    if (!draft || draft.status === 'pending') continue
+    const fresh = view.messages.find(row => row.draft?.id === draft.id)
+    if (fresh?.draft?.status === 'pending') {
+      fresh.draft = { ...fresh.draft, status: draft.status }
+      fresh.applied_rationale = message.applied_rationale
+    }
+  }
+  return view
 }
 
 function draftPanelModule(draftItem: DraftOut): string {
@@ -145,11 +160,20 @@ export function useWorkspaceTrainer(params: {
   const [draft, setDraft] = useState('')
   const [materialIds, setMaterialIds] = useState<string[]>([])
   const [draftErrors, setDraftErrors] = useState<Record<string, string>>({})
-  const [applyingDrafts, setApplyingDrafts] = useState<ReadonlySet<string>>(new Set())
+  const [draftOperations, setDraftOperations] = useState<ReadonlyMap<string, DraftOperation>>(new Map())
   const [applyingModules, setApplyingModules] = useState<ReadonlySet<string>>(new Set())
-  const draftLocks = useRef(new Set<string>())
+  const draftLocks = useRef(new Map<string, DraftOperation>())
   const moduleLocks = useRef(new Set<string>())
   const sendLock = useRef(false)
+  const sendSeqRef = useRef(0)
+  const sendingDialogRef = useRef<string | undefined>(undefined)
+  const pendingClientMessageIdRef = useRef(new Map<string, { id: string; accepted: boolean; seq: number }>())
+  const cacheGeneration = useRef(new Map<string, number>())
+  const invalidateDialog = useCallback((id: string) => {
+    const generation = (cacheGeneration.current.get(id) ?? 0) + 1
+    cacheGeneration.current.set(id, generation)
+    return generation
+  }, [])
   const sendAbortRef = useRef<AbortController | null>(null)
   const [pendingDialog, setPendingDialog] = useState<string>()
   const [chatError, setChatError] = useState('')
@@ -170,46 +194,58 @@ export function useWorkspaceTrainer(params: {
   const displayedDialogId = pendingDialog ?? trainerDialogSummary?.id
   const trainerDialog = displayedDialogId ? dialogCache[displayedDialogId] : undefined
 
-  // Ленивая догрузка выбранного диалога и дожимание run_status === 'running'
-  const hasCachedActiveDialog = Boolean(displayedDialogId && dialogCache[displayedDialogId])
+  const targetId = trainerDialogSummary?.id
+  const cachedDialogs = useRef(dialogCache)
+  cachedDialogs.current = dialogCache
   useEffect(() => {
-    const targetId = trainerDialogSummary?.id
-    if (!targetId || hasCachedActiveDialog || !persistedDialogIdsRef.current.has(targetId)) return
-
+    if (!targetId || cachedDialogs.current[targetId] || sendingDialogRef.current === targetId) return
     const controller = new AbortController()
-    void (async () => {
-      try {
-        let detail = await trainerApi.getDialog(projectId, targetId, controller.signal)
-        if (controller.signal.aborted) return
-        setDialogCache(current => ({ ...current, [detail.id]: dialogDetailToView(detail) }))
-
-        const lastTurn = detail.turns.at(-1)
-        if (lastTurn?.run_status === 'running') {
-          setChatStatusNotice('ИИ-тренер завершает ответ…')
-          detail = await pollDialogUntilSettled(
-            projectId,
-            targetId,
-            lastTurn.user_message.client_message_id,
-            { signal: controller.signal },
-          )
-          if (controller.signal.aborted) return
-          setDialogCache(current => ({ ...current, [detail.id]: dialogDetailToView(detail) }))
-          setChatStatusNotice('')
-        }
-      } catch (error) {
-        if (controller.signal.aborted) return
-        setChatStatusNotice('')
-        if (error instanceof ApiError && error.status === 401) return
-        setChatError(errorMessage(error, 'Не удалось загрузить историю диалога.'))
-      }
-    })()
-
+    const generation = invalidateDialog(targetId)
+    void trainerApi.getDialog(projectId, targetId, controller.signal).then(detail => {
+      if (controller.signal.aborted || cacheGeneration.current.get(targetId) !== generation) return
+      setDialogCache(current => ({ ...current, [detail.id]: dialogDetailToView(detail) }))
+    }).catch(error => {
+      if (controller.signal.aborted || cacheGeneration.current.get(targetId) !== generation) return
+      if (error instanceof ApiError && error.status === 401) return
+      setChatError(errorMessage(error, 'Не удалось загрузить историю диалога.'))
+    })
     return () => controller.abort()
-  }, [projectId, trainerDialogSummary?.id, hasCachedActiveDialog])
+  }, [invalidateDialog, projectId, targetId, pendingDialog])
+
+  const lastUserMessage = trainerDialog?.messages.filter(message => message.role === 'user').at(-1)
+  const runningMessageId = lastUserMessage?.run_status === 'running'
+    ? lastUserMessage.client_message_id
+    : undefined
+  useEffect(() => {
+    if (!displayedDialogId || !runningMessageId || pendingDialog) return
+    const controller = new AbortController()
+    const seq = sendSeqRef.current
+    setChatStatusNotice('ИИ-тренер завершает ответ…')
+    void pollDialogUntilSettled(projectId, displayedDialogId, runningMessageId, {
+      signal: controller.signal,
+      requireExactMatch: true,
+    }).then(detail => {
+      if (controller.signal.aborted || sendSeqRef.current !== seq) return
+      invalidateDialog(displayedDialogId)
+      setDialogCache(current => ({ ...current, [detail.id]: mergeDialogDetail(detail, current[detail.id]) }))
+    }).catch(error => {
+      if (controller.signal.aborted || sendSeqRef.current !== seq) return
+      if (error instanceof ApiError && error.status === 401) return
+      setChatError(errorMessage(error, 'Не удалось загрузить историю диалога.'))
+    }).finally(() => {
+      if (!controller.signal.aborted) setChatStatusNotice('')
+    })
+    return () => {
+      controller.abort()
+      if (!sendLock.current) setChatStatusNotice('')
+    }
+  }, [displayedDialogId, invalidateDialog, pendingDialog, projectId, runningMessageId])
 
   const selectDialog = useCallback(
     (id?: string) => {
       if (sendLock.current) {
+        sendSeqRef.current += 1
+        sendingDialogRef.current = undefined
         sendAbortRef.current?.abort()
         sendAbortRef.current = null
         sendLock.current = false
@@ -244,7 +280,16 @@ export function useWorkspaceTrainer(params: {
           : (pendingNewDialogIdRef.current ??= crypto.randomUUID())
 
       const sentMaterialIds = [...materialIds]
-      const clientMessageId = crypto.randomUUID()
+      const key = JSON.stringify([targetDialogId, content, trainerMode,
+        trainerMode === 'smarter' ? activeField : null,
+        trainerMode === 'sprint' ? targetSprintId : null,
+        sentMaterialIds])
+      const seq = ++sendSeqRef.current
+      const pending = pendingClientMessageIdRef.current.get(key) ?? { id: crypto.randomUUID(), accepted: false, seq }
+      pending.seq = seq
+      pendingClientMessageIdRef.current.set(key, pending)
+      const clientMessageId = pending.id
+      invalidateDialog(targetDialogId)
 
       const basePayload: SendMessageRequest = {
         client_message_id: clientMessageId,
@@ -285,7 +330,7 @@ export function useWorkspaceTrainer(params: {
           ...current,
           [targetDialogId]: {
             ...existing,
-            messages: [...existing.messages, optimisticMessage],
+            messages: [...existing.messages.filter(msg => msg.id !== clientMessageId), optimisticMessage],
           },
         }
       })
@@ -295,29 +340,40 @@ export function useWorkspaceTrainer(params: {
       sendAbortRef.current = controller
 
       sendLock.current = true
+      sendingDialogRef.current = targetDialogId
       setPendingDialog(targetDialogId)
       setChatError('')
       setChatStatusNotice('')
 
       try {
-        const detail = await enqueue('send', () =>
-          sendTurnWithRecovery({
+        const detail = await enqueue('send', () => pending.accepted
+          ? trainerApi.getDialog(projectId, targetDialogId, controller.signal)
+          : sendTurnWithRecovery({
             projectId,
             dialogId: targetDialogId,
             isFirst,
             payload,
             signal: controller.signal,
+            onAccepted: () => {
+              pending.accepted = true
+              persistedDialogIdsRef.current.add(targetDialogId)
+            },
             onStatus: message => {
               if (!controller.signal.aborted) setChatStatusNotice(message)
             },
           }),
         )
-        if (controller.signal.aborted) return
-
-        const view = dialogDetailToView(detail)
-        setDialogCache(current => ({ ...current, [detail.id]: view }))
+        if (controller.signal.aborted || seq !== sendSeqRef.current) return
+        invalidateDialog(targetDialogId)
+        const matchingTurn = (detail.turns ?? []).find(turn => turn.user_message.client_message_id === clientMessageId)
+        if (!matchingTurn) {
+          throw new ApiError(0, 'INTERNAL_ERROR', 'Сообщение пока не появилось в истории. Повторите загрузку.')
+        }
+        if (matchingTurn.run_status === 'failed') pending.accepted = false
+        else pendingClientMessageIdRef.current.delete(key)
+        setDialogCache(current => ({ ...current, [detail.id]: mergeDialogDetail(detail, current[detail.id]) }))
         persistedDialogIdsRef.current.add(detail.id)
-        if (isFirst) pendingNewDialogIdRef.current = null
+        if (pendingNewDialogIdRef.current === targetDialogId) pendingNewDialogIdRef.current = null
 
         const nowIso = new Date().toISOString()
         setDialogs(current => {
@@ -351,6 +407,10 @@ export function useWorkspaceTrainer(params: {
           }
           return { ...previous, [resolvedScope]: detail.id }
         })
+        if (matchingTurn.run_status === 'failed') {
+          setChatError('ИИ-тренер не смог завершить ответ. Попробуйте отправить сообщение ещё раз.')
+          return
+        }
         setDraft(previous => (previous === text ? '' : previous))
         setMaterialIds(previous =>
           previous.length === sentMaterialIds.length &&
@@ -358,36 +418,34 @@ export function useWorkspaceTrainer(params: {
             ? []
             : previous,
         )
-
-        const matchingTurn =
-          detail.turns.find(turn => turn.user_message.client_message_id === clientMessageId) ??
-          detail.turns.at(-1)
-        if (matchingTurn?.run_status === 'failed') {
-          setChatError('ИИ-тренер не смог завершить ответ. Попробуйте отправить сообщение ещё раз.')
-        }
       } catch (error) {
-        if (controller.signal.aborted) return
-        setDialogCache(current => {
-          const existing = current[targetDialogId]
-          if (!existing) return current
-          const remaining = existing.messages.filter(msg => msg.id !== clientMessageId)
-          if (remaining.length === 0 && !persistedDialogIdsRef.current.has(targetDialogId)) {
-            const next = { ...current }
-            delete next[targetDialogId]
-            return next
-          }
-          return { ...current, [targetDialogId]: { ...existing, messages: remaining } }
-        })
+        if (controller.signal.aborted || seq !== sendSeqRef.current) return
         setChatError(
           error instanceof ApiError && error.code === 'LLM_CONTEXT_TOO_LARGE'
             ? 'Контекст слишком велик для модели. Уменьшите текст сообщения или открепите часть материалов.'
             : errorMessage(error, 'Не удалось получить ответ. Отправьте сообщение ещё раз.'),
         )
       } finally {
-        sendLock.current = false
-        if (sendAbortRef.current === controller) sendAbortRef.current = null
-        setPendingDialog(undefined)
-        setChatStatusNotice('')
+        if (pendingClientMessageIdRef.current.get(key) === pending && pending.seq === seq) {
+          setDialogCache(current => {
+            const existing = current[targetDialogId]
+            if (!existing || pending.seq !== seq) return current
+            const remaining = existing.messages.filter(msg => msg.id !== clientMessageId)
+            if (remaining.length === 0 && !persistedDialogIdsRef.current.has(targetDialogId)) {
+              const next = { ...current }
+              delete next[targetDialogId]
+              return next
+            }
+            return { ...current, [targetDialogId]: { ...existing, messages: remaining } }
+          })
+        }
+        if (seq === sendSeqRef.current && sendAbortRef.current === controller) {
+          sendingDialogRef.current = undefined
+          sendLock.current = false
+          sendAbortRef.current = null
+          setPendingDialog(undefined)
+          setChatStatusNotice('')
+        }
       }
     },
     [
@@ -395,6 +453,7 @@ export function useWorkspaceTrainer(params: {
       authorName,
       dialogScope,
       enqueue,
+      invalidateDialog,
       materialIds,
       projectId,
       savedSelection,
@@ -407,15 +466,17 @@ export function useWorkspaceTrainer(params: {
 
   const refreshDialogSilently = useCallback(
     async (dialogId: string): Promise<void> => {
+      if (sendingDialogRef.current === dialogId) return
+      const generation = invalidateDialog(dialogId)
       try {
         const fresh = await trainerApi.getDialog(projectId, dialogId, unmountAbortRef.current?.signal)
-        if (!mountedRef.current) return
+        if (!mountedRef.current || cacheGeneration.current.get(dialogId) !== generation) return
         setDialogCache(current => ({ ...current, [fresh.id]: dialogDetailToView(fresh) }))
       } catch {
         // Игнорируем ошибку фонового обновления диалога.
       }
     },
-    [mountedRef, projectId, unmountAbortRef],
+    [invalidateDialog, mountedRef, projectId, unmountAbortRef],
   )
 
   const applyDraft = useCallback(
@@ -424,9 +485,10 @@ export function useWorkspaceTrainer(params: {
       if (draftItem.status !== 'pending' || draftLocks.current.has(draftItem.id) || moduleLocks.current.has(mod)) {
         return
       }
-      draftLocks.current.add(draftItem.id)
+      invalidateDialog(dialogId)
+      draftLocks.current.set(draftItem.id, 'applying')
       moduleLocks.current.add(mod)
-      setApplyingDrafts(new Set(draftLocks.current))
+      setDraftOperations(new Map(draftLocks.current))
       setApplyingModules(new Set(moduleLocks.current))
       setDraftErrors(current => ({ ...current, [draftItem.id]: '' }))
 
@@ -438,6 +500,7 @@ export function useWorkspaceTrainer(params: {
         }
 
         const applied = await trainerApi.applyDraft(projectId, draftItem.id, rationale)
+        invalidateDialog(dialogId)
         setDialogCache(current => {
           const existing = current[dialogId]
           if (!existing) return current
@@ -466,7 +529,7 @@ export function useWorkspaceTrainer(params: {
       } finally {
         draftLocks.current.delete(draftItem.id)
         moduleLocks.current.delete(mod)
-        setApplyingDrafts(new Set(draftLocks.current))
+        setDraftOperations(new Map(draftLocks.current))
         setApplyingModules(new Set(moduleLocks.current))
       }
     },
@@ -474,6 +537,7 @@ export function useWorkspaceTrainer(params: {
       flushArtifact,
       flushReviews,
       flushSprints,
+      invalidateDialog,
       onDraftApplied,
       projectId,
       refreshDialogSilently,
@@ -490,14 +554,16 @@ export function useWorkspaceTrainer(params: {
       if (draftItem.status !== 'pending' || draftLocks.current.has(draftItem.id) || moduleLocks.current.has(mod)) {
         return
       }
-      draftLocks.current.add(draftItem.id)
+      invalidateDialog(dialogId)
+      draftLocks.current.set(draftItem.id, 'dismissing')
       moduleLocks.current.add(mod)
-      setApplyingDrafts(new Set(draftLocks.current))
+      setDraftOperations(new Map(draftLocks.current))
       setApplyingModules(new Set(moduleLocks.current))
       setDraftErrors(current => ({ ...current, [draftItem.id]: '' }))
 
       try {
         await trainerApi.dismissDraft(projectId, draftItem.id)
+        invalidateDialog(dialogId)
         setDialogCache(current => {
           const existing = current[dialogId]
           if (!existing) return current
@@ -515,11 +581,11 @@ export function useWorkspaceTrainer(params: {
       } finally {
         draftLocks.current.delete(draftItem.id)
         moduleLocks.current.delete(mod)
-        setApplyingDrafts(new Set(draftLocks.current))
+        setDraftOperations(new Map(draftLocks.current))
         setApplyingModules(new Set(moduleLocks.current))
       }
     },
-    [projectId, refreshDialogSilently],
+    [invalidateDialog, projectId, refreshDialogSilently],
   )
 
   return {
@@ -533,7 +599,7 @@ export function useWorkspaceTrainer(params: {
     materialIds,
     setMaterialIds,
     draftErrors,
-    applyingDrafts,
+    draftOperations,
     applyingModules,
     pendingDialog,
     chatError,

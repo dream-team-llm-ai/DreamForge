@@ -13,23 +13,27 @@ export const accountCapabilities = {
 /** HTTP-клиент аутентификации и профиля пользователя. */
 export const accountApi = {
   /** Регистрирует нового пользователя и сохраняет полученный JWT-токен. */
-  async register(payload: RegisterRequest): Promise<AuthTokenResponse> {
+  async register(payload: RegisterRequest, signal?: AbortSignal): Promise<AuthTokenResponse> {
     const response = await apiRequest<AuthTokenResponse>('/auth/register', {
       method: 'POST',
       auth: false,
       body: payload,
+      signal,
     })
+    signal?.throwIfAborted()
     setAccessToken(response.access_token)
     return response
   },
 
   /** Выполняет вход по email и паролю и сохраняет полученный JWT-токен. */
-  async login(payload: LoginRequest): Promise<AuthTokenResponse> {
+  async login(payload: LoginRequest, signal?: AbortSignal): Promise<AuthTokenResponse> {
     const response = await apiRequest<AuthTokenResponse>('/auth/login', {
       method: 'POST',
       auth: false,
       body: payload,
+      signal,
     })
+    signal?.throwIfAborted()
     setAccessToken(response.access_token)
     return response
   },

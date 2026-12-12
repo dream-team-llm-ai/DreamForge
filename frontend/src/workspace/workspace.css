@@ -218,6 +218,26 @@
 .workspace--collapsed .workspace-nav-item { width: 100%; justify-content: center; padding-inline: 0; }
 
 .workspace-main { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.workspace-error-banner {
+  flex: none;
+  margin: 6px 9px 0 8.1px;
+  padding: 8px 12px;
+  border: 1px solid #fecaca;
+  border-radius: 6px;
+  background: #fef2f2;
+  color: var(--danger);
+  font-size: 12.5px;
+  line-height: 17px;
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+@starting-style {
+  .workspace-error-banner {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
 .workspace-tab-limit {
   position: absolute;
   z-index: 3;
@@ -585,12 +605,19 @@
 .trainer-input:focus-visible { outline: 0; }
 .trainer-composer:focus-within { border-color: var(--accent); }
 .trainer-composer:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.trainer-attachments {
+  display: grid;
+  gap: 4px;
+  max-height: min(140px, 24dvh);
+  margin-bottom: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .trainer-attachment {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 6px;
   padding: 0 6px 0 10px;
   border-radius: 6px;
   background: var(--workspace-strip);
@@ -624,6 +651,8 @@
   .trainer-center { padding-bottom: 20px; }
   .trainer-start h1 { font-size: 21px; line-height: 26px; }
   .trainer-start > p { font-size: 13px; }
+  .trainer-composer { padding: 6px 10px; gap: 6px 8px; }
+  .trainer-material-select { max-width: 100%; }
 }
 
 @media (max-width: 760px) {

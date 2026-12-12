@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { DEFAULT_BACKLOG_FILTERS, backlogApi, type BacklogFilters, type BacklogListOptions } from '../../api/backlog'
+import { DEFAULT_BACKLOG_FILTERS, backlogApi, normalizeBacklogQuery, type BacklogFilters, type BacklogListOptions } from '../../api/backlog'
 import { ApiError, errorMessage } from '../../api/client'
 import { formatMemberError, membersApi } from '../../api/members'
 import { computeSprintCapacity, formatSprintError, sprintsApi } from '../../api/sprints'
 import { teamReviewsApi } from '../../api/teamReviews'
 import type {
-  BacklogItemOut,
   BacklogListResponse,
   ProjectMemberOut,
   SprintDetailOut,
@@ -67,15 +66,27 @@ function hasActiveFilters(filters: BacklogFilters): boolean {
   )
 }
 
-function toBacklogListOptions(filters: BacklogFilters, signal?: AbortSignal): BacklogListOptions {
+function toBacklogListOptions(filters: BacklogFilters): BacklogListOptions {
   return {
-    q: filters.search.trim() || undefined,
+    q: normalizeBacklogQuery(filters.search) || undefined,
     type: filters.item_type || undefined,
     priority: filters.priority || undefined,
     status: filters.status || undefined,
     executor: filters.executor || undefined,
-    signal,
   }
+}
+
+function mergeReviewList(
+  fresh: TeamReviewOut[],
+  confirmed: TeamReviewOut[],
+  pending: ReadonlyMap<string, TeamReviewOut>,
+  refreshedId?: string,
+): TeamReviewOut[] {
+  const merged = new Map(fresh.map(review => [review.id, review]))
+  for (const review of confirmed) {
+    if (review.id !== refreshedId && pending.has(review.id)) merged.set(review.id, review)
+  }
+  return [...merged.values()]
 }
 
 /** Управляет состоянием бэклога (с серверной фильтрацией), спринтов, встреч команды и участников. */
@@ -89,6 +100,7 @@ export function useWorkspacePlanning(params: {
   unmountAbortRef: RefObject<AbortController | null>
   onProjectBacklogVersion: (version: number) => void
   onSaved: () => void
+  onBeforeLeaveProject?: () => Promise<void>
   onLeaveProject?: () => void
   onUnauthorized?: () => void
 }) {
@@ -102,6 +114,7 @@ export function useWorkspacePlanning(params: {
     unmountAbortRef,
     onProjectBacklogVersion,
     onSaved,
+    onBeforeLeaveProject,
     onLeaveProject,
     onUnauthorized,
   } = params
@@ -109,18 +122,36 @@ export function useWorkspacePlanning(params: {
   // --- Бэклог с серверной фильтрацией ---
   const [backlogState, setBacklogState] = useState<BacklogListResponse>(initialData.backlog)
   const backlog = backlogState.items
-  const [backlogFilters, setBacklogFilters] = useState<BacklogFilters>(DEFAULT_BACKLOG_FILTERS)
+  const backlogRef = useRef(backlogState)
+  const [backlogFilters, setFilters] = useState<BacklogFilters>(DEFAULT_BACKLOG_FILTERS)
   const filtersRef = useRef(backlogFilters)
-  filtersRef.current = backlogFilters
   const prevSearchRef = useRef(backlogFilters.search)
-  const [filteredBacklogItems, setFilteredBacklogItems] = useState<BacklogItemOut[] | null>(null)
+  const filterKey = JSON.stringify(toBacklogListOptions(backlogFilters))
+  const [filteredBacklogItems, setFilteredBacklogItems] = useState<{
+    key: string
+    result: BacklogListResponse
+  } | null>(null)
   const [backlogFilterStatus, setBacklogFilterStatus] = useState<'idle' | 'loading'>('idle')
   const [backlogError, setBacklogError] = useState('')
   const filterAbortRef = useRef<AbortController | null>(null)
   const filterReqIdRef = useRef(0)
 
+  const setBacklogFilters = useCallback((filters: BacklogFilters) => {
+    const next = { ...filters }
+    filterAbortRef.current?.abort()
+    filterAbortRef.current = null
+    filterReqIdRef.current += 1
+    filtersRef.current = next
+    setFilteredBacklogItems(null)
+    setBacklogFilterStatus(hasActiveFilters(filters) ? 'loading' : 'idle')
+    setBacklogError('')
+    setFilters(next)
+  }, [])
+
   const updateBacklog = useCallback(
     (saved: BacklogListResponse) => {
+      if (saved.backlog_version < backlogRef.current.backlog_version) return
+      backlogRef.current = saved
       setBacklogState(saved)
       onProjectBacklogVersion(saved.backlog_version)
       setBacklogError('')
@@ -131,24 +162,24 @@ export function useWorkspacePlanning(params: {
   const fetchFilteredBacklog = useCallback(
     async (filters: BacklogFilters): Promise<void> => {
       filterAbortRef.current?.abort()
-      if (!hasActiveFilters(filters)) {
-        filterAbortRef.current = null
-        setFilteredBacklogItems(null)
-        setBacklogFilterStatus('idle')
-        return
-      }
-
+      const options = toBacklogListOptions(filters)
+      const key = JSON.stringify(options)
       const controller = new AbortController()
       filterAbortRef.current = controller
       const reqId = ++filterReqIdRef.current
       setBacklogFilterStatus('loading')
 
       try {
-        const res = await backlogApi.list(projectId, toBacklogListOptions(filters, controller.signal))
+        const res = await backlogApi.list(projectId, { ...options, signal: controller.signal })
         if (!mountedRef.current || controller.signal.aborted || reqId !== filterReqIdRef.current) return
-        setFilteredBacklogItems(res.items)
-        onProjectBacklogVersion(res.backlog_version)
-        setBacklogError('')
+        if (res.backlog_version < backlogRef.current.backlog_version) return
+        setFilteredBacklogItems({ key, result: res })
+        if (res.backlog_version > backlogRef.current.backlog_version) {
+          const full = await backlogApi.list(projectId, { signal: controller.signal })
+          if (!mountedRef.current || controller.signal.aborted || reqId !== filterReqIdRef.current) return
+          updateBacklog(full)
+          if (full.backlog_version > res.backlog_version) setFilteredBacklogItems(null)
+        }
       } catch (error) {
         if (!mountedRef.current || controller.signal.aborted || reqId !== filterReqIdRef.current) return
         if (error instanceof ApiError && error.status === 401) {
@@ -162,21 +193,15 @@ export function useWorkspacePlanning(params: {
         }
       }
     },
-    [mountedRef, onProjectBacklogVersion, onUnauthorized, projectId],
+    [mountedRef, onUnauthorized, projectId, updateBacklog],
   )
 
   useEffect(() => {
+    if (backlogFilters !== filtersRef.current) return
     const searchChanged = prevSearchRef.current !== backlogFilters.search
     prevSearchRef.current = backlogFilters.search
 
-    if (!hasActiveFilters(backlogFilters)) {
-      filterAbortRef.current?.abort()
-      filterAbortRef.current = null
-      filterReqIdRef.current += 1
-      setFilteredBacklogItems(null)
-      setBacklogFilterStatus('idle')
-      return
-    }
+    if (!hasActiveFilters(backlogFilters)) return
 
     const delayMs = searchChanged && backlogFilters.search.trim() ? 250 : 0
     if (delayMs === 0) {
@@ -186,7 +211,7 @@ export function useWorkspacePlanning(params: {
 
     setBacklogFilterStatus('loading')
     const timer = window.setTimeout(() => {
-      void fetchFilteredBacklog(backlogFilters)
+      if (backlogFilters === filtersRef.current) void fetchFilteredBacklog(backlogFilters)
     }, delayMs)
     return () => {
       window.clearTimeout(timer)
@@ -209,17 +234,28 @@ export function useWorkspacePlanning(params: {
   }, [fetchFilteredBacklog, mountedRef, projectId, unmountAbortRef, updateBacklog])
 
   const mutateBacklog = useCallback(
-    async <T>(mutation: () => Promise<T>, listAfter?: (res: T) => BacklogListResponse | null): Promise<T> => {
+    async <T>(mutation: () => Promise<T>, fallback: (result: T, previous: BacklogListResponse) => BacklogListResponse, returnsList = false): Promise<T> => {
       try {
         return await enqueue('backlog', async () => {
           const result = await mutation()
-          const nextList = listAfter?.(result) ?? (await backlogApi.list(projectId))
           if (!mountedRef.current) return result
-          updateBacklog(nextList)
-          if (hasActiveFilters(filtersRef.current)) {
-            await fetchFilteredBacklog(filtersRef.current)
-          }
+          filterAbortRef.current?.abort()
+          setFilteredBacklogItems(null)
+          updateBacklog(fallback(result, backlogRef.current))
           onSaved()
+
+          try {
+            if (!returnsList) {
+              const full = await backlogApi.list(projectId, { signal: unmountAbortRef.current?.signal })
+              if (!mountedRef.current) return result
+              updateBacklog(full)
+            }
+            if (hasActiveFilters(filtersRef.current)) await fetchFilteredBacklog(filtersRef.current)
+          } catch (error) {
+            if (mountedRef.current && !(error instanceof ApiError && error.status === 401)) {
+              setBacklogError('Изменение сохранено. Не удалось синхронизировать бэклог.')
+            }
+          }
           return result
         })
       } catch (error) {
@@ -236,7 +272,7 @@ export function useWorkspacePlanning(params: {
         throw error
       }
     },
-    [enqueue, fetchFilteredBacklog, mountedRef, onSaved, projectId, reloadBacklog, updateBacklog],
+    [enqueue, fetchFilteredBacklog, mountedRef, onSaved, projectId, reloadBacklog, unmountAbortRef, updateBacklog],
   )
 
   const loadAgentBrief = useCallback(
@@ -279,6 +315,7 @@ export function useWorkspacePlanning(params: {
   const removeMember = useCallback(
     async (id: string) => {
       await enqueue('members', async () => {
+        if (id === currentUserId) await onBeforeLeaveProject?.()
         await membersApi.removeMember(projectId, id)
         if (!mountedRef.current) return
         setMembers(current => current.filter(member => member.user_id !== id))
@@ -286,21 +323,25 @@ export function useWorkspacePlanning(params: {
         if (id === currentUserId) onLeaveProject?.()
       })
     },
-    [currentUserId, enqueue, mountedRef, onLeaveProject, onSaved, projectId],
+    [currentUserId, enqueue, mountedRef, onBeforeLeaveProject, onLeaveProject, onSaved, projectId],
   )
 
   // --- Спринты ---
+  const sprintCreatedIds = useRef(new Map<string, string>())
   const sprintEditor = useVersionedEditor<SprintDetailOut[], SprintDetailOut[]>({
     initial: initialData.sprints,
     load: signal => sprintsApi.listDetails(projectId, signal),
     toView: saved => saved,
-    persist: async (confirmed, next) => {
+    persist: async (confirmed, next, confirm) => {
       const confirmedById = new Map(confirmed.map(sprint => [sprint.id, sprint]))
-      const result: SprintDetailOut[] = []
+      const confirmSprint = (sprint: SprintDetailOut) => {
+        confirmedById.set(sprint.id, sprint)
+        confirm([...confirmedById.values()])
+      }
       let mutated = false
 
       for (const candidate of next) {
-        const prev = confirmedById.get(candidate.id)
+        const prev = confirmedById.get(sprintCreatedIds.current.get(candidate.id) ?? candidate.id)
         if (!prev) {
           mutated = true
           const created = await sprintsApi.create(projectId, {
@@ -315,7 +356,8 @@ export function useWorkspacePlanning(params: {
             definition_of_done: candidate.definition_of_done,
             backlog_item_ids: candidate.items.map(item => item.id),
           })
-          result.push(created)
+          sprintCreatedIds.current.set(candidate.id, created.id)
+          confirmSprint(created)
           continue
         }
 
@@ -323,7 +365,7 @@ export function useWorkspacePlanning(params: {
         const metaChanged = sprintMetadataFingerprint(candidate) !== sprintMetadataFingerprint(prev)
         if (metaChanged) {
           mutated = true
-          current = await sprintsApi.update(projectId, candidate.id, {
+          current = await sprintsApi.update(projectId, prev.id, {
             expected_version: current.version,
             title: candidate.title,
             goal: candidate.goal,
@@ -335,27 +377,31 @@ export function useWorkspacePlanning(params: {
             implementation_plan: candidate.implementation_plan,
             definition_of_done: candidate.definition_of_done,
           })
+          confirmSprint(current)
         }
 
         const prevItemIds = prev.items.map(item => item.id)
         const nextItemIds = candidate.items.map(item => item.id)
         if (JSON.stringify(prevItemIds) !== JSON.stringify(nextItemIds)) {
           mutated = true
-          current = await sprintsApi.replaceItems(projectId, candidate.id, {
+          current = await sprintsApi.replaceItems(projectId, prev.id, {
             expected_version: current.version,
             backlog_item_ids: nextItemIds,
           })
+          confirmSprint(current)
         }
-
-        result.push(current)
       }
 
       if (mutated) onSaved()
-      return result
+      return [...confirmedById.values()]
     },
     debounceMs: 450,
     onUnauthorized,
-    mergeOnConflict: mergeSprintConflict,
+    mergeOnConflict: (fresh, local, previous) => mergeSprintConflict(
+      fresh,
+      local.map(sprint => ({ ...sprint, id: sprintCreatedIds.current.get(sprint.id) ?? sprint.id })),
+      previous,
+    ),
     formatError: formatSprintError,
   })
 
@@ -379,32 +425,36 @@ export function useWorkspacePlanning(params: {
 
   const createSprint = useCallback(async () => {
     await sprintEditor.flush()
-    const current = sprintEditor.confirmed.current
-    const number = Math.max(0, ...current.map(sprint => sprint.number)) + 1
-    const created = await sprintsApi.create(projectId, {
-      title: `Спринт ${number}`,
-      team_availability: {
-        members: members.map(member => ({ user_id: member.user_id, hours: 0 })),
-        reserve_hours: 0,
-        notes: '',
-      },
-      capacity_unit: 'hours',
-      capacity_limit: 0,
+    await sprintEditor.serialize(async () => {
+      const current = sprintEditor.confirmed.current
+      const number = Math.max(0, ...current.map(sprint => sprint.number)) + 1
+      const created = await sprintsApi.create(projectId, {
+        title: `Спринт ${number}`,
+        team_availability: {
+          members: members.map(member => ({ user_id: member.user_id, hours: 0 })),
+          reserve_hours: 0,
+          notes: '',
+        },
+        capacity_unit: 'hours',
+        capacity_limit: 0,
+      })
+      sprintEditor.syncFromServer([...sprintEditor.confirmed.current, created], view => [...view, created])
+      setActiveSprintId(created.id)
+      onSaved()
     })
-    sprintEditor.syncFromServer([...current, created])
-    setActiveSprintId(created.id)
-    onSaved()
   }, [members, onSaved, projectId, sprintEditor])
 
   const startSprint = useCallback(
     async (sprintId: string) => {
       await sprintEditor.flush()
       try {
-        const updated = await sprintsApi.start(projectId, sprintId)
-        sprintEditor.syncFromServer(
-          sprintEditor.confirmed.current.map(sprint => (sprint.id === updated.id ? updated : sprint)),
-        )
-        onSaved()
+        await sprintEditor.serialize(async () => {
+          const updated = await sprintsApi.start(projectId, sprintId)
+          sprintEditor.syncFromServer(
+            sprintEditor.confirmed.current.map(sprint => (sprint.id === updated.id ? updated : sprint)),
+          )
+          onSaved()
+        })
       } catch (error) {
         if (error instanceof ApiError && error.code === 'ACTIVE_SPRINT_EXISTS') {
           void sprintEditor.reloadFromLatest()
@@ -418,11 +468,13 @@ export function useWorkspacePlanning(params: {
   const completeSprint = useCallback(
     async (sprintId: string) => {
       await sprintEditor.flush()
-      const updated = await sprintsApi.complete(projectId, sprintId)
-      sprintEditor.syncFromServer(
-        sprintEditor.confirmed.current.map(sprint => (sprint.id === updated.id ? updated : sprint)),
-      )
-      onSaved()
+      await sprintEditor.serialize(async () => {
+        const updated = await sprintsApi.complete(projectId, sprintId)
+        sprintEditor.syncFromServer(
+          sprintEditor.confirmed.current.map(sprint => (sprint.id === updated.id ? updated : sprint)),
+        )
+        onSaved()
+      })
     },
     [onSaved, projectId, sprintEditor],
   )
@@ -447,8 +499,10 @@ export function useWorkspacePlanning(params: {
   const reviewsConfirmed = useRef<TeamReviewOut[]>(initialData.reviews)
   const reviewTimersRef = useRef(new Map<string, number>())
   const reviewPendingEditsRef = useRef(new Map<string, TeamReviewOut>())
+  const discardedReviewEdits = useRef(new WeakSet<TeamReviewOut>())
+  const reviewInFlightRef = useRef(new Map<TeamReviewOut, Promise<TeamReviewOut>>())
   const [reviewConflict, setReviewConflict] = useState<{ id: string; pending: TeamReviewOut } | null>(null)
-  const [teamReviewsError, setTeamReviewsError] = useState('')
+  const [teamReviewsError, setTeamReviewsError] = useState<{ id: string; message: string } | null>(null)
 
   useEffect(() => {
     const timers = reviewTimersRef.current
@@ -462,6 +516,7 @@ export function useWorkspacePlanning(params: {
     async (next: TeamReviewOut, refreshConfirmed = false): Promise<TeamReviewOut> => {
       try {
         return await enqueue('reviews', async () => {
+          if (discardedReviewEdits.current.has(next)) return next
           const baseList = refreshConfirmed
             ? await teamReviewsApi.list(projectId, { signal: unmountAbortRef.current?.signal })
             : reviewsConfirmed.current
@@ -473,10 +528,18 @@ export function useWorkspacePlanning(params: {
             summary: next.summary,
             items: next.items,
           }
+          if (!existing && reviewsConfirmed.current.some(review => review.id === next.id)) {
+            throw new ApiError(404, 'NOT_FOUND', 'Встреча удалена на сервере.')
+          }
           const saved = existing
             ? await teamReviewsApi.update(projectId, next.id, { ...payload, expected_version: existing.version })
             : await teamReviewsApi.create(projectId, payload)
-          const latestBase = refreshConfirmed ? baseList : reviewsConfirmed.current
+          if (reviewPendingEditsRef.current.get(next.id) === next) {
+            reviewPendingEditsRef.current.delete(next.id)
+          }
+          const latestBase = refreshConfirmed
+            ? mergeReviewList(baseList, reviewsConfirmed.current, reviewPendingEditsRef.current, next.id)
+            : reviewsConfirmed.current
           reviewsConfirmed.current = latestBase.some(review => review.id === saved.id)
             ? latestBase.map(review => (review.id === saved.id ? saved : review))
             : [saved, ...latestBase]
@@ -489,7 +552,7 @@ export function useWorkspacePlanning(params: {
             return cleaned
           })
           setReviewConflict(prev => (prev?.id === next.id ? null : prev))
-          setTeamReviewsError('')
+          setTeamReviewsError(current => current?.id === next.id ? null : current)
           onSaved()
           return saved
         })
@@ -498,7 +561,7 @@ export function useWorkspacePlanning(params: {
           if (error instanceof ApiError && error.code === 'REVIEW_VERSION_CONFLICT') {
             setReviewConflict({ id: next.id, pending: next })
           }
-          setTeamReviewsError(errorMessage(error, 'Не удалось сохранить встречу.'))
+          setTeamReviewsError({ id: next.id, message: errorMessage(error, 'Не удалось сохранить встречу.') })
         }
         throw error
       }
@@ -506,91 +569,98 @@ export function useWorkspacePlanning(params: {
     [enqueue, mountedRef, onSaved, projectId, unmountAbortRef],
   )
 
-  const saveTeamReview = useCallback(
-    (next: TeamReviewOut, optimistic = false, refreshConfirmed = false): Promise<TeamReviewOut> => {
-      if (!optimistic) {
-        const timer = reviewTimersRef.current.get(next.id)
-        if (timer !== undefined) {
-          window.clearTimeout(timer)
-          reviewTimersRef.current.delete(next.id)
-        }
-        reviewPendingEditsRef.current.delete(next.id)
-        return persistTeamReview(next, refreshConfirmed)
-      }
+  const persistTrackedReview = useCallback((next: TeamReviewOut, refreshConfirmed = false) => {
+    const active = reviewInFlightRef.current.get(next)
+    if (active) return active
+    const operation = persistTeamReview(next, refreshConfirmed).finally(() => {
+      reviewInFlightRef.current.delete(next)
+    })
+    reviewInFlightRef.current.set(next, operation)
+    return operation
+  }, [persistTeamReview])
 
-      setReviewEdits(current => ({ ...current, [next.id]: next }))
-      reviewPendingEditsRef.current.set(next.id, next)
-      const prevTimer = reviewTimersRef.current.get(next.id)
-      if (prevTimer !== undefined) window.clearTimeout(prevTimer)
+  function clearReviewTimer(id: string) {
+    const timer = reviewTimersRef.current.get(id)
+    if (timer !== undefined) window.clearTimeout(timer)
+    reviewTimersRef.current.delete(id)
+  }
 
-      const timer = window.setTimeout(() => {
-        reviewTimersRef.current.delete(next.id)
-        const pending = reviewPendingEditsRef.current.get(next.id)
-        reviewPendingEditsRef.current.delete(next.id)
-        if (!pending) return
-        void persistTeamReview(pending, refreshConfirmed).catch(() => undefined)
-      }, 450)
-      reviewTimersRef.current.set(next.id, timer)
-      return Promise.resolve(next)
-    },
-    [persistTeamReview],
-  )
+  const saveTeamReview = useCallback((next: TeamReviewOut, optimistic = false): Promise<TeamReviewOut> => {
+    clearReviewTimer(next.id)
+    reviewPendingEditsRef.current.set(next.id, next)
+    setReviewEdits(current => optimistic || current[next.id] ? { ...current, [next.id]: next } : current)
+    if (!optimistic) return persistTrackedReview(next)
+    const timer = window.setTimeout(() => {
+      reviewTimersRef.current.delete(next.id)
+      void persistTrackedReview(next).catch(() => undefined)
+    }, 450)
+    reviewTimersRef.current.set(next.id, timer)
+    return Promise.resolve(next)
+  }, [persistTrackedReview])
 
   const flushReviews = useCallback(async () => {
-    const pendingEntries = Array.from(reviewPendingEditsRef.current.entries())
-    for (const [id, timer] of reviewTimersRef.current.entries()) {
-      window.clearTimeout(timer)
-      reviewTimersRef.current.delete(id)
+    while (reviewPendingEditsRef.current.size || reviewInFlightRef.current.size) {
+      const operations = new Set(reviewInFlightRef.current.values())
+      for (const [id, review] of reviewPendingEditsRef.current) {
+        clearReviewTimer(id)
+        operations.add(persistTrackedReview(review))
+      }
+      const results = await Promise.allSettled(operations)
+      const failed = results.find(result => result.status === 'rejected')
+      if (failed) throw failed.reason
     }
-    reviewPendingEditsRef.current.clear()
-    await Promise.all(pendingEntries.map(([, review]) => persistTeamReview(review)))
-  }, [persistTeamReview])
+  }, [persistTrackedReview])
 
   const reloadReviews = useCallback(async () => {
     await enqueue('reviews', async () => {
       const freshReviews = await teamReviewsApi.list(projectId, { signal: unmountAbortRef.current?.signal })
-      reviewsConfirmed.current = freshReviews
+      reviewsConfirmed.current = mergeReviewList(freshReviews, reviewsConfirmed.current, reviewPendingEditsRef.current)
       if (!mountedRef.current) return
-      setTeamReviews(freshReviews)
-      setReviewEdits({})
-      setReviewConflict(null)
-      setTeamReviewsError('')
+      setTeamReviews(reviewsConfirmed.current)
       setSprintsTab('reviews')
     })
   }, [enqueue, mountedRef, projectId, unmountAbortRef])
 
-  const reviewConflictController = useMemo(
-    () => ({
-      conflict: reviewConflict !== null,
-      reloadFromLatest: async () => {
-        for (const timer of reviewTimersRef.current.values()) window.clearTimeout(timer)
-        reviewTimersRef.current.clear()
-        reviewPendingEditsRef.current.clear()
-        try {
-          await enqueue('reviews', async () => {
-            const fresh = await teamReviewsApi.list(projectId, { signal: unmountAbortRef.current?.signal })
-            reviewsConfirmed.current = fresh
-            if (!mountedRef.current) return
-            setTeamReviews(fresh)
-            setReviewEdits({})
-            setReviewConflict(null)
-            setTeamReviewsError('')
+  const reviewConflictController = {
+    conflict: reviewConflict !== null,
+    reloadFromLatest: async () => {
+      if (!reviewConflict) return
+      const { id } = reviewConflict
+      const discarded = reviewPendingEditsRef.current.get(id)
+      try {
+        await enqueue('reviews', async () => {
+          const fresh = await teamReviewsApi.list(projectId, { signal: unmountAbortRef.current?.signal })
+          const canDiscard = reviewPendingEditsRef.current.get(id) === discarded
+          reviewsConfirmed.current = mergeReviewList(
+            fresh, reviewsConfirmed.current, reviewPendingEditsRef.current, canDiscard ? id : undefined,
+          )
+          if (!mountedRef.current) return
+          setTeamReviews(reviewsConfirmed.current)
+          if (!canDiscard) return
+          clearReviewTimer(id)
+          if (discarded) discardedReviewEdits.current.add(discarded)
+          reviewPendingEditsRef.current.delete(id)
+          setReviewEdits(current => {
+            const cleaned = { ...current }
+            delete cleaned[id]
+            return cleaned
           })
-        } catch (error) {
-          if (mountedRef.current) {
-            setTeamReviewsError(errorMessage(error, 'Не удалось загрузить встречи команды.'))
-          }
+          setReviewConflict(current => current?.id === id ? null : current)
+          setTeamReviewsError(current => current?.id === id ? null : current)
+        })
+      } catch (error) {
+        if (mountedRef.current) {
+          setTeamReviewsError({ id, message: errorMessage(error, 'Не удалось загрузить встречи команды.') })
         }
-      },
-      overwriteConflict: async () => {
-        const pending = reviewConflict?.pending
-        if (!pending) return
-        setReviewConflict(null)
-        await saveTeamReview(pending, false, true)
-      },
-    }),
-    [enqueue, mountedRef, projectId, reviewConflict, saveTeamReview, unmountAbortRef],
-  )
+      }
+    },
+    overwriteConflict: async () => {
+      if (!reviewConflict) return
+      const { id, pending } = reviewConflict
+      clearReviewTimer(id)
+      await persistTrackedReview(reviewPendingEditsRef.current.get(id) ?? pending, true)
+    },
+  }
 
   const displayedTeamReviews = useMemo(
     () => teamReviews.map(review => reviewEdits[review.id] ?? review),
@@ -602,7 +672,10 @@ export function useWorkspacePlanning(params: {
     backlogVersion: backlogState.backlog_version,
     backlogFilters,
     setBacklogFilters,
-    filteredBacklogItems: filteredBacklogItems ?? undefined,
+    filteredBacklogItems: filteredBacklogItems?.key === filterKey
+      && filteredBacklogItems.result.backlog_version >= backlogState.backlog_version
+      ? filteredBacklogItems.result.items
+      : undefined,
     backlogFilterStatus,
     backlogError,
     mutateBacklog,
@@ -625,8 +698,9 @@ export function useWorkspacePlanning(params: {
     teamReviews: displayedTeamReviews,
     saveTeamReview,
     flushReviews,
+    hasUnsavedReviews: () => reviewPendingEditsRef.current.size > 0 || reviewInFlightRef.current.size > 0,
     reloadReviews,
     reviewConflictController,
-    teamReviewsError,
+    teamReviewsError: teamReviewsError?.message ?? '',
   }
 }

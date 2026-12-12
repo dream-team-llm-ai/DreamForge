@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, type KeyboardEvent } from 'react'
 import { Backlog } from './Backlog'
 import { Canvas } from './Canvas'
 import { ConflictBar } from './ConflictBar'
@@ -11,7 +12,7 @@ import { StoryMap } from './StoryMap'
 import { Theory } from './Theory'
 import { TrainerPanel } from './TrainerPanel'
 import { useWorkspaceContext } from './WorkspaceContext'
-import { isTheoryTab, theorySection, theoryTab, type Panel } from './panels'
+import { isTheoryTab, theorySection, theoryTab, type Panel, type ToolId } from './panels'
 import { pickerToolIds, tools } from './tools'
 
 function WorkspacePanelContent({ panel }: { panel: Panel }) {
@@ -168,6 +169,64 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
 /** Панель рабочего пространства с вкладками (DnD), меню инструментов и контентом активного модуля. */
 export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | undefined }) {
   const { state, actions, meta } = useWorkspaceContext()
+  const menuOpen = state.menu === panel.id
+  const menuTrigger = useRef<HTMLButtonElement>(null)
+
+  useLayoutEffect(() => {
+    if (menuOpen) meta.menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()
+  }, [menuOpen, meta.menuRef])
+
+  function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, tool: ToolId) {
+    const direction = panel.id === 'left' ? 'ArrowRight' : 'ArrowLeft'
+    if (event.altKey) {
+      if (other && event.key === direction) {
+        event.preventDefault()
+        actions.dispatchLayout({ type: 'move', panel: other.id, tool })
+        requestAnimationFrame(() => document.getElementById(`tab-${other.id}-${tool}`)?.focus())
+      }
+      return
+    }
+    if (event.ctrlKey || event.metaKey || event.shiftKey) return
+
+    const index = panel.tabs.indexOf(tool)
+    const count = panel.tabs.length
+    let next: ToolId
+    switch (event.key) {
+      case 'ArrowLeft': next = panel.tabs[(index - 1 + count) % count]; break
+      case 'ArrowRight': next = panel.tabs[(index + 1) % count]; break
+      case 'Home': next = panel.tabs[0]; break
+      case 'End': next = panel.tabs[count - 1]; break
+      default: return
+    }
+    event.preventDefault()
+    actions.openTool(next, panel.id)
+    document.getElementById(`tab-${panel.id}-${next}`)?.focus()
+  }
+
+  function handleMenuKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      actions.setMenu(null)
+      menuTrigger.current?.focus()
+      return
+    }
+
+    const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+    const index = items.findIndex(item => item === event.target)
+    if (index < 0) return
+
+    let next: HTMLButtonElement
+    switch (event.key) {
+      case 'ArrowDown': next = items[(index + 1) % items.length]; break
+      case 'ArrowUp': next = items[(index - 1 + items.length) % items.length]; break
+      case 'Home': next = items[0]; break
+      case 'End': next = items[items.length - 1]; break
+      default: return
+    }
+    event.preventDefault()
+    next.focus()
+  }
 
   return (
     <section
@@ -206,19 +265,14 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
                   type="button"
                   role="tab"
                   id={`tab-${panel.id}-${tool}`}
+                  tabIndex={panel.active === tool ? 0 : -1}
                   aria-selected={panel.active === tool}
                   aria-controls={`panel-${panel.id}`}
                   onClick={() => actions.openTool(tool, panel.id)}
                   aria-keyshortcuts={
                     other ? (panel.id === 'left' ? 'Alt+ArrowRight' : 'Alt+ArrowLeft') : undefined
                   }
-                  onKeyDown={event => {
-                    const direction = panel.id === 'left' ? 'ArrowRight' : 'ArrowLeft'
-                    if (other && event.altKey && event.key === direction) {
-                      event.preventDefault()
-                      actions.dispatchLayout({ type: 'move', panel: other.id, tool })
-                    }
-                  }}
+                  onKeyDown={event => handleTabKeyDown(event, tool)}
                 >
                   <Icon
                     name={!isTheoryTab(tool) && tool !== 'trainer' ? `${tool}-tab` : tools[tool].icon}
@@ -235,10 +289,11 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
           </div>
           <div className="workspace-add-tab">
             <IconButton
+              ref={menuTrigger}
               icon="plus"
               label="Новая вкладка"
               aria-haspopup="menu"
-              aria-expanded={state.menu === panel.id}
+              aria-expanded={menuOpen}
               onClick={event => actions.toggleMenu(panel.id, event.currentTarget)}
             />
           </div>
@@ -272,12 +327,13 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
           )}
         </div>
       </div>
-      {state.menu === panel.id && (
+      {menuOpen && (
         <div
           ref={meta.menuRef}
           className="workspace-menu"
           role="menu"
           aria-label="Открыть инструмент"
+          onKeyDown={handleMenuKeyDown}
           style={{ left: `${state.menuPos.left}px`, transformOrigin: `${state.menuPos.originX}px top` }}
         >
           {pickerToolIds.map(tool => (
@@ -285,9 +341,11 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
               key={tool}
               type="button"
               role="menuitem"
-              onClick={() =>
+              tabIndex={-1}
+              onClick={() => {
                 isTheoryTab(tool) ? actions.openTheory(panel.id) : actions.openTool(tool, panel.id)
-              }
+                menuTrigger.current?.focus()
+              }}
             >
               <span aria-hidden="true">
                 <Icon name={`picker-${isTheoryTab(tool) ? 'materials' : tool}`} />

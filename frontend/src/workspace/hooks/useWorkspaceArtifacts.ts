@@ -203,6 +203,14 @@ export function useWorkspaceArtifacts(params: {
     [enqueue, onSaved, projectId],
   )
 
+  const editors = [ikrEditor, smarterEditor, researchEditor, analysisEditor, canvasEditor, storyMapEditor]
+  async function flushArtifacts() {
+    const results = await Promise.allSettled(editors.map(editor => editor.flush()))
+    const failed = results.find(result => result.status === 'rejected')
+    if (failed) throw failed.reason
+  }
+  const hasUnsavedArtifacts = () => editors.some(editor => editor.hasUnsaved())
+
   const flushArtifact = useCallback(
     async (artifactType: ArtifactModule) => {
       switch (artifactType) {
@@ -268,6 +276,8 @@ export function useWorkspaceArtifacts(params: {
     researchTab,
     setResearchTab,
     flushArtifact,
+    flushArtifacts,
+    hasUnsavedArtifacts,
     reloadArtifact,
   }
 }

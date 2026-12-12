@@ -152,7 +152,9 @@ export function Research({
         </header>
         <div className="research-grid">
           <div className="research-hypothesis-heading"><span>№</span><span>Гипотеза</span></div>
-          {plan.hypotheses.map((row, index) => {
+          {plan.hypotheses.length === 0 ? (
+            <p className="research-grid-empty">Гипотез пока нет — нажмите «+», чтобы сформулировать первую гипотезу.</p>
+          ) : plan.hypotheses.map((row, index) => {
             const open = row.id === plan.expanded
             return (
               <div className="research-hypothesis" key={row.id}>
@@ -200,7 +202,11 @@ export function Research({
         <div className="research-grid">
           <table>
             <thead><tr>{taskColumns.map(([key, title]) => <th key={key} scope="col">{title}</th>)}</tr></thead>
-            <tbody>{plan.tasks.map((task, index) => (
+            <tbody>{plan.tasks.length === 0 ? (
+              <tr className="research-table-empty-row">
+                <td colSpan={3}>Шагов пока нет — нажмите «+», чтобы запланировать интервью, опрос или эксперимент.</td>
+              </tr>
+            ) : plan.tasks.map((task, index) => (
               <tr key={task.id}>
                 {taskColumns.map(([key, title]) => (
                   <td key={key}>

@@ -92,7 +92,7 @@ function WorkspaceShell() {
           onProfileChange={actions.onProfileChange}
           onAccountDeleted={actions.onAccountDeleted}
         />
-        {state.workspaceError && <p className="field-error" role="alert">{state.workspaceError}</p>}
+        {state.workspaceError && <p className="workspace-error-banner" role="alert">{state.workspaceError}</p>}
         <div className="workspace-panels" ref={meta.panelArea}>
           {state.visiblePanels.map((panel, index) => {
             const other = state.layout.panels.find(candidate => candidate.id !== panel.id)

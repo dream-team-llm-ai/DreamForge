@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useReducer,
   useRef,
   useState,
@@ -8,7 +9,7 @@ import {
   type PointerEvent,
 } from 'react'
 import { ApiError, errorMessage } from '../../api/client'
-import type { TrainerMode } from '../../api/types'
+import type { TrainerMode, WorkspaceOut, WorkspaceState } from '../../api/types'
 import {
   isTheoryTab,
   stageIds,
@@ -216,9 +217,9 @@ export function useWorkspaceLayout(params: {
     setMenu(current => (current === panel ? null : panel))
   }, [])
 
-  const closeHistory = useCallback(() => {
+  const closeHistory = useCallback((restoreFocus: boolean) => {
     setHistoryOpen(false)
-    requestAnimationFrame(() => historyHandle.current?.focus())
+    if (restoreFocus) requestAnimationFrame(() => historyHandle.current?.focus())
   }, [])
 
   const resizePanels = useCallback(
@@ -305,11 +306,22 @@ export function useWorkspaceLayout(params: {
   }
 }
 
+function mergeWorkspaceEdits(remote: WorkspaceState, base: WorkspaceState, local: WorkspaceState): WorkspaceState {
+  const merged = { ...remote }
+  function carry<K extends keyof WorkspaceState>(key: K) {
+    if (JSON.stringify(base[key]) !== JSON.stringify(local[key])) merged[key] = local[key]
+  }
+  for (const key of Object.keys(local) as (keyof WorkspaceState)[]) {
+    if (key !== 'trainer_seen_tools') carry(key)
+  }
+  merged.trainer_seen_tools = mergeMonotonicTools(remote.trainer_seen_tools ?? [], local.trainer_seen_tools)
+  return merged
+}
+
 /** Синхронизирует раскладку workspace (PUT /workspace) и просмотренную теорию (PUT /users/me/preferences). */
 export function useWorkspaceSync(params: {
   projectId: string
-  initialRevision: number
-  initialTrainerSeenTools: string[]
+  initialWorkspace: WorkspaceOut
   initialTheorySeenTools: string[]
   layout: Layout
   split: number
@@ -320,11 +332,10 @@ export function useWorkspaceSync(params: {
   persistedDialogIds: ReadonlySet<string>
   activeSprintId: string | null
   enqueue: EnqueueFn
-}): string {
+}) {
   const {
     projectId,
-    initialRevision,
-    initialTrainerSeenTools,
+    initialWorkspace,
     initialTheorySeenTools,
     layout,
     split,
@@ -337,26 +348,71 @@ export function useWorkspaceSync(params: {
     enqueue,
   } = params
 
-  const projectExpanded = true
-  const workspaceRevision = useRef(initialRevision)
-  const knownTrainerSeenRef = useRef(mergeMonotonicTools([], initialTrainerSeenTools))
+  const confirmed = useRef<Pick<WorkspaceOut, 'revision' | 'state'>>(initialWorkspace)
   const confirmedTheorySeenRef = useRef(mergeMonotonicTools([], initialTheorySeenTools))
-  const lastWorkspace = useRef('')
+  const inFlight = useRef<Promise<void> | null>(null)
   const workspaceTimerRef = useRef<number | null>(null)
   const enqueueRef = useRef(enqueue)
   enqueueRef.current = enqueue
-  const persistedDialogIdsRef = useRef(persistedDialogIds)
-  persistedDialogIdsRef.current = persistedDialogIds
   const [workspaceError, setWorkspaceError] = useState('')
+  const rawActiveDialog = activeDialogs[dialogScope] ?? null
+  const persistedActiveDialog =
+    rawActiveDialog && persistedDialogIds.has(rawActiveDialog) ? rawActiveDialog : null
+  const snapshot = { layout, split, collapsed, projectExpanded: true, historyOpen, activeDialogs, activeSprintId }
+  const state = workspaceDocument(snapshot, persistedActiveDialog, layout.visited.map(stageToModuleKey))
+  const fingerprint = JSON.stringify(state)
+  const latest = useRef({ state, fingerprint })
+  const localBaseline = useRef(latest.current)
+  const hasChanges = () => latest.current.fingerprint !== localBaseline.current.fingerprint
 
-  useEffect(() => {
-    return () => {
-      if (workspaceTimerRef.current !== null) {
-        window.clearTimeout(workspaceTimerRef.current)
-        workspaceTimerRef.current = null
-      }
+  function clearTimer() {
+    if (workspaceTimerRef.current !== null) {
+      window.clearTimeout(workspaceTimerRef.current)
+      workspaceTimerRef.current = null
     }
-  }, [])
+  }
+
+  function flush(): Promise<void> {
+    clearTimer()
+    if (inFlight.current) return inFlight.current
+    const operation = enqueueRef.current('workspace', async () => {
+      while (hasChanges()) {
+        clearTimer()
+        const local = latest.current
+        const base = localBaseline.current.state
+        const persist = ({ revision, state: remote }: Pick<WorkspaceOut, 'revision' | 'state'>) =>
+          saveWorkspace(projectId, {
+            expected_revision: revision,
+            state: mergeWorkspaceEdits(remote, base, local.state),
+          })
+        try {
+          try {
+            confirmed.current = await persist(confirmed.current)
+          } catch (error) {
+            if (!(error instanceof ApiError) || error.code !== 'WORKSPACE_VERSION_CONFLICT') throw error
+            const revision = error.details?.current_revision
+            const current = error.details?.current_state
+            const fresh = typeof revision === 'number' && current && typeof current === 'object' && !Array.isArray(current)
+              ? { revision, state: current as unknown as WorkspaceState }
+              : await loadWorkspace(projectId)
+            confirmed.current = fresh
+            confirmed.current = await persist(fresh)
+          }
+          localBaseline.current = local
+          setWorkspaceError('')
+        } catch (error) {
+          if (!(error instanceof ApiError && error.status === 401)) {
+            setWorkspaceError(errorMessage(error, 'Не удалось сохранить раскладку рабочего пространства.'))
+          }
+          throw error
+        }
+      }
+    }).finally(() => {
+      inFlight.current = null
+    })
+    inFlight.current = operation
+    return operation
+  }
 
   useEffect(() => {
     const hasUnconfirmed = layout.theorySeen.some(
@@ -382,101 +438,15 @@ export function useWorkspaceSync(params: {
     })
   }, [layout.theorySeen])
 
-  useEffect(() => {
-    knownTrainerSeenRef.current = mergeMonotonicTools(
-      knownTrainerSeenRef.current,
-      layout.visited.map(stageToModuleKey),
-    )
-
-    const snapshot = { layout, split, collapsed, projectExpanded, historyOpen, activeDialogs, activeSprintId }
-    const rawActiveDialog = activeDialogs[dialogScope] ?? null
-    const persistedActiveDialog =
-      rawActiveDialog && persistedDialogIdsRef.current.has(rawActiveDialog) ? rawActiveDialog : null
-    const fingerprint = JSON.stringify([snapshot, persistedActiveDialog])
-
-    if (lastWorkspace.current === fingerprint) return
-    const initial = lastWorkspace.current === ''
-    lastWorkspace.current = fingerprint
-    if (initial) return
-
-    if (workspaceTimerRef.current !== null) {
-      window.clearTimeout(workspaceTimerRef.current)
-    }
-
+  useLayoutEffect(() => {
+    latest.current = { state, fingerprint }
+    if (!hasChanges()) return
     workspaceTimerRef.current = window.setTimeout(() => {
       workspaceTimerRef.current = null
-      void enqueueRef
-        .current('workspace', async () => {
-          const state = workspaceDocument(snapshot, persistedActiveDialog, knownTrainerSeenRef.current)
-          try {
-            const saved = await saveWorkspace(projectId, {
-              expected_revision: workspaceRevision.current,
-              state,
-            })
-            workspaceRevision.current = saved.revision
-            knownTrainerSeenRef.current = mergeMonotonicTools(
-              knownTrainerSeenRef.current,
-              saved.state.trainer_seen_tools ?? [],
-            )
-            setWorkspaceError('')
-          } catch (error) {
-            if (error instanceof ApiError && error.code === 'WORKSPACE_VERSION_CONFLICT') {
-              try {
-                const details = error.details
-                const currentState =
-                  details?.current_state &&
-                  typeof details.current_state === 'object' &&
-                  !Array.isArray(details.current_state)
-                    ? (details.current_state as Record<string, unknown>)
-                    : null
-                let freshRevision =
-                  typeof details?.current_revision === 'number' ? details.current_revision : null
-                let freshSeen = Array.isArray(currentState?.trainer_seen_tools)
-                  ? (currentState.trainer_seen_tools as unknown[]).filter(
-                      (entry): entry is string => typeof entry === 'string',
-                    )
-                  : null
-
-                if (freshRevision === null || freshSeen === null) {
-                  const fresh = await loadWorkspace(projectId)
-                  freshRevision = fresh.revision
-                  freshSeen = fresh.state.trainer_seen_tools ?? []
-                }
-
-                knownTrainerSeenRef.current = mergeMonotonicTools(knownTrainerSeenRef.current, freshSeen)
-                const retried = await saveWorkspace(projectId, {
-                  expected_revision: freshRevision,
-                  state: workspaceDocument(snapshot, persistedActiveDialog, knownTrainerSeenRef.current),
-                })
-                workspaceRevision.current = retried.revision
-                knownTrainerSeenRef.current = mergeMonotonicTools(
-                  knownTrainerSeenRef.current,
-                  retried.state.trainer_seen_tools ?? [],
-                )
-                setWorkspaceError('')
-                return
-              } catch (retryError) {
-                if (retryError instanceof ApiError && retryError.status === 401) throw retryError
-                setWorkspaceError(
-                  errorMessage(retryError, 'Не удалось сохранить раскладку рабочего пространства.'),
-                )
-                return
-              }
-            }
-            if (error instanceof ApiError && error.status === 401) throw error
-            setWorkspaceError(errorMessage(error, 'Не удалось сохранить раскладку рабочего пространства.'))
-          }
-        })
-        .catch(() => undefined)
+      void flush().catch(() => undefined)
     }, 450)
+    return clearTimer
+  }, [fingerprint, projectId])
 
-    return () => {
-      if (workspaceTimerRef.current !== null) {
-        window.clearTimeout(workspaceTimerRef.current)
-        workspaceTimerRef.current = null
-      }
-    }
-  }, [projectId, layout, split, collapsed, projectExpanded, historyOpen, activeDialogs, activeSprintId, dialogScope])
-
-  return workspaceError
+  return { workspaceError, flush, hasUnsaved: () => hasChanges() || inFlight.current !== null }
 }
