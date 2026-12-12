@@ -9,6 +9,6 @@
 
 - `0001` — форма продукта
 - [0002 — стек backend](0002-backend-stack.md) (принято)
-- `0003` — стек frontend
+- [0003 — стек frontend](0003-frontend-stack.md) (принято)
 - `0004` — ИИ-модель (`dev/ai`)
 - [0005 — контракт JSON-first для ИИ-агента и шлюз провайдеров](0005-llm-json-contract-and-providers.md) (предложено)

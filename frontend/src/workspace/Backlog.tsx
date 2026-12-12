@@ -1,4 +1,4 @@
-import { errorMessage, MockApiError } from '../api/mockStorage'
+import { ApiError, errorMessage } from '../api/client'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   BACKLOG_EXECUTOR_LABELS,
@@ -10,8 +10,9 @@ import {
   filterBacklogItems,
   reorderBacklogItems,
   type BacklogFilters,
-} from '../api/mockBacklog'
+} from '../api/backlog'
 import type {
+  AgentBriefOut,
   BacklogExecutor,
   BacklogItemOut,
   BacklogItemCreate,
@@ -115,6 +116,7 @@ export function Backlog({
   onReorder,
   backlogVersion,
   onSelectItem,
+  onLoadAgentBrief,
   error,
 }: {
   items: BacklogItemOut[]
@@ -125,6 +127,7 @@ export function Backlog({
   onReorder: (request: BacklogReorderRequest) => Promise<void>
   backlogVersion: number
   onSelectItem?: (id: string | null) => void
+  onLoadAgentBrief?: (itemId: string) => Promise<AgentBriefOut>
   error?: string
 }) {
   const [filters, setFilters] = useState<BacklogFilters>(DEFAULT_BACKLOG_FILTERS)
@@ -146,6 +149,10 @@ export function Backlog({
     }
   }, [])
   const [briefItem, setBriefItem] = useState<BacklogItemOut | null>(null)
+  const [loadedBrief, setLoadedBrief] = useState<AgentBriefOut | null>(null)
+  const [briefLoading, setBriefLoading] = useState(false)
+  const [briefError, setBriefError] = useState('')
+  const briefRequestIdRef = useRef(0)
   const [copiedBrief, setCopiedBrief] = useState(false)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const editDialogRef = useRef<HTMLDialogElement | null>(null)
@@ -215,7 +222,44 @@ export function Backlog({
     }
     setConfirmDeleteId(null)
     if (selectedId === id) selectRow(null)
-    if (briefItem?.id === id) setBriefItem(null)
+    if (briefItem?.id === id) closeBrief()
+  }
+
+  function openBrief(item: BacklogItemOut) {
+    setCopiedBrief(false)
+    setBriefItem(item)
+    setBriefError('')
+    setLoadedBrief(null)
+    if (!onLoadAgentBrief) {
+      setBriefLoading(false)
+      return
+    }
+    const requestId = ++briefRequestIdRef.current
+    setBriefLoading(true)
+    void onLoadAgentBrief(item.id)
+      .then(brief => {
+        if (mountedRef.current && briefRequestIdRef.current === requestId) {
+          setLoadedBrief(brief)
+        }
+      })
+      .catch(err => {
+        if (mountedRef.current && briefRequestIdRef.current === requestId) {
+          setBriefError(errorMessage(err, 'Не удалось загрузить AgentBrief.'))
+        }
+      })
+      .finally(() => {
+        if (mountedRef.current && briefRequestIdRef.current === requestId) {
+          setBriefLoading(false)
+        }
+      })
+  }
+
+  function closeBrief() {
+    briefRequestIdRef.current += 1
+    setBriefItem(null)
+    setLoadedBrief(null)
+    setBriefError('')
+    setBriefLoading(false)
   }
 
   async function handleSaveForm(event: FormEvent) {
@@ -255,7 +299,14 @@ export function Backlog({
     try {
       const current = editingItem === 'new' ? null : items.find(item => item.id === editingItem.id)
       if (editingItem !== 'new' && (!current || current.version !== editingItem.version)) {
-        throw new MockApiError(409, 'BACKLOG_VERSION_CONFLICT', 'Задача изменилась после открытия формы.')
+        if (current) setEditingItem(current)
+        throw new ApiError(
+          409,
+          'BACKLOG_VERSION_CONFLICT',
+          current
+            ? 'Задача изменилась после открытия формы. Нажмите «Сохранить» ещё раз, чтобы перезаписать актуальную версию.'
+            : 'Задача была удалена другим пользователем.',
+        )
       }
       const payload: BacklogItemCreate = {
         title: cleanTitle, item_type: form.item_type, priority: form.priority, status: form.status,
@@ -314,7 +365,9 @@ export function Backlog({
     }
   }
 
-  const activeBrief = briefItem ? buildAgentBrief(briefItem, members) : null
+  const activeBrief = briefItem
+    ? loadedBrief ?? (onLoadAgentBrief ? null : buildAgentBrief(briefItem, members))
+    : null
 
   return (
     <div className="artifact backlog">
@@ -572,10 +625,7 @@ export function Backlog({
                             type="button"
                             className="backlog-action-btn backlog-action-btn--brief"
                             aria-label={`AgentBrief для «${item.title}»`}
-                            onClick={() => {
-                              setCopiedBrief(false)
-                              setBriefItem(item)
-                            }}
+                            onClick={() => openBrief(item)}
                           >
                             AgentBrief
                           </button>
@@ -872,60 +922,84 @@ export function Backlog({
         aria-labelledby="backlog-brief-title"
         onCancel={event => {
           event.preventDefault()
-          setBriefItem(null)
+          closeBrief()
         }}
         onClick={event => {
-          if (event.target === event.currentTarget) setBriefItem(null)
+          if (event.target === event.currentTarget) closeBrief()
         }}
       >
-        {activeBrief && (
+        {briefItem && (
           <div className="backlog-modal">
             <div className="backlog-modal-header">
-              <h2 id="backlog-brief-title">AgentBrief: {activeBrief.title}</h2>
+              <h2 id="backlog-brief-title">AgentBrief: {activeBrief?.title ?? briefItem.title}</h2>
               <div className="backlog-actions">
-                <span className={`backlog-executor-badge backlog-executor-badge--${activeBrief.executor}`}>
-                  {BACKLOG_EXECUTOR_LABELS[activeBrief.executor]}
-                </span>
-                <IconButton ref={briefCloseRef} icon="close" label="Закрыть AgentBrief" onClick={() => setBriefItem(null)} />
+                {activeBrief && (
+                  <span className={`backlog-executor-badge backlog-executor-badge--${activeBrief.executor}`}>
+                    {BACKLOG_EXECUTOR_LABELS[activeBrief.executor]}
+                  </span>
+                )}
+                <IconButton ref={briefCloseRef} icon="close" label="Закрыть AgentBrief" onClick={closeBrief} />
               </div>
             </div>
 
-            <div className="backlog-brief-section">
-              <h3>Контекст задачи</h3>
-              <p>{activeBrief.context_summary}</p>
-            </div>
+            {briefLoading ? (
+              <p role="status">Загрузка брифа…</p>
+            ) : briefError ? (
+              <>
+                <p className="field-error" role="alert">{briefError}</p>
+                <div className="backlog-modal-actions">
+                  <button
+                    type="button"
+                    className="backlog-secondary-btn"
+                    onClick={() => openBrief(briefItem)}
+                  >
+                    Повторить
+                  </button>
+                  <button type="button" className="backlog-ghost-btn" onClick={closeBrief}>
+                    Закрыть
+                  </button>
+                </div>
+              </>
+            ) : activeBrief && (
+              <>
+                <div className="backlog-brief-section">
+                  <h3>Контекст задачи</h3>
+                  <p>{activeBrief.context_summary}</p>
+                </div>
 
-            <div className="backlog-brief-section">
-              <h3>Критерии приёмки</h3>
-              {activeBrief.acceptance_criteria.length > 0 ? (
-                <ul className="backlog-brief-list">
-                  {activeBrief.acceptance_criteria.map((criterion, index) => (
-                    <li key={index}>{criterion}</li>
-                  ))}
-                </ul>
-              ) : (
-                <p>Критерии приёмки пока не заданы.</p>
-              )}
-            </div>
+                <div className="backlog-brief-section">
+                  <h3>Критерии приёмки</h3>
+                  {activeBrief.acceptance_criteria.length > 0 ? (
+                    <ul className="backlog-brief-list">
+                      {activeBrief.acceptance_criteria.map((criterion, index) => (
+                        <li key={index}>{criterion}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p>Критерии приёмки пока не заданы.</p>
+                  )}
+                </div>
 
-            <div className="backlog-brief-section">
-              <h3>Бриф (Markdown)</h3>
-              <pre className="backlog-brief-markdown">{activeBrief.brief_markdown}</pre>
-            </div>
+                <div className="backlog-brief-section">
+                  <h3>Бриф (Markdown)</h3>
+                  <pre className="backlog-brief-markdown">{activeBrief.brief_markdown}</pre>
+                </div>
 
-            <div className="backlog-modal-actions">
-              <button
-                type="button"
-                className="backlog-secondary-btn"
-                onClick={() => void handleCopyBrief(activeBrief.brief_markdown)}
-              >
-                <Icon name="proposal-copy" />
-                {copiedBrief ? 'Скопировано' : 'Копировать Markdown'}
-              </button>
-              <button type="button" className="backlog-ghost-btn" onClick={() => setBriefItem(null)}>
-                Закрыть
-              </button>
-            </div>
+                <div className="backlog-modal-actions">
+                  <button
+                    type="button"
+                    className="backlog-secondary-btn"
+                    onClick={() => void handleCopyBrief(activeBrief.brief_markdown)}
+                  >
+                    <Icon name="proposal-copy" />
+                    {copiedBrief ? 'Скопировано' : 'Копировать Markdown'}
+                  </button>
+                  <button type="button" className="backlog-ghost-btn" onClick={closeBrief}>
+                    Закрыть
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         )}
       </dialog>

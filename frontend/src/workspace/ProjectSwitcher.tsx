@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { errorMessage } from '../api/mockStorage'
+import { errorMessage } from '../api/client'
 import type { ProjectOut } from '../api/types'
 import { Icon } from './Icon'
 import './projectSwitcher.css'

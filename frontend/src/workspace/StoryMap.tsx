@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { pythonJsonByteLength } from '../api/mockStorage'
-import { MAX_STORY_MAP_NODES, canAddStoryMapNodes, countStoryMapNodes } from '../api/mockStoryMap'
+import {
+  MAX_ARTIFACT_JSON_BYTES,
+  MAX_STORY_MAP_NODES,
+  canAddStoryMapNodes,
+  countStoryMapNodes,
+} from '../api/artifacts'
+import { pythonJsonByteLength } from '../api/client'
 import type { StoryMapData, UsmGoal, UsmRole, UsmTask } from '../api/types'
 import { Icon, IconButton } from './Icon'
 import './artifact.css'
@@ -9,7 +14,6 @@ import './storyMap.css'
 const MAX_USM_ROLES = 20
 const MAX_USM_GOALS_PER_ROLE = 30
 const MAX_USM_TASKS_PER_GOAL = 50
-const MAX_ARTIFACT_JSON_BYTES = 65_536
 
 function findTaskInRole(role: UsmRole | null, taskId: string): { goal: UsmGoal; task: UsmTask } | null {
   if (!role || !taskId) return null

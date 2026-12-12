@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { pythonJsonByteLength } from '../api/mockStorage'
+import {
+  MAX_ARTIFACT_JSON_BYTES,
+  MAX_CANVAS_ITEMS_PER_BLOCK,
+  MAX_CANVAS_ITEM_TEXT,
+} from '../api/artifacts'
+import { pythonJsonByteLength } from '../api/client'
 import { normalizeCanvas } from '../api/normalizers'
 import type { CanvasBlockKey, CanvasData, CanvasItem } from '../api/types'
 import { IconButton } from './Icon'
 import './artifact.css'
 import './canvas.css'
-
-const MAX_CANVAS_ITEMS_PER_BLOCK = 50
-const MAX_CANVAS_ITEM_TEXT = 2000
-const MAX_ARTIFACT_JSON_BYTES = 65_536
 
 interface CanvasBlockSpec {
   key: CanvasBlockKey

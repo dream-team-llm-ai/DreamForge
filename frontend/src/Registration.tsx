@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { AccountLayout, PasswordField, validAccountEmail } from './AccountLayout'
-import { accountApi, type Profile } from './api/mockAccount'
-import { errorMessage } from './api/mockStorage'
+import { accountApi, type Profile } from './api/account'
+import { errorMessage } from './api/client'
 import type { AuthTokenResponse, RegisterRequest } from './api/types'
 import { navigate } from './router'
 import { Field, PrimaryButton } from './ui'
@@ -59,7 +59,7 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
     try {
       onComplete(await accountApi.register({ ...values, invite_code: values.invite_code.trim() || null }))
     } catch (error) {
-      setNotice(errorMessage(error, 'Не удалось сохранить аккаунт в этом браузере. Попробуйте ещё раз.'))
+      setNotice(errorMessage(error, 'Не удалось создать аккаунт. Попробуйте ещё раз.'))
     } finally {
       setSaving(false)
     }

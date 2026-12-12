@@ -1,4 +1,4 @@
-import { CANVAS_BLOCK_KEYS, createEmptyCanvas } from './mockCanvas'
+import { CANVAS_BLOCK_KEYS, createEmptyCanvas } from './artifacts'
 import type {
   ArtifactDataMap, ArtifactModule, ArtifactOut, CanvasData, IkrData, JsonObject, JsonValue,
   ResearchAnalysisData, ResearchPlanData, SmarterData, StoryMapData,

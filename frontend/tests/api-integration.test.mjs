@@ -1,0 +1,936 @@
+import assert from 'node:assert/strict'
+import { after, beforeEach, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createServer } from 'vite'
+
+const root = fileURLToPath(new URL('../', import.meta.url))
+const vite = await createServer({ root, configFile: false, server: { middlewareMode: true, hmr: false } })
+after(() => vite.close())
+
+const load = name => vite.ssrLoadModule('/src/' + name)
+
+const storage = new Map()
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true,
+  value: {
+    get length() { return storage.size },
+    key: index => Array.from(storage.keys())[index] ?? null,
+    getItem: key => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, String(value)),
+    removeItem: key => storage.delete(key),
+  },
+})
+
+let fetchQueue = []
+let fetchCalls = []
+const originalFetch = globalThis.fetch
+
+function mockFetch(handler) {
+  fetchQueue.push(handler)
+}
+
+function jsonResponse(body, status = 200, headers = {}) {
+  return new Response(body === undefined ? null : JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json', ...headers },
+  })
+}
+
+Object.defineProperty(globalThis, 'fetch', {
+  configurable: true,
+  value: async (url, init = {}) => {
+    fetchCalls.push({ url: String(url), init })
+    const next = fetchQueue.shift()
+    if (!next) {
+      throw new Error(`Неожиданный вызов fetch: ${init.method ?? 'GET'} ${url}`)
+    }
+    return next(String(url), init)
+  },
+})
+
+after(() => {
+  Object.defineProperty(globalThis, 'fetch', { configurable: true, value: originalFetch })
+})
+
+const [
+  clientMod, accountMod, membersMod, projectsMod, artifactsMod, backlogMod, sprintsMod, reviewsMod,
+  trainerMod, panelsMod, workspaceMod,
+] = await Promise.all([
+  load('api/client.ts'),
+  load('api/account.ts'),
+  load('api/members.ts'),
+  load('api/projects.ts'),
+  load('api/artifacts.ts'),
+  load('api/backlog.ts'),
+  load('api/sprints.ts'),
+  load('api/teamReviews.ts'),
+  load('api/trainer.ts'),
+  load('workspace/panels.ts'),
+  load('workspace/workspaceStorage.ts'),
+])
+
+beforeEach(() => {
+  storage.clear()
+  fetchQueue = []
+  fetchCalls = []
+  clientMod.clearAccessToken()
+  clientMod.setUnauthorizedHandler(null)
+})
+
+test('client: отправляет Bearer-токен, парсит ErrorResponse и Retry-After, не отправляет Content-Type без body', async () => {
+  clientMod.setAccessToken('jwt-token-1')
+  assert.equal(storage.get(clientMod.TOKEN_STORAGE_KEY), 'jwt-token-1')
+
+  mockFetch((url, init) => {
+    assert.equal(url, '/api/v1/projects/p1/drafts/d1/apply')
+    assert.equal(init.method, 'POST')
+    assert.equal(init.headers.Authorization, 'Bearer jwt-token-1')
+    assert.equal(init.headers['Content-Type'], undefined)
+    assert.equal(init.body, undefined)
+    return jsonResponse({
+      draft_status: 'applied',
+      target: { kind: 'artifact', module: 'ikr' },
+      artifact_version: 2,
+      updated_data: {},
+      rationale: null,
+    })
+  })
+
+  const applied = await clientMod.apiRequest('/projects/p1/drafts/d1/apply', { method: 'POST' })
+  assert.equal(applied.draft_status, 'applied')
+
+  mockFetch(() => jsonResponse(
+    { error: { code: 'LLM_BUSY', message: 'Модель занята', details: { queue: 3 } } },
+    429,
+    { 'Retry-After': '7' },
+  ))
+
+  await assert.rejects(
+    () => clientMod.apiRequest('/projects/p1/dialogs/d1/messages', { method: 'POST', body: { text: 'hi' } }),
+    err => {
+      assert.ok(err instanceof clientMod.ApiError)
+      assert.equal(err.status, 429)
+      assert.equal(err.code, 'LLM_BUSY')
+      assert.equal(err.message, 'Модель занята')
+      assert.deepEqual(err.details, { queue: 3 })
+      assert.equal(err.retryAfterSeconds, 7)
+      return true
+    },
+  )
+})
+
+test('client: таймаут выбрасывает LLM_TIMEOUT, а 401 на /auth/me и /auth/login обрабатываются по-разному', async () => {
+  mockFetch((_url, init) => new Promise((_resolve, reject) => {
+    init.signal.addEventListener('abort', () => {
+      reject(new DOMException('Aborted', 'AbortError'))
+    })
+  }))
+
+  await assert.rejects(
+    () => clientMod.apiRequest('/health', { timeoutMs: 15 }),
+    err => err instanceof clientMod.ApiError && err.status === 0 && err.code === 'LLM_TIMEOUT',
+  )
+
+  let unauthorizedCalls = []
+  clientMod.setUnauthorizedHandler(token => unauthorizedCalls.push(token))
+  clientMod.setAccessToken('expired-jwt')
+
+  mockFetch(() => jsonResponse({ error: { code: 'AUTH_INVALID_CREDENTIALS', message: 'Неверный пароль' } }, 401))
+  await assert.rejects(
+    () => accountMod.accountApi.login({ email: 'u@example.com', password: 'wrong' }),
+    err => err instanceof clientMod.ApiError && err.status === 401 && err.code === 'AUTH_INVALID_CREDENTIALS',
+  )
+  assert.equal(unauthorizedCalls.length, 0)
+  assert.equal(clientMod.getAccessToken(), 'expired-jwt')
+
+  mockFetch(() => jsonResponse({ error: { code: 'AUTH_TOKEN_EXPIRED', message: 'Токен истёк' } }, 401))
+  await assert.rejects(
+    () => accountMod.accountApi.me(),
+    err => err instanceof clientMod.ApiError && err.status === 401 && err.code === 'AUTH_TOKEN_EXPIRED',
+  )
+  assert.deepEqual(unauthorizedCalls, ['expired-jwt'])
+  assert.equal(clientMod.getAccessToken(), null)
+})
+
+test('account + members: login сохраняет токен, stubs бросают 405, membersApi работает с REST', async () => {
+  mockFetch((url, init) => {
+    assert.equal(url, '/api/v1/auth/login')
+    assert.equal(init.headers.Authorization, undefined)
+    return jsonResponse({
+      access_token: 'fresh-jwt',
+      token_type: 'bearer',
+      user: { id: 'u1', name: 'Анна', email: 'anna@example.com', created_at: '2026-12-12T00:00:00Z' },
+    })
+  })
+  const authRes = await accountMod.accountApi.login({ email: 'anna@example.com', password: 'secret-password' })
+  assert.equal(authRes.access_token, 'fresh-jwt')
+  assert.equal(accountMod.accountApi.hasToken(), true)
+  assert.equal(accountMod.accountCapabilities.editProfile, false)
+
+  await assert.rejects(
+    () => accountMod.accountApi.updateProfile('u1', { name: 'Новое имя' }),
+    err => err instanceof clientMod.ApiError && err.status === 405 && err.code === 'METHOD_NOT_ALLOWED',
+  )
+
+  mockFetch((url, init) => {
+    assert.equal(url, '/api/v1/projects/p1/members')
+    assert.equal(init.method, 'POST')
+    assert.equal(init.headers.Authorization, 'Bearer fresh-jwt')
+    return jsonResponse({
+      user_id: 'u2',
+      name: 'Борис',
+      email: 'boris@example.com',
+      role: 'member',
+      joined_at: '2026-12-12T01:00:00Z',
+    }, 201)
+  })
+  const added = await membersMod.membersApi.addMember('p1', { email: 'boris@example.com' })
+  assert.equal(added.user_id, 'u2')
+  assert.equal(membersMod.MAX_PROJECT_MEMBERS, 7)
+})
+
+test('projects: PATCH маппит name -> title, опускает undefined/null, getRecommendedStepCopy обрабатывает general и этапы', async () => {
+  clientMod.setAccessToken('jwt-proj')
+  mockFetch((url, init) => {
+    assert.equal(url, '/api/v1/projects/p1')
+    assert.equal(init.method, 'PATCH')
+    const parsed = JSON.parse(init.body)
+    assert.deepEqual(parsed, { title: 'Новое название' })
+    assert.equal('name' in parsed, false)
+    assert.equal('description' in parsed, false)
+    return jsonResponse({
+      id: 'p1',
+      title: 'Новое название',
+      description: '',
+      onboarding_completed: false,
+      onboarding: { idea_summary: '', needs_idea_help: true, team_info: '', experience_level: '' },
+      backlog_version: 0,
+      created_at: '2026-12-12T00:00:00Z',
+      updated_at: '2026-12-12T00:00:00Z',
+    })
+  })
+
+  const updated = await projectsMod.projectApi.updateProject('p1', {
+    name: 'Новое название',
+    description: undefined,
+  })
+  assert.equal(updated.title, 'Новое название')
+
+  await assert.rejects(
+    () => projectsMod.projectApi.completeOnboarding('p1', { team_info: 'x'.repeat(501) }),
+    err => err instanceof clientMod.ApiError && err.status === 422 && err.code === 'VALIDATION_ERROR',
+  )
+
+  const copyGeneral = projectsMod.getRecommendedStepCopy({
+    project_id: 'p1',
+    title: 'Проект',
+    onboarding_completed: true,
+    recommended_step: 'Разобрать идею',
+    current_stage: 'general',
+    project_status: 'not_started',
+    phases: [],
+  })
+  assert.equal(copyGeneral.toolId, 'trainer')
+  assert.equal(copyGeneral.isTrainer, true)
+  assert.equal(projectsMod.moduleKeyToToolId('research_plan'), 'research')
+  assert.equal(projectsMod.OVERVIEW_STATUS_LABELS.done, 'Готово')
+})
+
+test('artifacts: version 0 с {} нормализуется без PUT, SMARTER шлёт time_bound, ResearchPlan round-trip', async () => {
+  clientMod.setAccessToken('jwt-art')
+
+  mockFetch((url, init) => {
+    assert.equal(url, '/api/v1/projects/p1/artifacts/canvas')
+    assert.equal(init.method, 'GET')
+    return jsonResponse({ id: null, module_type: 'canvas', status: 'not_started', version: 0, data: {} })
+  })
+  const emptyCanvas = await artifactsMod.canvasApi.get('p1')
+  assert.equal(emptyCanvas.version, 0)
+  assert.deepEqual(emptyCanvas.data, artifactsMod.createEmptyCanvas())
+  assert.equal(fetchCalls.length, 1)
+
+  mockFetch((url, init) => {
+    assert.equal(url, '/api/v1/projects/p1/artifacts/smarter')
+    assert.equal(init.method, 'PUT')
+    const sent = JSON.parse(init.body)
+    assert.equal(sent.expected_version, 1)
+    assert.equal(sent.data.time_bound, 'К 19 декабря')
+    assert.equal('timeBound' in sent.data, false)
+    return jsonResponse({
+      id: 'a-smarter',
+      module_type: 'smarter',
+      status: 'in_progress',
+      version: 2,
+      data: sent.data,
+    })
+  })
+  const savedSmarter = await artifactsMod.smarterApi.save('p1', {
+    expected_version: 1,
+    data: {
+      specific: 'MVP',
+      measurable: '80%',
+      achievable: 'Команда',
+      relevant: 'Студенты',
+      time_bound: 'К 19 декабря',
+      evaluate: '5 тестов',
+      reevaluate: 'Раз в неделю',
+      final_statement: null,
+    },
+  })
+  assert.equal(savedSmarter.version, 2)
+  assert.equal(savedSmarter.data.time_bound, 'К 19 декабря')
+
+  const planView = {
+    goals: [{ id: 'g1', text: 'Проверить спрос' }],
+    questions: [{ id: 'q1', text: 'Сколько подписок?' }],
+    hypotheses: [{ id: 'h1', text: '50% студентов', method: 'Опрос', criterion: '>= 50%', status: 'unverified' }],
+    audience: 'Студенты 18-23',
+    methods: ['Опрос'],
+    tasks: [{ id: 't1', text: 'Провести опрос', deadline: '2026-12-15', owner: 'Анна', method: 'Опрос', status: 'plan' }],
+    outcomes: 'Отчёт',
+    expanded: null,
+  }
+  const planDoc = artifactsMod.researchDocument(planView)
+  mockFetch((url, init) => {
+    assert.equal(url, '/api/v1/projects/p1/artifacts/research_plan')
+    assert.equal(init.method, 'PUT')
+    return jsonResponse({ id: 'a-rp', module_type: 'research_plan', status: 'done', version: 1, data: JSON.parse(init.body).data })
+  })
+  const savedPlan = await artifactsMod.researchApi.save('p1', { expected_version: 0, data: planDoc })
+  const backToView = artifactsMod.researchView(savedPlan.data)
+  assert.equal(backToView.goals[0].text, 'Проверить спрос')
+  assert.equal(backToView.hypotheses[0].criterion, '>= 50%')
+  assert.equal(artifactsMod.CANVAS_BLOCK_META.length, 9)
+})
+
+test('backlog + sprints + teamReviews: REST-методы, listDetails через Promise.all и доменные хелперы', async () => {
+  clientMod.setAccessToken('jwt-work')
+
+  const item1 = {
+    id: 'b1',
+    project_id: 'p1',
+    title: 'Парсер выписки',
+    item_type: 'task',
+    priority: 'high',
+    status: 'todo',
+    epic: 'Ядро',
+    assignee_user_id: null,
+    executor: 'agent',
+    executor_reason: 'Чёткая спецификация',
+    estimate_hours: 4,
+    story_points: 5,
+    acceptance_criteria: ['Точность >= 90%'],
+    position: 0,
+    version: 1,
+    created_at: '2026-12-12T00:00:00Z',
+    updated_at: '2026-12-12T00:00:00Z',
+  }
+
+  mockFetch((url, init) => {
+    assert.equal(url, '/api/v1/projects/p1/backlog/b1/agent-brief')
+    assert.equal(init.method, 'POST')
+    return jsonResponse({
+      item_id: 'b1',
+      executor: 'agent',
+      title: 'Парсер выписки',
+      brief_markdown: '# Парсер выписки',
+      acceptance_criteria: ['Точность >= 90%'],
+      context_summary: 'Готово',
+    })
+  })
+  const brief = await backlogMod.backlogApi.agentBrief('p1', 'b1')
+  assert.equal(brief.item_id, 'b1')
+
+  const previewBrief = backlogMod.buildAgentBrief(item1, [])
+  assert.ok(previewBrief.brief_markdown.includes('# Парсер выписки'))
+
+  const sprintSummary = {
+    id: 's1',
+    project_id: 'p1',
+    number: 1,
+    title: 'Спринт 1',
+    status: 'draft',
+    goal: 'MVP',
+    start_date: '2026-12-12',
+    end_date: '2026-12-19',
+    team_availability: { members: [{ user_id: 'u1', hours: 10 }], reserve_hours: 2, notes: '' },
+    capacity_unit: 'hours',
+    capacity_limit: 8,
+    implementation_plan: [],
+    definition_of_done: 'Тесты пройдены',
+    version: 1,
+    capacity_summary: sprintsMod.computeSprintCapacity({
+      capacity_unit: 'hours',
+      capacity_limit: null,
+      team_availability: { members: [{ user_id: 'u1', hours: 10 }], reserve_hours: 2, notes: '' },
+      items: [item1],
+    }),
+    created_at: '2026-12-12T00:00:00Z',
+    updated_at: '2026-12-12T00:00:00Z',
+  }
+
+  mockFetch(url => {
+    assert.equal(url, '/api/v1/projects/p1/sprints')
+    return jsonResponse([sprintSummary])
+  })
+  mockFetch(url => {
+    assert.equal(url, '/api/v1/projects/p1/sprints/s1')
+    return jsonResponse({ ...sprintSummary, items: [item1] })
+  })
+  const details = await sprintsMod.sprintsApi.listDetails('p1')
+  assert.equal(details.length, 1)
+  assert.equal(details[0].items[0].id, 'b1')
+  assert.equal(sprintsMod.canStartSprint(details[0], details), true)
+
+  mockFetch((url, init) => {
+    assert.equal(url, '/api/v1/projects/p1/team-reviews')
+    assert.equal(init.method, 'POST')
+    return jsonResponse({
+      id: 'r1',
+      project_id: 'p1',
+      sprint_id: 's1',
+      kind: 'retro',
+      review_date: '2026-12-12',
+      author_user_id: 'u1',
+      version: 1,
+      summary: 'Итоги',
+      items: reviewsMod.emptyReviewItems(),
+      created_at: '2026-12-12T00:00:00Z',
+      updated_at: '2026-12-12T00:00:00Z',
+    }, 201)
+  })
+  const createdReview = await reviewsMod.teamReviewsApi.create('p1', { kind: 'retro', sprint_id: 's1' })
+  assert.equal(createdReview.id, 'r1')
+})
+
+test('trainer: sendTurnWithRecovery обрабатывает first-message, 409 polling, 429 Retry-After, applyDraft и 409 DRAFT_STALE', async () => {
+  clientMod.setAccessToken('jwt-trainer')
+  const userMsg = {
+    id: 'um1',
+    client_message_id: 'cm-1',
+    author_user_id: 'u1',
+    author_name: 'Анна',
+    content: 'Помоги с ИКР',
+    mode: 'ikr',
+    active_field: null,
+    target_id: null,
+    material_ids: ['M01'],
+    created_at: '2026-12-12T00:00:00Z',
+  }
+  const assistantMsg = {
+    id: 'am1',
+    turn_id: 't1',
+    reply_to_id: 'um1',
+    reply: 'Готов черновик ИКР',
+    questions: ['Какое ручное действие исчезает?'],
+    quick_replies: ['Уточни уровень 2'],
+    cited_source_ids: ['M01'],
+    evidence_quotes: [{ source_id: 'M01', quote: 'Цитата' }],
+    agent_steps: [{ type: 'tool_call', seq: 1, label_ru: 'Чтение материалов', tool_name: 'get_materials', status: 'ok' }],
+    draft: {
+      id: 'dr1',
+      status: 'pending',
+      artifact_type: 'ikr',
+      target_kind: 'artifact',
+      target_id: null,
+      scope: 'field',
+      target_field: 'level_1_self_service',
+      target_label: 'Уровень 1',
+      summary: 'Черновик',
+      patch: { level_1_self_service: 'Сервис сам находит подписки' },
+      base_revisions: { ikr: 0 },
+      cited_source_ids: ['M01'],
+    },
+    created_at: '2026-12-12T00:00:02Z',
+  }
+
+  // 1) 429 LLM_BUSY -> retry with same client_message_id -> 409 GENERATION_IN_PROGRESS -> poll running -> poll succeeded
+  const statuses = []
+  mockFetch((url, init) => {
+    assert.equal(url, '/api/v1/projects/p1/dialogs/d1/messages')
+    assert.equal(JSON.parse(init.body).client_message_id, 'cm-1')
+    return jsonResponse({ error: { code: 'LLM_BUSY', message: 'Модель занята' } }, 429, { 'Retry-After': '1' })
+  })
+  mockFetch((url, init) => {
+    assert.equal(url, '/api/v1/projects/p1/dialogs/d1/messages')
+    assert.equal(JSON.parse(init.body).client_message_id, 'cm-1')
+    return jsonResponse({ error: { code: 'GENERATION_IN_PROGRESS', message: 'Ответ ещё формируется' } }, 409)
+  })
+  mockFetch(url => {
+    assert.equal(url, '/api/v1/projects/p1/dialogs/d1')
+    return jsonResponse({
+      id: 'd1',
+      title: 'ИКР',
+      module_type: 'ikr',
+      turns: [{ user_message: userMsg, assistant_message: null, run_status: 'running' }],
+    })
+  })
+  mockFetch(url => {
+    assert.equal(url, '/api/v1/projects/p1/dialogs/d1')
+    return jsonResponse({
+      id: 'd1',
+      title: 'ИКР',
+      module_type: 'ikr',
+      turns: [{ user_message: userMsg, assistant_message: assistantMsg, run_status: 'succeeded' }],
+    })
+  })
+
+  const settled = await trainerMod.sendTurnWithRecovery({
+    projectId: 'p1',
+    dialogId: 'd1',
+    isFirst: false,
+    payload: { client_message_id: 'cm-1', content: 'Помоги с ИКР', mode: 'ikr', material_ids: ['M01'] },
+    onStatus: msg => statuses.push(msg),
+    retryDelayMsOverride: 5,
+    pollIntervalMs: 5,
+  })
+  assert.equal(settled.turns[0].run_status, 'succeeded')
+  assert.equal(statuses.length, 2)
+
+  const view = trainerMod.dialogDetailToView(settled)
+  assert.equal(view.scope, 'ikr')
+  assert.equal(view.messages.length, 2)
+  assert.equal(view.messages[0].author_name, 'Анна')
+  assert.equal(view.messages[1].draft.id, 'dr1')
+  assert.equal(view.messages[1].run_status, 'succeeded')
+
+  // 2) first-message 200 -> getDialog
+  mockFetch((url, init) => {
+    assert.equal(url, '/api/v1/projects/p1/dialogs/first-message')
+    assert.equal(JSON.parse(init.body).dialog_id, '00000000-0000-4000-8000-000000000001')
+    return jsonResponse({ user_message: userMsg, assistant_message: assistantMsg })
+  })
+  mockFetch(url => {
+    assert.equal(url, '/api/v1/projects/p1/dialogs/00000000-0000-4000-8000-000000000001')
+    return jsonResponse({
+      id: '00000000-0000-4000-8000-000000000001',
+      title: 'Старт',
+      module_type: 'ikr',
+      turns: [{ user_message: userMsg, assistant_message: assistantMsg, run_status: 'succeeded' }],
+    })
+  })
+  const firstResult = await trainerMod.sendTurnWithRecovery({
+    projectId: 'p1',
+    dialogId: '00000000-0000-4000-8000-000000000001',
+    isFirst: true,
+    payload: {
+      dialog_id: '00000000-0000-4000-8000-000000000001',
+      client_message_id: 'cm-first',
+      content: 'Старт',
+      mode: 'ikr',
+      module_type: 'ikr',
+    },
+  })
+  assert.equal(firstResult.id, '00000000-0000-4000-8000-000000000001')
+
+  // 3) applyDraft with rationale and 409 DRAFT_STALE
+  mockFetch((url, init) => {
+    assert.equal(url, '/api/v1/projects/p1/drafts/dr1/apply')
+    assert.deepEqual(JSON.parse(init.body), { rationale: 'Принято командой' })
+    return jsonResponse({
+      draft_status: 'applied',
+      target: { kind: 'artifact', module: 'ikr' },
+      artifact_version: 2,
+      updated_data: {},
+      rationale: 'Принято командой',
+    })
+  })
+  const applied = await trainerMod.trainerApi.applyDraft('p1', 'dr1', '  Принято командой  ')
+  assert.equal(applied.rationale, 'Принято командой')
+
+  mockFetch(() => jsonResponse({ error: { code: 'DRAFT_STALE', message: 'Артефакт обновился' } }, 409))
+  await assert.rejects(
+    () => trainerMod.trainerApi.applyDraft('p1', 'dr1'),
+    err => err instanceof clientMod.ApiError && err.status === 409 && err.code === 'DRAFT_STALE',
+  )
+})
+
+test('workspaceStorage + panels: revision 0 -> initialLayout, раздельные visited и theorySeen, инварианты workspaceDocument', async () => {
+  const emptySaved = {
+    project_id: 'p1',
+    schema_version: 1,
+    revision: 0,
+    state: {
+      panels: [],
+      active_panel_id: null,
+      maximized_panel_id: null,
+      sidebar_collapsed: false,
+      active_dialog_id: null,
+      theory_positions: {},
+      trainer_seen_tools: ['ikr'],
+    },
+    updated_at: null,
+  }
+
+  const restored = workspaceMod.restoreWorkspace(emptySaved, ['research_plan'])
+  assert.equal(restored.revision, 0)
+  assert.deepEqual(restored.layout.panels, panelsMod.initialLayout.panels)
+  assert.deepEqual(restored.layout.visited, ['ikr'])
+  assert.deepEqual(restored.layout.theorySeen, ['research'])
+
+  // Открытие 'ikr': visited уже содержит 'ikr' -> не двигает trainer, но theorySeen не содержит 'ikr' -> открывает theory-ikr!
+  const afterIkr = panelsMod.updateLayout(restored.layout, { type: 'open', tool: 'ikr' })
+  assert.equal(afterIkr.panels.length, 1)
+  assert.deepEqual(afterIkr.panels[0].tabs, ['trainer', 'ikr', 'theory-ikr'])
+  assert.deepEqual(afterIkr.theorySeen, ['research', 'ikr'])
+
+  // Открытие 'research': visited НЕ содержит 'research' -> открывает trainer в правой панели, но theorySeen уже содержит 'research' -> НЕ открывает theory-research!
+  const afterResearch = panelsMod.updateLayout(afterIkr, { type: 'open', tool: 'research' })
+  assert.equal(afterResearch.panels.length, 2)
+  assert.equal(afterResearch.panels[1].tabs.includes('trainer'), true)
+  assert.equal(afterResearch.panels.some(p => p.tabs.includes('theory-research')), false)
+  assert.deepEqual(afterResearch.visited, ['ikr', 'research'])
+
+  const doc = workspaceMod.workspaceDocument(
+    {
+      layout: afterResearch,
+      split: 62,
+      collapsed: false,
+      projectExpanded: true,
+      historyOpen: false,
+      activeDialogs: {},
+    },
+    'd1',
+    ['smarter'],
+  )
+  assert.equal(doc.active_dialog_id, 'd1')
+  assert.deepEqual(doc.trainer_seen_tools, ['smarter', 'ikr', 'research_plan'])
+  assert.equal(doc.panels.reduce((sum, p) => sum + p.tabs.length, 0) <= 10, true)
+
+  clientMod.setAccessToken('jwt-ws')
+  mockFetch((url, init) => {
+    assert.equal(url, '/api/v1/users/me/preferences')
+    assert.equal(init.method, 'PUT')
+    assert.deepEqual(JSON.parse(init.body), { theory_seen_tools: ['ikr', 'research_plan'] })
+    return jsonResponse({ theory_seen_tools: ['ikr', 'research_plan'], updated_at: '2026-12-12T00:00:00Z' })
+  })
+  const prefs = await workspaceMod.saveUserPreferences(['ikr', 'research'])
+  assert.deepEqual(prefs.theory_seen_tools, ['ikr', 'research_plan'])
+
+  // Проверка отсутствия обращений к localStorage в workspaceStorage
+  assert.equal(storage.size, 1) // Только JWT-токен в localStorage!
+})
+
+test('edge-cases: NETWORK_ERROR, HTTP-date Retry-After, 409 DIALOG_ALREADY_EXISTS и restoreWorkspace с revision > 0', async () => {
+  mockFetch(() => Promise.reject(new TypeError('Failed to fetch')))
+  await assert.rejects(
+    () => clientMod.apiRequest('/health'),
+    err => err instanceof clientMod.ApiError && err.status === 0 && err.code === 'NETWORK_ERROR',
+  )
+
+  const futureDate = new Date(Date.now() + 10_000).toUTCString()
+  assert.ok((clientMod.parseRetryAfter(futureDate) ?? 0) >= 1)
+  assert.equal(clientMod.parseRetryAfter('0'), null)
+
+  clientMod.setAccessToken('jwt-edge')
+  mockFetch(() => jsonResponse({ error: { code: 'DIALOG_ALREADY_EXISTS', message: 'Уже существует' } }, 409))
+  mockFetch(url => {
+    assert.equal(url, '/api/v1/projects/p1/dialogs/00000000-0000-4000-8000-000000000002')
+    return jsonResponse({
+      id: '00000000-0000-4000-8000-000000000002',
+      title: 'Существующий',
+      module_type: 'smarter',
+      turns: [{
+        user_message: {
+          id: 'u1',
+          client_message_id: 'cm-dup',
+          author_user_id: 'user-1',
+          author_name: null,
+          content: 'Привет',
+          mode: 'smarter',
+          active_field: null,
+          target_id: null,
+          material_ids: [],
+          created_at: '2026-12-12T00:00:00Z',
+        },
+        assistant_message: {
+          id: 'a1',
+          turn_id: 't1',
+          reply_to_id: 'u1',
+          reply: 'Ответ',
+          questions: [],
+          quick_replies: [],
+          cited_source_ids: [],
+          evidence_quotes: [],
+          agent_steps: [],
+          draft: null,
+          created_at: '2026-12-12T00:00:01Z',
+        },
+        run_status: 'succeeded',
+      }],
+    })
+  })
+  const dupResult = await trainerMod.sendTurnWithRecovery({
+    projectId: 'p1',
+    dialogId: '00000000-0000-4000-8000-000000000002',
+    isFirst: true,
+    payload: {
+      dialog_id: '00000000-0000-4000-8000-000000000002',
+      client_message_id: 'cm-dup',
+      content: 'Привет',
+      mode: 'smarter',
+    },
+    pollIntervalMs: 5,
+  })
+  assert.equal(dupResult.turns[0].assistant_message.reply, 'Ответ')
+
+  const restoredNonZero = workspaceMod.restoreWorkspace({
+    project_id: 'p1',
+    schema_version: 1,
+    revision: 4,
+    state: {
+      panels: [
+        { id: 'left', width_ratio: 0.4, active_tab_id: 'smarter', tabs: [{ id: 'smarter', kind: 'tool', module_key: 'smarter' }] },
+        { id: 'right', width_ratio: 0.6, active_tab_id: 'trainer', tabs: [{ id: 'trainer', kind: 'trainer', module_key: null }] },
+      ],
+      active_panel_id: 'right',
+      maximized_panel_id: 'right',
+      sidebar_collapsed: true,
+      active_dialog_id: 'd-42',
+      theory_positions: { 'theory-smarter': { section_id: 'smarter', scroll_y: 240 } },
+      trainer_seen_tools: ['smarter'],
+    },
+    updated_at: '2026-12-12T00:00:00Z',
+  }, ['smarter'], 'smarter')
+  assert.equal(restoredNonZero.revision, 4)
+  assert.equal(restoredNonZero.split, 40)
+  assert.equal(restoredNonZero.collapsed, true)
+  assert.equal(restoredNonZero.layout.maximized, 'right')
+  assert.equal(restoredNonZero.layout.theoryScroll['theory-smarter'], 240)
+  assert.equal(restoredNonZero.activeDialogs.smarter, 'd-42')
+  assert.equal(restoredNonZero.activeDialogs.general, undefined)
+
+  // Ratchet: DIALOG_ALREADY_EXISTS когда новый client_message_id ещё не попал в диалог -> досылает POST /messages
+  mockFetch(() => jsonResponse({ error: { code: 'DIALOG_ALREADY_EXISTS', message: 'Уже существует' } }, 409))
+  mockFetch(url => {
+    assert.equal(url, '/api/v1/projects/p1/dialogs/00000000-0000-4000-8000-000000000003')
+    return jsonResponse({
+      id: '00000000-0000-4000-8000-000000000003',
+      title: 'Первый',
+      module_type: 'ikr',
+      turns: [{
+        user_message: {
+          id: 'u-old',
+          client_message_id: 'cm-old',
+          author_user_id: 'user-1',
+          author_name: null,
+          content: 'Старый текст',
+          mode: 'ikr',
+          active_field: null,
+          target_id: null,
+          material_ids: [],
+          created_at: '2026-12-12T00:00:00Z',
+        },
+        assistant_message: {
+          id: 'a-old',
+          turn_id: 't-old',
+          reply_to_id: 'u-old',
+          reply: 'Старый ответ',
+          questions: [],
+          quick_replies: [],
+          cited_source_ids: [],
+          evidence_quotes: [],
+          agent_steps: [],
+          draft: null,
+          created_at: '2026-12-12T00:00:01Z',
+        },
+        run_status: 'succeeded',
+      }],
+    })
+  })
+  mockFetch((url, init) => {
+    assert.equal(url, '/api/v1/projects/p1/dialogs/00000000-0000-4000-8000-000000000003/messages')
+    assert.equal(init.method, 'POST')
+    assert.equal(JSON.parse(init.body).client_message_id, 'cm-new')
+    return jsonResponse({ user_message: { id: 'u-new' }, assistant_message: { id: 'a-new', reply: 'Новый ответ' } })
+  })
+  mockFetch(url => {
+    assert.equal(url, '/api/v1/projects/p1/dialogs/00000000-0000-4000-8000-000000000003')
+    return jsonResponse({
+      id: '00000000-0000-4000-8000-000000000003',
+      title: 'Первый',
+      module_type: 'ikr',
+      turns: [{
+        user_message: {
+          id: 'u-new',
+          client_message_id: 'cm-new',
+          author_user_id: 'user-1',
+          author_name: null,
+          content: 'Отредактированный вопрос',
+          mode: 'ikr',
+          active_field: null,
+          target_id: null,
+          material_ids: [],
+          created_at: '2026-12-12T00:00:02Z',
+        },
+        assistant_message: {
+          id: 'a-new',
+          turn_id: 't-new',
+          reply_to_id: 'u-new',
+          reply: 'Новый ответ',
+          questions: [],
+          quick_replies: [],
+          cited_source_ids: [],
+          evidence_quotes: [],
+          agent_steps: [],
+          draft: null,
+          created_at: '2026-12-12T00:00:03Z',
+        },
+        run_status: 'succeeded',
+      }],
+    })
+  })
+  const recoveredFollowup = await trainerMod.sendTurnWithRecovery({
+    projectId: 'p1',
+    dialogId: '00000000-0000-4000-8000-000000000003',
+    isFirst: true,
+    payload: {
+      dialog_id: '00000000-0000-4000-8000-000000000003',
+      client_message_id: 'cm-new',
+      content: 'Отредактированный вопрос',
+      mode: 'ikr',
+    },
+    pollIntervalMs: 5,
+  })
+  assert.equal(recoveredFollowup.turns.at(-1)?.assistant_message?.reply, 'Новый ответ')
+})
+
+test('SSR рендер компонентов и pure-хелперы (ProjectOverview, ProjectSwitcher, AccountMenu, Canvas, StoryMap, ResearchMaterials, Sprints)', async () => {
+  const [
+    { Canvas },
+    { StoryMap },
+    { materialPayload, ResearchAnalysisView },
+    { ProjectOverview },
+    { ProjectSwitcher },
+    { AccountMenu },
+  ] = await Promise.all([
+    load('workspace/Canvas.tsx'),
+    load('workspace/StoryMap.tsx'),
+    load('workspace/ResearchMaterials.tsx'),
+    load('workspace/ProjectOverview.tsx'),
+    load('workspace/ProjectSwitcher.tsx'),
+    load('AccountMenu.tsx'),
+  ])
+
+  for (const Component of [Canvas, StoryMap]) {
+    assert.ok(renderToStaticMarkup(createElement(Component, { value: {}, onChange: () => {} })).length > 0)
+  }
+
+  const originalMaterial = {
+    id: 'm1',
+    project_id: 'p1',
+    code: 'R01',
+    title: 'Интервью',
+    kind: 'interview',
+    status: 'conducted',
+    conducted_at: '2026-12-10T08:15:00Z',
+    plan_action_ref: null,
+    created_by: 'u1',
+    content: 'Текст',
+    created_at: '2026-12-10T08:15:00Z',
+  }
+  const patch = materialPayload({
+    ...originalMaterial,
+    title: 'Новое название',
+    conducted_at: '2026-12-10',
+    plan_action_ref: '',
+  }, originalMaterial)
+  assert.deepEqual(patch, { title: 'Новое название' })
+
+  const analysisHtml = renderToStaticMarkup(createElement(ResearchAnalysisView, {
+    materials: [originalMaterial],
+    planHypotheses: [],
+    onChange: () => {},
+    analysis: {
+      summary: '',
+      findings: [{ id: 'a', text: 'Наблюдение', cited_source_ids: [originalMaterial.code, 'R02'] }],
+      hypothesis_verdicts: [],
+      next_actions: [],
+    },
+  }))
+  assert.match(analysisHtml, /источник не найден/)
+  assert.match(analysisHtml, /R02/)
+
+  assert.throws(() => sprintsMod.computeSprintCapacity({
+    capacity_unit: 'sp',
+    capacity_limit: null,
+    team_availability: { members: [], reserve_hours: 0, notes: '' },
+    items: [],
+  }), { code: 'VALIDATION_ERROR' })
+
+  const project = {
+    id: 'p-ssr',
+    title: 'Туту',
+    description: 'Тест',
+    onboarding_completed: true,
+    onboarding: { idea_summary: 'Идея', needs_idea_help: false, team_info: '', experience_level: '' },
+    backlog_version: 0,
+    created_at: '2026-12-10T10:00:00Z',
+    updated_at: '2026-12-10T10:00:00Z',
+  }
+  const overview = {
+    project_id: project.id,
+    title: project.title,
+    onboarding_completed: true,
+    recommended_step: 'Составить план исследования',
+    current_stage: 'research_plan',
+    project_status: 'in_progress',
+    phases: [
+      {
+        key: 'discovery',
+        title: 'Исследование и проблема',
+        done: 1,
+        total: 2,
+        modules: [
+          { key: 'ikr', title: 'ИКР', status: 'done', needs_review: false },
+          { key: 'research_plan', title: 'План исследования', status: 'in_progress', needs_review: true },
+        ],
+      },
+    ],
+  }
+  const overviewHtml = renderToStaticMarkup(createElement(ProjectOverview, {
+    project,
+    members: [],
+    overview,
+    onOpenTeam: () => {},
+    onOpen: () => {},
+    onSave: async () => {},
+  }))
+  assert.match(overviewHtml, /1 из 2/)
+  assert.match(overviewHtml, /Нужно пересмотреть/)
+  assert.match(overviewHtml, /Готово/)
+  assert.match(overviewHtml, /Составить план исследования/)
+
+  const switcherExpanded = renderToStaticMarkup(createElement(ProjectSwitcher, {
+    currentProject: project,
+    collapsed: false,
+    onLoadProjects: async () => [project],
+    onSelectProject: () => {},
+    onCreateProject: () => {},
+    onOpenProjects: () => {},
+  }))
+  assert.match(switcherExpanded, /Туту/)
+  assert.match(switcherExpanded, /aria-controls="workspace-project-switcher"/)
+
+  const switcherCollapsed = renderToStaticMarkup(createElement(ProjectSwitcher, {
+    currentProject: project,
+    collapsed: true,
+    onLoadProjects: async () => [project],
+    onSelectProject: () => {},
+    onCreateProject: () => {},
+    onOpenProjects: () => {},
+  }))
+  assert.match(switcherCollapsed, /aria-label="Проект: Туту"/)
+
+  const profileInitial = { id: 'u1', name: 'Денис', email: 'denis@example.test', created_at: '2026-12-10T10:00:00Z', avatar_url: null }
+  const menuInitialHtml = renderToStaticMarkup(createElement(AccountMenu, { profile: profileInitial, onLogout: () => {} }))
+  assert.match(menuInitialHtml, /Денис/)
+  assert.doesNotMatch(menuInitialHtml, /<img /)
+
+  const menuAvatarHtml = renderToStaticMarkup(createElement(AccountMenu, {
+    profile: { ...profileInitial, avatar_url: 'data:image/png;base64,iVBORw0KGgo=' },
+  }))
+  assert.match(menuAvatarHtml, /<img src="data:image\/png;base64,/)
+})

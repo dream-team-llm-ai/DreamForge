@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { BACKLOG_EXECUTOR_LABELS, BACKLOG_PRIORITY_LABELS } from '../api/mockBacklog'
+import { BACKLOG_EXECUTOR_LABELS, BACKLOG_PRIORITY_LABELS } from '../api/backlog'
+import { errorMessage } from '../api/client'
 import {
   SPRINT_STATUS_LABELS,
   canStartSprint,
   computeSprintCapacity,
-} from '../api/mockSprints'
+} from '../api/sprints'
 import type {
   BacklogExecutor,
   BacklogItemOut,
@@ -42,6 +43,8 @@ export function Sprints({
   onSelectSprint,
   onChangeSprints,
   onCreateSprint,
+  onStartSprint,
+  onCompleteSprint,
   error,
   activeTab = 'plan',
   onTabChange,
@@ -56,6 +59,8 @@ export function Sprints({
   onSelectSprint: (id: string) => void
   onChangeSprints: (next: SprintDetailOut[]) => void
   onCreateSprint: () => Promise<void>
+  onStartSprint?: (sprintId: string) => Promise<void>
+  onCompleteSprint?: (sprintId: string) => Promise<void>
   error?: string
   activeTab?: SprintsSubtab
   onTabChange?: (tab: SprintsSubtab) => void
@@ -65,6 +70,7 @@ export function Sprints({
 }) {
   const [pickerOpen, setPickerOpen] = useState(false)
   const [creating, setCreating] = useState(false)
+  const [statusBusy, setStatusBusy] = useState(false)
   const [actionError, setActionError] = useState('')
   const [confirmComplete, setConfirmComplete] = useState(false)
   const [draftPlanRow, setDraftPlanRow] = useState<ImplementationPlanItem | null>(null)
@@ -458,7 +464,7 @@ export function Sprints({
             <button
               type="button"
               className="sprints-primary-btn"
-              disabled={!startAllowed}
+              disabled={!startAllowed || statusBusy}
               title={
                 startAllowed
                   ? 'Перевести спринт в статус «Активный»'
@@ -468,12 +474,25 @@ export function Sprints({
                       ? 'Нельзя запустить: запланировано больше доступной ёмкости'
                       : 'Нельзя запустить: дата окончания раньше даты начала'
               }
-              onClick={() => {
+              onClick={async () => {
+                if (statusBusy) return
                 setConfirmComplete(false)
-                updateCurrentSprint(sprint => ({ ...sprint, status: 'active' }))
+                if (!onStartSprint) {
+                  updateCurrentSprint(sprint => ({ ...sprint, status: 'active' }))
+                  return
+                }
+                setStatusBusy(true)
+                setActionError('')
+                try {
+                  await onStartSprint(currentSprint.id)
+                } catch (err) {
+                  setActionError(errorMessage(err, 'Не удалось запустить спринт.'))
+                } finally {
+                  setStatusBusy(false)
+                }
               }}
             >
-              Запустить
+              {statusBusy ? 'Запускаем…' : 'Запустить'}
             </button>
           )}
 
@@ -483,17 +502,33 @@ export function Sprints({
                 <button
                   type="button"
                   className="sprints-primary-btn"
-                  onClick={() => {
+                  disabled={statusBusy}
+                  onClick={async () => {
+                    if (statusBusy) return
                     setPickerOpen(false)
-                    setConfirmComplete(false)
-                    updateCurrentSprint(sprint => ({ ...sprint, status: 'completed' }))
+                    if (!onCompleteSprint) {
+                      setConfirmComplete(false)
+                      updateCurrentSprint(sprint => ({ ...sprint, status: 'completed' }))
+                      return
+                    }
+                    setStatusBusy(true)
+                    setActionError('')
+                    try {
+                      await onCompleteSprint(currentSprint.id)
+                      setConfirmComplete(false)
+                    } catch (err) {
+                      setActionError(errorMessage(err, 'Не удалось завершить спринт.'))
+                    } finally {
+                      setStatusBusy(false)
+                    }
                   }}
                 >
-                  Подтвердить завершение
+                  {statusBusy ? 'Завершаем…' : 'Подтвердить завершение'}
                 </button>
                 <button
                   type="button"
                   className="sprints-ghost-btn"
+                  disabled={statusBusy}
                   onClick={() => setConfirmComplete(false)}
                 >
                   Отмена
@@ -503,6 +538,7 @@ export function Sprints({
               <button
                 type="button"
                 className="sprints-primary-btn"
+                disabled={statusBusy}
                 onClick={() => setConfirmComplete(true)}
               >
                 Завершить

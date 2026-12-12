@@ -3,8 +3,8 @@ import {
   MAX_PROJECT_MEMBERS,
   MEMBER_ROLE_LABELS,
   RECOMMENDED_TEAM_MIN,
-} from '../api/mockMembers'
-import { errorMessage } from '../api/mockStorage'
+} from '../api/members'
+import { errorMessage } from '../api/client'
 import type { ProjectMemberOut } from '../api/types'
 import { IconButton } from './Icon'
 import './teamMembers.css'
