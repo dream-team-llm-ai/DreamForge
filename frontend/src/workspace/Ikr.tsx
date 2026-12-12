@@ -14,12 +14,12 @@ const funnelTransfer = 'application/x-dreamforge-funnel'
 export function Ikr({ value, onChange, error }: {
   value: IkrValue
   onChange: (value: IkrValue) => void
-  error: boolean
+  error: string
 }) {
   const [dragged, setDragged] = useState<string | null>(null)
 
   function updateFunnel(funnel: FunnelLevel[]) {
-    onChange({ ...value, funnel })
+    onChange({ ...value, funnel: funnel.map((row, index) => ({ ...row, order: index + 1 })) })
   }
 
   function moveLevel(id: string, index: number) {
@@ -39,7 +39,7 @@ export function Ikr({ value, onChange, error }: {
           {fields.map(([title, placeholder], index) => (
             <label key={title}>
               <span className="ikr-field-label"><span aria-hidden="true">{index + 1}</span>{title}</span>
-              <textarea className="artifact-textarea" placeholder={placeholder} value={value.levels[index]}
+              <textarea className="artifact-textarea" placeholder={placeholder} value={value.levels[index]} maxLength={4000}
                 onChange={event => {
                   const levels: IkrValue['levels'] = [...value.levels]
                   levels[index] = event.target.value
@@ -52,7 +52,7 @@ export function Ikr({ value, onChange, error }: {
       <section className="ikr-funnel" aria-labelledby="ikr-funnel">
         <header>
           <h2 id="ikr-funnel">Воронка ИКР</h2>
-          <IconButton icon="ikr-add" label="Добавить уровень" onClick={() => {
+          <IconButton icon="ikr-add" label="Добавить уровень" disabled={value.funnel.length >= 20} onClick={() => {
             const level = { id: crypto.randomUUID(), text: '' }
             updateFunnel([...value.funnel, level])
           }} />
@@ -78,10 +78,10 @@ export function Ikr({ value, onChange, error }: {
                 event.dataTransfer.effectAllowed = 'move'
                 setDragged(level.id)
               }} onDragEnd={() => setDragged(null)}>{index + 1}</span>
-              <input aria-label={`Уровень воронки ${index + 1}`} placeholder="Опишите уровень" value={level.text}
+              <input aria-label={`Уровень воронки ${index + 1}`} placeholder="Опишите уровень" maxLength={2000} value={level.text}
                 aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-                onChange={event => updateFunnel(value.funnel.map(row => row.id === level.id
-                  ? { ...row, text: event.target.value } : row))}
+                onChange={event => onChange({ ...value, funnel: value.funnel.map(row => row.id === level.id
+                  ? { ...row, text: event.target.value } : row) })}
                 onKeyDown={event => {
                   if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return
                   event.preventDefault()
@@ -93,7 +93,7 @@ export function Ikr({ value, onChange, error }: {
           ))}
         </ol>
       </section>
-      {error && <p className="field-error" role="alert">Не удалось сохранить ИКР в этом браузере.</p>}
+      {error && <p className="field-error" role="alert">{error}</p>}
     </div>
   )
 }

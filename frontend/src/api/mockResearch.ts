@@ -1,11 +1,17 @@
+import type { ActionPlanItem, HypothesisItem, ResearchPlanData } from './types'
+import { artifactApi } from './mockArtifact'
+import { MockApiError } from './mockStorage'
+import { normalizeResearchPlan, record } from './normalizers'
+
 export type ResearchItem = { id: string; text: string }
-export type Hypothesis = ResearchItem & { method: string; criterion: string }
-export type ResearchTask = ResearchItem & { deadline: string; owner: string }
+export type Hypothesis = ResearchItem & { method: string; criterion: string; status?: HypothesisItem['status'] }
+export type ResearchTask = ResearchItem & { deadline: string; owner: string; method?: ActionPlanItem['method']; status?: ActionPlanItem['status'] }
 export type ResearchPlan = {
   goals: ResearchItem[]
   questions: ResearchItem[]
   hypotheses: Hypothesis[]
-  audience: string
+  audience: ResearchPlanData['target_audience']
+  methods?: ResearchPlanData['methods']
   tasks: ResearchTask[]
   outcomes: string
   expanded: string | null
@@ -20,52 +26,78 @@ export const researchSuggestion: Hypothesis = {
   criterion: 'Не менее 50% положительных ответов',
 }
 
-function demoPlan(): ResearchPlan {
+export function researchView(data: ResearchPlanData): ResearchPlan {
   return {
-    goals: [
-      { id: 'goal-1', text: 'Выяснить, как студенты отслеживают подписки' },
-      { id: 'goal-2', text: 'Оценить потребность в автоматическом поиске подписок' },
-    ],
-    questions: [{ id: 'question-1', text: 'Как часто за последние три месяца студенты забывали отменять подписки?' }],
-    hypotheses: [
-      {
-        id: 'hypothesis-1',
-        text: 'Не менее 60% опрошенных студентов за последние три месяца хотя бы раз забывали отменить подписку до очередного списания.',
-        method: 'Опрос',
-        criterion: 'Не менее 60% положительных ответов',
-      },
-      { id: 'hypothesis-2', text: 'Студенты готовы предоставить банковскую выписку для поиска подписок.', method: '', criterion: '' },
-    ],
-    audience: 'Студенты 18–23 лет с платными подписками. Набор через студенческие сообщества. План: 5 интервью и опрос 50 человек.',
-    tasks: [
-      { id: 'task-1', text: 'Подготовить вопросы для интервью и опроса', deadline: '5 дек.', owner: 'Анна' },
-      { id: 'task-2', text: 'Провести 5 интервью', deadline: '7 дек.', owner: 'Анна' },
-      { id: 'task-3', text: 'Опросить 50 студентов', deadline: '9 дек.', owner: 'Михаил' },
-      { id: 'task-4', text: 'Проанализировать конкурентов', deadline: '9 дек.', owner: 'Иван' },
-      { id: 'task-5', text: 'Проанализировать результаты', deadline: '10 дек.', owner: 'Анна' },
-    ],
-    outcomes: 'Выявить потребности пользователей и барьеры при загрузке выписки, оценить гипотезы и определить приоритетные функции MVP.',
-    expanded: 'hypothesis-1',
+    goals: data.goals.map((text, index) => ({ id: 'goal-' + index, text })),
+    questions: data.research_questions.map((text, index) => ({ id: 'question-' + index, text })),
+    hypotheses: data.hypotheses.map((row, index) => ({
+      id: 'hypothesis-' + (index + 1), text: row.statement, method: row.verification_method,
+      criterion: row.success_criterion, status: row.status,
+    })),
+    audience: data.target_audience,
+    tasks: data.action_plan.map((row, index) => ({ ...row, id: 'task-' + index, text: row.action })),
+    outcomes: data.expected_results,
+    methods: data.methods,
+    expanded: null,
   }
 }
 
-function key(email: string) {
-  return `dreamforge.research.v1:${email.trim().toLowerCase()}`
+export function researchDocument(plan: ResearchPlan): ResearchPlanData {
+  return {
+    goals: plan.goals.map(row => row.text),
+    research_questions: plan.questions.map(row => row.text),
+    hypotheses: plan.hypotheses.map(row => ({
+      statement: row.text, verification_method: row.method, success_criterion: row.criterion, status: row.status,
+    })),
+    target_audience: plan.audience,
+    action_plan: plan.tasks.map(row => ({
+      action: row.text, deadline: row.deadline, owner: row.owner, method: row.method, status: row.status,
+    })),
+    expected_results: plan.outcomes,
+    methods: plan.methods,
+  }
 }
 
-export const researchApi = {
-  read(email: string): ResearchPlan {
-    try {
-      const saved = JSON.parse(localStorage.getItem(key(email)) ?? 'null')
-      if (saved && ['goals', 'questions', 'hypotheses', 'tasks'].every(field => Array.isArray(saved[field]))) {
-        return { ...demoPlan(), ...saved }
-      }
-    } catch {
-      // The demo remains editable without local storage.
-    }
-    return demoPlan()
-  },
-  save(email: string, value: ResearchPlan) {
-    localStorage.setItem(key(email), JSON.stringify(value))
-  },
+function validateResearchPlan(data: ResearchPlanData) {
+  if (data.goals.length > 50 || data.goals.some(item => item.length > 500)) {
+    throw new MockApiError(422, 'VALIDATION_ERROR', 'Допустимо до 50 целей длиной не более 500 символов.')
+  }
+  if (data.research_questions.length > 50 || data.research_questions.some(item => item.length > 500)) {
+    throw new MockApiError(422, 'VALIDATION_ERROR', 'Допустимо до 50 вопросов длиной не более 500 символов.')
+  }
+  if (data.hypotheses.length > 50 || data.hypotheses.some(item =>
+    item.statement.length > 1000 || item.verification_method.length > 1000 || item.success_criterion.length > 1000,
+  )) {
+    throw new MockApiError(422, 'VALIDATION_ERROR', 'Допустимо до 50 гипотез, поля не длиннее 1000 символов.')
+  }
+  if (typeof data.target_audience === 'string' && data.target_audience.length > 4000) {
+    throw new MockApiError(422, 'VALIDATION_ERROR', 'Описание целевой аудитории не должно превышать 4000 символов.')
+  }
+  if (data.action_plan.length > 50 || data.action_plan.some(item =>
+    item.action.length > 1000 || item.deadline.length > 200 || item.owner.length > 200 ||
+    (typeof item.method === 'string' && item.method.length > 200),
+  )) {
+    throw new MockApiError(422, 'VALIDATION_ERROR', 'Допустимо до 50 шагов плана, действие до 1000 символов, срок/ответственный/метод до 200.')
+  }
+  if (Array.isArray(data.methods) && (data.methods.length > 50 || data.methods.some(item => item.length > 500))) {
+    throw new MockApiError(422, 'VALIDATION_ERROR', 'Допустимо до 50 методов исследования длиной не более 500 символов.')
+  }
+  if (data.expected_results.length > 4000) {
+    throw new MockApiError(422, 'VALIDATION_ERROR', 'Ожидаемые результаты не должны превышать 4000 символов.')
+  }
 }
+
+export const researchApi = artifactApi('research_plan', 'research', raw => {
+  if (!Array.isArray(raw.questions)) return normalizeResearchPlan(raw)
+  const items = (value: unknown) => Array.isArray(value) ? value.map(record) : []
+  return normalizeResearchPlan({
+    ...raw,
+    goals: items(raw.goals).map(row => row.text),
+    research_questions: items(raw.questions).map(row => row.text),
+    hypotheses: items(raw.hypotheses).map(row => ({
+      ...row, statement: row.text, verification_method: row.method, success_criterion: row.criterion,
+    })),
+    action_plan: items(raw.tasks).map(row => ({ ...row, action: row.text })),
+    expected_results: raw.outcomes,
+  })
+}, validateResearchPlan)
