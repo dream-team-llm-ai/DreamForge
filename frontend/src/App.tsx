@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { accountApi, type Profile } from './api/account'
 import {
   ApiError,
@@ -10,6 +10,7 @@ import {
 import { projectApi } from './api/projects'
 import type { AuthTokenResponse, ProjectOut } from './api/types'
 import { Login } from './Login'
+import { LegalPage, legalDocuments } from './Legal'
 import { Onboarding } from './Onboarding'
 import { ProjectCreation } from './ProjectCreation'
 import { Registration } from './Registration'
@@ -24,8 +25,12 @@ const titles: Record<Route['name'], string> = {
   'project-new': 'Создание проекта',
   onboarding: 'Онбординг',
   workspace: 'ИИ-тренер',
+  legal: 'Правовые документы',
+  admin: 'Администрирование',
   unknown: 'DreamForge',
 }
+
+const Admin = lazy(() => import('./Admin'))
 
 type ProjectLoad = { key: string; projects: ProjectOut[]; error: string; notFound?: boolean }
 
@@ -146,7 +151,7 @@ export function App() {
   const redirect =
     authLoading || authError
       ? null
-      : !sessionUser && !authRoute
+      : !sessionUser && !authRoute && routeName !== 'legal'
         ? '/login'
         : sessionUser && (routeName === 'unknown' || routeName === 'login')
           ? '/projects'
@@ -226,8 +231,8 @@ export function App() {
       document.title = result.notFound ? 'Проект не найден · DreamForge' : 'Ошибка загрузки · DreamForge'
       return
     }
-    document.title = `${titles[route.name]} · DreamForge`
-  }, [route.name, projectId, result, project])
+    document.title = `${route.name === 'legal' ? legalDocuments[route.document].title : titles[route.name]} · DreamForge`
+  }, [route, projectId, result, project])
 
   function completeAuthentication(next: AuthTokenResponse) {
     setSessionUser(next.user)
@@ -266,6 +271,7 @@ export function App() {
   }
 
   if (redirect) return null
+  if (route.name === 'legal') return <LegalPage document={route.document} />
   if (route.name === 'login') return <Login onComplete={completeAuthentication} />
   if (route.name === 'register') return <Registration profile={sessionUser} onComplete={completeAuthentication} />
 
@@ -315,6 +321,11 @@ export function App() {
   }
 
   if (!sessionUser) return null
+  if (route.name === 'admin') {
+    return sessionUser.is_admin
+      ? <Suspense fallback={<p role="status">Загрузка…</p>}><Admin /></Suspense>
+      : <main id="main-content" className="project-main"><p role="alert">Требуются права администратора.</p><a href="/projects">К проектам</a></main>
+  }
 
   if (route.name === 'projects' || (projectId && !project)) {
     return (

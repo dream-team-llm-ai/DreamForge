@@ -2,7 +2,7 @@ import { useRef } from 'react'
 import { researchMethods, type Hypothesis, type ResearchItem, type ResearchPlan, type ResearchTask } from '../api/artifacts'
 import type { MaterialCreate, MaterialOut, MaterialUpdate, ResearchAnalysisData } from '../api/types'
 import { IconButton } from './Icon'
-import { ResearchAnalysisView, ResearchMaterialsView, type MaterialNavigation } from './ResearchMaterials'
+import { ResearchAnalysisView, ResearchMaterialsView, type MaterialEditorDispatch, type MaterialEditorState, type MaterialNavigation } from './ResearchMaterials'
 import './research.css'
 
 export type ResearchSubtab = 'plan' | 'materials' | 'analysis'
@@ -58,6 +58,8 @@ export function Research({
   activeTab = 'plan',
   onTabChange,
   materials = [],
+  materialEditor,
+  setMaterialEditor,
   onSaveMaterial,
   analysis,
   onChangeAnalysis,
@@ -71,6 +73,8 @@ export function Research({
   activeTab?: ResearchSubtab
   onTabChange?: (tab: ResearchSubtab) => void
   materials?: MaterialOut[]
+  materialEditor: MaterialEditorState
+  setMaterialEditor: MaterialEditorDispatch
   onSaveMaterial?: (id: string | null, payload: MaterialCreate & MaterialUpdate) => Promise<MaterialOut | undefined>
   analysis?: ResearchAnalysisData
   onChangeAnalysis?: (next: ResearchAnalysisData) => void
@@ -142,6 +146,8 @@ export function Research({
         <ResearchMaterialsView
           ref={materialNavigation}
           materials={materials}
+          editor={materialEditor}
+          setEditor={setMaterialEditor}
           onSave={onSaveMaterial}
           onAnalyze={onTabChange && onAnalyzeMaterial ? code => {
             onTabChange('analysis')

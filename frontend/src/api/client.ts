@@ -213,14 +213,16 @@ export async function apiRequest<T>(path: string, options?: ApiRequestOptions): 
   }
 
   if (response.ok) {
-    if (response.status === 204 || !rawText.trim()) {
+    if (response.status === 204) {
       return undefined as T
     }
     try {
-      return JSON.parse(rawText) as T
+      const payload: unknown = JSON.parse(rawText)
+      if (payload !== null && typeof payload === 'object') return payload as T
     } catch {
-      throw new ApiError(response.status, 'INTERNAL_ERROR', 'Некорректный формат ответа от сервера.')
+      // Тело успешного ответа обязано быть JSON-объектом или массивом.
     }
+    throw new ApiError(response.status, 'INTERNAL_ERROR', 'Некорректный формат ответа от сервера.')
   }
 
   let code: ErrorCode | (string & {}) = response.status === 401 ? 'AUTH_TOKEN_EXPIRED' : 'INTERNAL_ERROR'

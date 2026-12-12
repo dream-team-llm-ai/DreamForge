@@ -12,7 +12,8 @@
 		-Server
 	}
 
-	handle /api/* {
+	@api path /api /api/*
+	handle @api {
 		request_body {
 			max_size 2MB
 		}
@@ -25,6 +26,16 @@
 				write_timeout 90s
 			}
 		}
+	}
+
+	handle_errors 413 {
+		header @api Cache-Control "no-store"
+		respond @api `{"error":{"code":"PAYLOAD_TOO_LARGE","message":"Размер тела запроса превышает допустимый лимит","details":null}}` {err.status_code}
+	}
+
+	handle_errors {
+		header @api Cache-Control "no-store"
+		respond @api `{"error":{"code":"INTERNAL_ERROR","message":"API временно недоступен. Повторите запрос позже.","details":null}}` {err.status_code}
 	}
 
 	handle /assets/* {

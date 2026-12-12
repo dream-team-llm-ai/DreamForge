@@ -2,6 +2,7 @@
 
 import copy
 import json
+import math
 import re
 import unicodedata
 from collections import Counter
@@ -1095,6 +1096,13 @@ def _validate_research_analysis_sources(
         )
 
 
+def _parse_finite_json_float(raw: str) -> float:
+    value = float(raw)
+    if not math.isfinite(value):
+        raise json.JSONDecodeError("Недопустимое числовое значение в JSON", raw, 0)
+    return value
+
+
 def parse_and_validate_envelope(
     raw_text: str,
     requested_mode: TrainerMode,
@@ -1112,7 +1120,10 @@ def parse_and_validate_envelope(
             details={"reason": "empty_response", "violations": ["EMPTY_RESPONSE"]},
         )
 
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(
+        parse_constant=_parse_finite_json_float,
+        parse_float=_parse_finite_json_float,
+    )
     try:
         decoded_obj, end_idx = decoder.raw_decode(cleaned)
     except json.JSONDecodeError as exc:

@@ -66,6 +66,11 @@ _DRAFT_ACTION = re.compile(
     re.IGNORECASE,
 )
 _FIELD_ACTION = re.compile(r"\b(?:сформулиру\w*|уточни\w*|formulate|refine)\b", re.IGNORECASE)
+_RESEARCH_CONCLUSIONS_REQUEST = re.compile(
+    r"\b(?:сформируй|сформулируй|подготовь|составь|сделай|проведи)(?:те)?\s+"
+    r"(?:(?:основные|краткие|итоговые|полный)\s+)?(?:выводы?|итоги?|анализ)\b",
+    re.IGNORECASE,
+)
 _NO_DRAFT_REQUEST = re.compile(
     r"\bбез черновика\b|\bне\s+(?:нужен|состав\w*|подготов\w*|созда\w*|дела\w*)",
     re.IGNORECASE,
@@ -108,6 +113,10 @@ def _draft_violation(
         _DRAFT_REQUEST.fullmatch(user_message.strip(" .!?"))
         or (_DRAFT_REQUEST.search(user_message) and _DRAFT_ACTION.search(user_message))
         or (active_field and _FIELD_ACTION.search(user_message))
+        or (
+            request.mode == "research_analysis"
+            and _RESEARCH_CONCLUSIONS_REQUEST.search(user_message)
+        )
     )
     if explicit and (
         ctx.read_source_slices
@@ -134,15 +143,20 @@ def _build_safe_repair_message(error: AppError, ctx: ToolContext, active_field: 
                 "с непустой строкой reply, исправленной evidence_quotes и запрошенным draft.\n"
                 f"{example}"
             )
-    if error.details and error.details.get("reason") == "draft_post_validation":
+    reason = error.details.get("reason") if error.details else None
+    if reason == "draft_post_validation" or (active_field and reason == "invalid_patch_keys"):
         target = (
-            f' со scope="field", target_field={json.dumps(active_field)} и кратким target_label'
+            f'Используй scope="field", target_field={json.dumps(active_field)} '
+            "и краткий target_label. "
+            "Укажи ровно один ключ patch, совпадающий с target_field. "
             if active_field
             else ""
         )
         return (
             "Верни полный JSON-объект AIEnvelope: сохрани непустую строку reply (1–2 предложения) "
-            f"и обязательно добавь применимый объект draft{target} с непустыми summary и patch."
+            "и обязательно добавь применимый объект draft с непустыми summary и patch. "
+            f"{target}"
+            "Сохрани коды и дословные цитаты уже использованных источников."
         )
     if error.code == "LLM_INVALID_JSON" and isinstance(error.details, dict):
         if error.details.get("reason") == "output_security_violation":
@@ -178,6 +192,13 @@ def _build_safe_repair_message(error: AppError, ctx: ToolContext, active_field: 
         )
 
     if error.code == "SOURCE_NOT_IN_PROJECT":
+        if not ctx.read_source_codes:
+            return (
+                'Верни полный JSON-объект AIEnvelope с "cited_source_ids": [] '
+                'и "evidence_quotes": []. '
+                "Опирайся на факты текущего запроса и результаты инструментов текущего хода. "
+                "Сохрани запрошенный draft и непустой reply."
+            )
         return (
             "Ты сослался на непрочитанный материал. Убери неподтверждённые source_id и цитаты "
             "или используй только коды из уже загруженных фрагментов, вернув валидный JSON."
@@ -201,11 +222,8 @@ def _build_strict_envelope_response_format() -> dict[str, Any]:
     """Формирует JSON-schema формат для опционального response_format на шаге синтеза."""
     return {
         "type": "json_schema",
-        "json_schema": {
-            "name": "ai_envelope",
-            "strict": True,
-            "schema": AIEnvelope.model_json_schema(),
-        },
+        "strict": True,
+        "schema": AIEnvelope.model_json_schema(),
     }
 
 

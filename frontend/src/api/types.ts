@@ -54,12 +54,6 @@ export interface ErrorResponse {
   error: ErrorDetail
 }
 
-export interface HealthResponse {
-  status: string
-  db: string
-  llm_provider: string
-}
-
 // --- Auth ---
 
 export interface RegisterRequest {
@@ -67,18 +61,20 @@ export interface RegisterRequest {
   email: string
   password: string
   invite_code?: string | null
+  terms_version?: 'pilot-2026-12'
+  privacy_version?: 'pilot-2026-12'
 }
 
-export interface LoginRequest {
-  email: string
-  password: string
-}
+export type LoginRequest = ({ email: string } | { username: string }) & { password: string }
 
 export interface UserOut {
   id: string
   name: string
   email: string
   created_at: string
+  username?: string | null
+  avatar_url?: string | null
+  is_admin?: boolean
 }
 
 export interface AuthTokenResponse {
@@ -722,11 +718,6 @@ export interface DraftOut {
   patch: JsonObject
   base_revisions: Record<string, number | string | Record<string, number> | null>
   cited_source_ids: string[]
-}
-
-export interface DialogCreateRequest {
-  module_type?: DialogModule | null
-  title?: string | null
 }
 
 export interface DialogOut {

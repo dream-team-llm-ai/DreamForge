@@ -1,14 +1,13 @@
-import { ApiError, apiRequest, clearAccessToken, getAccessToken, setAccessToken } from './client'
+import { apiRequest, clearAccessToken, getAccessToken, setAccessToken } from './client'
 import type { AuthTokenResponse, LoginRequest, RegisterRequest, UserOut } from './types'
 
-export type Profile = UserOut & { avatar_url?: string | null }
+export type Profile = UserOut
 
-export const accountCapabilities = {
-  editProfile: false,
-  editAvatar: false,
-  changePassword: false,
-  deleteAccount: false,
-} as const
+async function updateSession(path: string, method: 'PATCH' | 'POST', body: object) {
+  const session = await apiRequest<AuthTokenResponse>(path, { method, body })
+  setAccessToken(session.access_token)
+  return session
+}
 
 /** HTTP-клиент аутентификации и профиля пользователя. */
 export const accountApi = {
@@ -53,24 +52,15 @@ export const accountApi = {
     return Boolean(getAccessToken())
   },
 
-  /** Заглушка редактирования профиля: не поддерживается сервером в MVP. */
-  async updateProfile(
-    _userId: string,
-    _patch: { name?: string; avatar_url?: string | null },
-  ): Promise<AuthTokenResponse> {
-    throw new ApiError(405, 'METHOD_NOT_ALLOWED', 'Операция пока не поддерживается сервером.')
+  updateProfile(patch: { name: string; email?: string; username?: string | null; avatar_url?: string | null; current_password?: string }) {
+    return updateSession('/auth/me', 'PATCH', patch)
   },
 
-  /** Заглушка смены пароля: не поддерживается сервером в MVP. */
-  async changePassword(
-    _userId: string,
-    _body: { current_password: string; new_password: string },
-  ): Promise<AuthTokenResponse> {
-    throw new ApiError(405, 'METHOD_NOT_ALLOWED', 'Операция пока не поддерживается сервером.')
+  changePassword(body: { current_password: string; new_password: string }) {
+    return updateSession('/auth/me/password', 'POST', body)
   },
 
-  /** Заглушка удаления аккаунта: не поддерживается сервером в MVP. */
-  async deleteAccount(_userId: string, _body: { current_password: string }): Promise<void> {
-    throw new ApiError(405, 'METHOD_NOT_ALLOWED', 'Операция пока не поддерживается сервером.')
+  deleteAccount(body: { current_password: string }): Promise<void> {
+    return apiRequest<void>('/auth/me', { method: 'DELETE', body })
   },
 }

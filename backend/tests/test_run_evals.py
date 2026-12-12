@@ -492,7 +492,7 @@ def test_run_evals_gigachat_settings_override(
     """Проверяет загрузку реального Settings() для --provider gigachat и смену gigachat_model."""
     monkeypatch.setenv("JWT_SECRET", "test-gigachat-eval-secret-at-least-32-bytes")
     monkeypatch.setenv("GIGACHAT_AUTH_KEY", "Basic dGVzdDpzZWNyZXQ=")
-    monkeypatch.setenv("GIGACHAT_MODEL", "GigaChat-2-Pro")
+    monkeypatch.setenv("GIGACHAT_MODEL", "GigaChat-2")
     monkeypatch.delenv("GIGACHAT_CA_BUNDLE", raising=False)
 
     assert evals_mod._resolve_inprocess_models("gigachat", []) == ["GigaChat-2-Pro"]
