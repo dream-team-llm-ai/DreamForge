@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { AccountLayout, PasswordField, validAccountEmail } from './AccountLayout'
+import { LegalLinks } from './Legal'
 import { accountApi } from './api/account'
 import { errorMessage } from './api/client'
 import type { AuthTokenResponse } from './api/types'
@@ -14,7 +15,9 @@ export function Login({ onComplete }: { onComplete: (session: AuthTokenResponse)
   const [notice, setNotice] = useState('')
   const attempt = useRef<AbortController | null>(null)
   useLayoutEffect(() => () => attempt.current?.abort(), [])
-  const emailError = validAccountEmail(email) ? undefined : 'Введите корректный адрес электронной почты.'
+  const identifier = email.trim().toLowerCase()
+  const emailError = (validAccountEmail(identifier) || /^[a-z0-9][a-z0-9_.-]{2,31}$/.test(identifier))
+    ? undefined : 'Введите корректный email или логин.'
   const passwordError = password.length >= 1 && password.length <= 128
     ? undefined
     : 'Введите пароль (до 128 символов).'
@@ -35,7 +38,8 @@ export function Login({ onComplete }: { onComplete: (session: AuthTokenResponse)
     const isCurrent = () => attempt.current === controller && !controller.signal.aborted
     setSaving(true)
     try {
-      const session = await accountApi.login({ email, password }, controller.signal)
+      const session = await accountApi.login(identifier.includes('@')
+        ? { email: identifier, password } : { username: identifier, password }, controller.signal)
       if (isCurrent()) onComplete(session)
     } catch (error) {
       if (isCurrent()) setNotice(errorMessage(error, 'Не удалось войти. Попробуйте ещё раз.'))
@@ -50,8 +54,8 @@ export function Login({ onComplete }: { onComplete: (session: AuthTokenResponse)
   return (
     <AccountLayout title="Войдите в аккаунт">
       <form className="registration-form" noValidate onSubmit={submit}>
-        <Field id="email" name="email" label="Университетская почта" type="email" autoComplete="email" spellCheck={false} required
-          placeholder="name@university.ru" value={email} error={submitted ? emailError : undefined}
+        <Field id="email" name="email" label="Почта или логин" type="text" autoComplete="username" spellCheck={false} required
+          value={email} error={submitted ? emailError : undefined}
           onChange={event => {
             setEmail(event.target.value)
             setNotice('')
@@ -74,6 +78,7 @@ export function Login({ onComplete }: { onComplete: (session: AuthTokenResponse)
         }}>Зарегистрироваться</a>
       </p>
       {notice && <p className="registration-notice" role="alert">{notice}</p>}
+      <LegalLinks />
     </AccountLayout>
   )
 }

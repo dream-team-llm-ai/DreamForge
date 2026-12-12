@@ -1,13 +1,22 @@
 """Маршруты аутентификации: регистрация, вход и профиль текущего пользователя."""
 
-from fastapi import APIRouter, Request, status
+from fastapi import APIRouter, Request, Response, status
 
 from app.api.deps import LocksDep, RateLimiterDep, SessionFactoryDep, SettingsDep
 from app.core.errors import COMMON_ERROR_RESPONSES
 from app.core.rate_limit import extract_client_ip
 from app.core.security import CurrentUserDep
-from app.schemas.auth import AuthTokenResponse, LoginRequest, RegisterRequest, UserOut
-from app.services.auth import login_user, register_user
+from app.schemas.auth import (
+    AuthTokenResponse,
+    LoginRequest,
+    PasswordChange,
+    PasswordConfirmation,
+    ProfileUpdate,
+    RegisterRequest,
+    UserOut,
+)
+from app.services.accounts import change_password, delete_own_account, update_profile
+from app.services.auth import account_profile, login_user, register_user
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"], responses=COMMON_ERROR_RESPONSES)
 
@@ -62,6 +71,54 @@ async def login(
 
 
 @router.get("/me")
-async def me(current_user: CurrentUserDep) -> UserOut:
+async def me(current_user: CurrentUserDep, settings: SettingsDep) -> UserOut:
     """Возвращает профиль аутентифицированного пользователя."""
-    return UserOut.model_validate(current_user)
+    return account_profile(current_user, settings)
+
+
+def _limit_account_write(
+    user: CurrentUserDep, settings: SettingsDep, limiter: RateLimiterDep
+) -> None:
+    limiter.check_ip_limit("account_write", user.id, 12, enabled=settings.rate_limit_enabled)
+
+
+@router.patch("/me")
+async def patch_me(
+    payload: ProfileUpdate,
+    current_user: CurrentUserDep,
+    factory: SessionFactoryDep,
+    settings: SettingsDep,
+    locks: LocksDep,
+    limiter: RateLimiterDep,
+) -> AuthTokenResponse:
+    _limit_account_write(current_user, settings, limiter)
+    return await update_profile(factory, current_user, payload, settings, locks)
+
+
+@router.post("/me/password")
+async def change_my_password(
+    payload: PasswordChange,
+    current_user: CurrentUserDep,
+    factory: SessionFactoryDep,
+    settings: SettingsDep,
+    locks: LocksDep,
+    limiter: RateLimiterDep,
+) -> AuthTokenResponse:
+    _limit_account_write(current_user, settings, limiter)
+    return await change_password(
+        factory, current_user, payload.current_password, payload.new_password, settings, locks
+    )
+
+
+@router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_me(
+    payload: PasswordConfirmation,
+    current_user: CurrentUserDep,
+    factory: SessionFactoryDep,
+    settings: SettingsDep,
+    locks: LocksDep,
+    limiter: RateLimiterDep,
+) -> Response:
+    _limit_account_write(current_user, settings, limiter)
+    await delete_own_account(factory, current_user, payload.current_password, settings, locks)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

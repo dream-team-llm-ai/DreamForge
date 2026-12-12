@@ -11,6 +11,13 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
     ("POST", "/api/v1/auth/register"),
     ("POST", "/api/v1/auth/login"),
     ("GET", "/api/v1/auth/me"),
+    ("PATCH", "/api/v1/auth/me"),
+    ("DELETE", "/api/v1/auth/me"),
+    ("POST", "/api/v1/auth/me/password"),
+    ("GET", "/api/v1/admin/users"),
+    ("PUT", "/api/v1/admin/users/{user_id}/ban"),
+    ("DELETE", "/api/v1/admin/users/{user_id}/ban"),
+    ("DELETE", "/api/v1/admin/users/{user_id}"),
     ("GET", "/api/v1/projects"),
     ("POST", "/api/v1/projects"),
     ("GET", "/api/v1/projects/{project_id}"),
@@ -57,7 +64,7 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
 
 
 def test_openapi_matches_committed_snapshot(app: FastAPI) -> None:
-    """Проверяет актуальность contracts/openapi.json, ErrorResponse, Retry-After и 46 маршрутов."""
+    """Проверяет снимок OpenAPI, формат ошибок и полный набор операций."""
     snapshot_path = default_openapi_path()
     assert snapshot_path.exists(), f"Не найден снимок OpenAPI: {snapshot_path}"
 
@@ -175,5 +182,5 @@ def test_openapi_matches_committed_snapshot(app: FastAPI) -> None:
         for method in methods
         if method.lower() in {"get", "post", "put", "patch", "delete"}
     }
-    assert len(actual_endpoints) == 46
+    assert len(actual_endpoints) == 53
     assert actual_endpoints == _EXPECTED_ENDPOINTS

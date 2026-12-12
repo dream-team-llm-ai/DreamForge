@@ -361,27 +361,6 @@
   line-height: 16px;
 }
 
-.account-settings-meta {
-  display: grid;
-  gap: 4px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: #f8fafc;
-}
-
-.account-settings-meta span {
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 16px;
-}
-
-.account-settings-meta strong {
-  font-size: 13px;
-  font-weight: 500;
-  overflow-wrap: anywhere;
-}
-
 .account-settings-notice {
   margin: 0;
   padding: 9px 12px;

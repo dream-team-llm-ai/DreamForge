@@ -123,6 +123,15 @@ test('client: отправляет Bearer-токен, парсит ErrorResponse
   )
 })
 
+test('client: пустой 200 и JSON-скаляр считаются ошибкой протокола, 204 допускается', async () => {
+  for (const body of [undefined, null, false, 'текст']) {
+    mockFetch(() => jsonResponse(body))
+    await assert.rejects(clientMod.apiRequest('/projects'), { code: 'INTERNAL_ERROR', status: 200 })
+  }
+  mockFetch(() => jsonResponse(undefined, 204))
+  assert.equal(await clientMod.apiRequest('/projects/p1/backlog/item', { method: 'DELETE' }), undefined)
+})
+
 test('client: таймаут выбрасывает LLM_TIMEOUT, а 401 на /auth/me и /auth/login обрабатываются по-разному', async () => {
   mockFetch((_url, init) => new Promise((_resolve, reject) => {
     init.signal.addEventListener('abort', () => {
@@ -156,7 +165,7 @@ test('client: таймаут выбрасывает LLM_TIMEOUT, а 401 на /au
   assert.equal(clientMod.getAccessToken(), null)
 })
 
-test('account + members: login сохраняет токен, stubs бросают 405, membersApi работает с REST', async () => {
+test('account + members: вход, сохранение профиля с новым токеном и управление участниками', async () => {
   mockFetch((url, init) => {
     assert.equal(url, '/api/v1/auth/login')
     assert.equal(init.headers.Authorization, undefined)
@@ -169,17 +178,20 @@ test('account + members: login сохраняет токен, stubs бросаю
   const authRes = await accountMod.accountApi.login({ email: 'anna@example.com', password: 'secret-password' })
   assert.equal(authRes.access_token, 'fresh-jwt')
   assert.equal(accountMod.accountApi.hasToken(), true)
-  assert.equal(accountMod.accountCapabilities.editProfile, false)
-
-  await assert.rejects(
-    () => accountMod.accountApi.updateProfile('u1', { name: 'Новое имя' }),
-    err => err instanceof clientMod.ApiError && err.status === 405 && err.code === 'METHOD_NOT_ALLOWED',
-  )
+  mockFetch((url, init) => {
+    assert.equal(url, '/api/v1/auth/me')
+    assert.equal(init.method, 'PATCH')
+    assert.deepEqual(JSON.parse(init.body), { name: 'Новое имя', avatar_url: null })
+    return jsonResponse({ ...authRes, access_token: 'changed-jwt', user: { ...authRes.user, name: 'Новое имя' } })
+  })
+  const updated = await accountMod.accountApi.updateProfile({ name: 'Новое имя', avatar_url: null })
+  assert.equal(updated.user.name, 'Новое имя')
+  assert.equal(clientMod.getAccessToken(), 'changed-jwt')
 
   mockFetch((url, init) => {
     assert.equal(url, '/api/v1/projects/p1/members')
     assert.equal(init.method, 'POST')
-    assert.equal(init.headers.Authorization, 'Bearer fresh-jwt')
+    assert.equal(init.headers.Authorization, 'Bearer changed-jwt')
     return jsonResponse({
       user_id: 'u2',
       name: 'Борис',
@@ -1098,11 +1110,19 @@ test('research: текст отслеживается до сохранения,
   assert.equal(hasMaterialChanges(null, original), false)
   const html = renderToStaticMarkup(createElement(ResearchMaterialsView, {
     materials: [original, { ...original, id: 'material2', code: 'R02', status: 'planned' }],
+    editor: { draft: null, initial: null, saving: false },
+    setEditor: () => {},
     onAnalyze: () => {},
   }))
   assert.equal((html.match(/Анализировать с тренером/g) ?? []).length, 1)
   assert.match(html, /Код присваивается автоматически по типу материала/)
   assert.match(html, /При редактировании код сохраняется/)
+  const reopened = renderToStaticMarkup(createElement(ResearchMaterialsView, {
+    materials: [original],
+    editor: { draft: { ...original, content: 'Несохранённый текст' }, initial: original, saving: false },
+    setEditor: () => {},
+  }))
+  assert.match(reopened, /<textarea[^>]*>Несохранённый текст<\/textarea>/)
 })
 
 test('trainer: диалог и polling допускают пропущенные массивы в ответе', async () => {
@@ -1129,6 +1149,23 @@ test('trainer: диалог и polling допускают пропущенные
     assert.deepEqual(assistant[field], [], field)
   }
   assert.equal(fetchCalls.length, 2)
+})
+
+test('trainer: polling ждёт конечный статус нужного хода', async () => {
+  const pending = { user_message: { client_message_id: 'target' }, assistant_message: null, run_status: null }
+  const other = { user_message: { client_message_id: 'other' }, run_status: 'succeeded' }
+  const failed = { ...pending, run_status: 'failed' }
+  mockFetch(() => jsonResponse({ turns: [other] }))
+  mockFetch(() => jsonResponse({ turns: [pending, other] }))
+  mockFetch(() => jsonResponse({ turns: [failed, other] }))
+
+  const detail = await trainerMod.pollDialogUntilSettled('p1', 'd1', 'target', {
+    intervalMs: 1,
+    timeoutMs: 1000,
+    requireExactMatch: true,
+  })
+  assert.deepEqual(detail.turns[0], failed)
+  assert.equal(fetchCalls.length, 3)
 })
 
 test('backlog: прямой вызов API ограничивает длину q до 200 символов', async () => {

@@ -26,7 +26,12 @@ services:
     volumes:
       - backend_data:/data
       # Сертификат Минцифры для живого GigaChat в prod (режим только чтение):
-      - ${GIGACHAT_CA_HOST_PATH:-/etc/ssl/certs/russian_trusted_root_ca.pem}:${GIGACHAT_CA_BUNDLE:-/etc/ssl/certs/russian_trusted_root_ca.pem}:ro
+      - type: bind
+        source: ${GIGACHAT_CA_HOST_PATH:-/etc/ssl/certs/russian_trusted_root_ca.pem}
+        target: ${GIGACHAT_CA_BUNDLE:-/etc/ssl/certs/russian_trusted_root_ca.pem}
+        read_only: true
+        bind:
+          create_host_path: false
     environment:
       - LLM_ENV=${LLM_ENV:-prod}
       - LLM_PROVIDER=${LLM_PROVIDER:-gigachat}
@@ -49,12 +54,13 @@ services:
       - TRAINER_MESSAGE_RATE_LIMIT_PER_MIN=${TRAINER_MESSAGE_RATE_LIMIT_PER_MIN:-30}
       - AUTH_LOGIN_BACKOFF_THRESHOLD=${AUTH_LOGIN_BACKOFF_THRESHOLD:-5}
       - REGISTRATION_INVITE_CODE=${REGISTRATION_INVITE_CODE:-}
+      - ADMIN_USER_IDS=${ADMIN_USER_IDS:-}
       - REGISTRATION_ALLOWED_EMAIL_DOMAINS=${REGISTRATION_ALLOWED_EMAIL_DOMAINS:-}
       - DAILY_TURN_LIMIT_PER_USER=${DAILY_TURN_LIMIT_PER_USER-100}
       - DAILY_TURN_LIMIT_GLOBAL=${DAILY_TURN_LIMIT_GLOBAL-500}
       - GIGACHAT_AUTH_KEY=${GIGACHAT_AUTH_KEY:-}
       - GIGACHAT_SCOPE=${GIGACHAT_SCOPE:-GIGACHAT_API_PERS}
-      - GIGACHAT_MODEL=${GIGACHAT_MODEL:-GigaChat-2-Pro}
+      - GIGACHAT_MODEL=GigaChat-2-Pro
       - GIGACHAT_OAUTH_URL=${GIGACHAT_OAUTH_URL:-https://ngw.devices.sberbank.ru:9443/api/v2/oauth}
       - GIGACHAT_BASE_URL=${GIGACHAT_BASE_URL:-https://api.giga.chat/v1}
       - GIGACHAT_CA_BUNDLE=${GIGACHAT_CA_BUNDLE:-/etc/ssl/certs/russian_trusted_root_ca.pem}
@@ -104,7 +110,6 @@ services:
     volumes:
       - caddy_data:/data
       - caddy_config:/config
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
     restart: unless-stopped
     logging:
       driver: json-file

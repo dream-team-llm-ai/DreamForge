@@ -88,6 +88,29 @@ class User(Base):
     # Хранится строго в нижнем регистре для регистронезависимого поиска.
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    username: Mapped[str | None] = mapped_column(String(32), unique=True, index=True, nullable=True)
+    avatar_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    auth_version: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    banned_until: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    ban_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    terms_version: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    privacy_version: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    legal_accepted_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+
+
+class ModerationEvent(Base):
+    """История действий администратора, сохраняемая после удаления аккаунта."""
+
+    __tablename__ = "moderation_events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    actor_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    target_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    action: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
 
 
@@ -208,8 +231,8 @@ class ArtifactVersion(Base):
     draft_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("ai_drafts.id", ondelete="SET NULL"), nullable=True
     )
-    created_by: Mapped[str] = mapped_column(
-        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    created_by: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
 
@@ -274,7 +297,7 @@ class Message(Base):
         ),
         UniqueConstraint("reply_to_id", name="uq_messages_reply_to"),
         CheckConstraint(
-            "role != 'user' OR author_user_id IS NOT NULL",
+            "role != 'user' OR author_user_id IS NOT NULL OR author_erased = 1",
             name="user_author_not_null",
         ),
         Index(
@@ -292,6 +315,9 @@ class Message(Base):
     )
     author_user_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
+    )
+    author_erased: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
     )
     role: Mapped[str] = mapped_column(String(32), nullable=False)
     mode: Mapped[str] = mapped_column(String(50), nullable=False)
@@ -385,6 +411,8 @@ class AgentRun(Base):
     prompt_version: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="running", nullable=False)
     model_requests_cnt: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     repair_triggered: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     injection_flagged: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     queue_wait_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

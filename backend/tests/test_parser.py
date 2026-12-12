@@ -2581,6 +2581,21 @@ def test_parse_rejects_other_trailing_text(suffix: str) -> None:
     assert exc_info.value.details["reason"] == "trailing_text"
 
 
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity", "1e309"])
+def test_parse_rejects_nonfinite_numbers_before_validating_envelope(token: str) -> None:
+    raw = _envelope_json()
+    with pytest.raises(AppError) as exc_info:
+        parse_and_validate_envelope(
+            raw_text=raw[:-1] + f', "unsupported_field": {token}}}',
+            requested_mode="smarter",
+            read_source_codes=set(),
+            current_artifact_data={},
+        )
+    assert exc_info.value.code == "LLM_INVALID_JSON"
+    assert exc_info.value.details is not None
+    assert exc_info.value.details["reason"] == "invalid_json"
+
+
 def test_confirmed_ikr_prompt_s4_and_budget() -> None:
     """Проверяет confirmed_ikr в build_initial_messages, S4 scan_untrusted_inputs и 16k Step 3."""
     from typing import cast

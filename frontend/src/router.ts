@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react'
+import type { LegalDocument } from './Legal'
 
 export type Route =
   | { name: 'login' }
   | { name: 'register' }
   | { name: 'projects' }
   | { name: 'project-new' }
+  | { name: 'admin' }
+  | { name: 'legal'; document: LegalDocument }
   | { name: 'onboarding'; projectId: string }
   | { name: 'workspace'; projectId: string }
   | { name: 'unknown'; path: string }
@@ -35,6 +38,11 @@ export function parseRoute(pathname = window.location.pathname, hash = window.lo
   if (path === '/register') return { name: 'register' }
   if (path === '/projects') return { name: 'projects' }
   if (path === '/projects/new') return { name: 'project-new' }
+  if (path === '/admin') return { name: 'admin' }
+  if (path === '/terms') return { name: 'legal', document: 'terms' }
+  if (path === '/privacy') return { name: 'legal', document: 'privacy' }
+  if (path === '/consent') return { name: 'legal', document: 'consent' }
+  if (path === '/cookies') return { name: 'legal', document: 'cookies' }
 
   const onboarding = /^\/projects\/([^/]+)\/onboarding$/.exec(path)
   if (onboarding) {
@@ -61,6 +69,10 @@ export function routePath(route: Exclude<Route, { name: 'unknown' }>): string {
       return '/projects'
     case 'project-new':
       return '/projects/new'
+    case 'admin':
+      return '/admin'
+    case 'legal':
+      return `/${route.document}`
     case 'onboarding':
       return `/projects/${encodeURIComponent(route.projectId)}/onboarding`
     case 'workspace':

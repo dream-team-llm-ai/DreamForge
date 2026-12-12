@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react'
 import eyeIcon from '../registration-eye.svg'
-import { accountApi, accountCapabilities, type Profile } from './api/account'
+import { accountApi, type Profile } from './api/account'
 import { errorMessage } from './api/client'
 import type { AuthTokenResponse } from './api/types'
-import { fileToAvatarDataUrl } from './avatarCrop'
 import { Field } from './ui'
+import { LegalLinks } from './Legal'
 
 type SettingsTabId = 'profile' | 'password' | 'danger'
+const profileTabs = [{ id: 'profile', label: 'Профиль' }, { id: 'password', label: 'Пароль' }] as const
+const settingsTabs = [...profileTabs, { id: 'danger', label: 'Удаление аккаунта' }] as const
 
 export function AccountAvatar({
   name,
@@ -92,22 +94,16 @@ function AccountSettingsContent({
   onProfileChange?: (next: AuthTokenResponse) => void
   onAccountDeleted?: () => void
 }) {
-  const tabs: Array<{ id: SettingsTabId; label: string }> = []
-  if (accountCapabilities.editProfile || accountCapabilities.editAvatar) {
-    tabs.push({ id: 'profile', label: 'Профиль' })
-  }
-  if (accountCapabilities.changePassword) {
-    tabs.push({ id: 'password', label: 'Пароль' })
-  }
-  if (accountCapabilities.deleteAccount) {
-    tabs.push({ id: 'danger', label: 'Удаление аккаунта' })
-  }
+  const tabs = profile.is_admin ? profileTabs : settingsTabs
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>(tabs[0]?.id ?? 'profile')
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const [name, setName] = useState(profile.name)
+  const [email, setEmail] = useState(profile.email)
+  const [username, setUsername] = useState(profile.username ?? '')
+  const [profilePassword, setProfilePassword] = useState('')
   const [avatarDraft, setAvatarDraft] = useState<string | null>(profile.avatar_url ?? null)
   const [avatarBusy, setAvatarBusy] = useState(false)
   const [profileBusy, setProfileBusy] = useState(false)
@@ -133,7 +129,8 @@ function AccountSettingsContent({
     return () => onBusyChange(false)
   }, [anyBusy, onBusyChange])
 
-  if (tabs.length === 0) return null
+  const identityChanged = email.trim().toLowerCase() !== profile.email ||
+    username.trim().toLowerCase() !== (profile.username ?? '')
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     const currentIndex = tabs.findIndex(tab => tab.id === activeTab)
@@ -157,6 +154,7 @@ function AccountSettingsContent({
     setProfileError('')
     setProfileNotice('')
     try {
+      const { fileToAvatarDataUrl } = await import('./avatarCrop')
       const dataUrl = await fileToAvatarDataUrl(file)
       setAvatarDraft(dataUrl)
     } catch (error) {
@@ -170,7 +168,7 @@ function AccountSettingsContent({
     event.preventDefault()
     if (anyBusy) return
     const trimmed = name.trim()
-    if (accountCapabilities.editProfile && (trimmed.length < 1 || trimmed.length > 200)) {
+    if (trimmed.length < 1 || trimmed.length > 200) {
       setProfileError('Имя должно содержать от 1 до 200 символов.')
       return
     }
@@ -178,11 +176,14 @@ function AccountSettingsContent({
     setProfileError('')
     setProfileNotice('')
     try {
-      const updated = await accountApi.updateProfile(profile.id, {
-        ...(accountCapabilities.editProfile ? { name: trimmed } : {}),
-        ...(accountCapabilities.editAvatar ? { avatar_url: avatarDraft } : {}),
+      const updated = await accountApi.updateProfile({
+        name: trimmed, avatar_url: avatarDraft,
+        ...(identityChanged ? { email: email.trim(), username: username.trim().toLowerCase() || null, current_password: profilePassword } : {}),
       })
       setName(updated.user.name)
+      setEmail(updated.user.email)
+      setUsername(updated.user.username ?? '')
+      setProfilePassword('')
       onProfileChange?.(updated)
       setProfileNotice('Профиль обновлён.')
     } catch (error) {
@@ -211,7 +212,7 @@ function AccountSettingsContent({
     setPasswordError('')
     setPasswordNotice('')
     try {
-      const updated = await accountApi.changePassword(profile.id, {
+      const updated = await accountApi.changePassword({
         current_password: currentPassword,
         new_password: newPassword,
       })
@@ -233,7 +234,7 @@ function AccountSettingsContent({
     setDeleteBusy(true)
     setDeleteError('')
     try {
-      await accountApi.deleteAccount(profile.id, { current_password: deletePassword })
+      await accountApi.deleteAccount({ current_password: deletePassword })
       onClose()
       onAccountDeleted?.()
     } catch (error) {
@@ -284,7 +285,6 @@ function AccountSettingsContent({
         {activeTab === 'profile' && (
           <div id="account-panel-profile" role="tabpanel" aria-labelledby="account-tab-profile">
             <form className="account-settings-form" onSubmit={handleProfileSubmit} noValidate>
-              {accountCapabilities.editAvatar && (
                 <div className="account-avatar-editor">
                   <AccountAvatar name={name || profile.name} email={profile.email} avatarUrl={avatarDraft} size="lg" />
                   <div className="account-avatar-controls">
@@ -322,9 +322,7 @@ function AccountSettingsContent({
                     <p className="account-settings-hint">PNG, JPEG или WebP до 5 МБ (обрезка 128×128).</p>
                   </div>
                 </div>
-              )}
 
-              {accountCapabilities.editProfile && (
                 <Field
                   id="account-profile-name"
                   name="name"
@@ -340,12 +338,13 @@ function AccountSettingsContent({
                     setProfileNotice('')
                   }}
                 />
-              )}
-
-              <div className="account-settings-meta">
-                <span>Электронная почта</span>
-                <strong>{profile.email}</strong>
-              </div>
+              <Field id="account-profile-email" name="email" label="Электронная почта" type="email" required
+                disabled={anyBusy} value={email} onChange={event => setEmail(event.target.value)} />
+              <Field id="account-profile-username" name="username" label="Логин" autoComplete="username" maxLength={32}
+                disabled={anyBusy} value={username} onChange={event => setUsername(event.target.value)} />
+              {identityChanged && <ModalPasswordField id="account-identity-password" label="Текущий пароль для подтверждения"
+                value={profilePassword} onChange={setProfilePassword} autoComplete="current-password" disabled={anyBusy} />}
+              <LegalLinks />
 
               {profileError && <p className="field-error" role="alert">{profileError}</p>}
               {profileNotice && <p className="account-settings-notice" role="status">{profileNotice}</p>}
