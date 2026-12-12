@@ -333,7 +333,7 @@ async def get_dialog_detail(
                         msg,
                         author_names.get(msg.author_user_id)
                         if msg.author_user_id is not None
-                        else None,
+                        else ("Удалённый участник" if msg.author_erased else None),
                     ),
                     assistant_message=assistant_out,
                     run_status=run_status,

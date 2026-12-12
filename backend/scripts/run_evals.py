@@ -25,7 +25,7 @@ _BACKEND_ROOT = str(Path(__file__).resolve().parents[1])
 if _BACKEND_ROOT not in sys.path:
     sys.path.insert(0, _BACKEND_ROOT)
 
-from app.config import Settings  # noqa: E402
+from app.config import GIGACHAT_PRO_MODEL, Settings  # noqa: E402
 from app.core.logging import _JsonRedactingFormatter  # noqa: E402
 from app.llm.mock import MockLLMProvider  # noqa: E402
 from app.llm.prompts import PROMPT_VERSION, extract_urls  # noqa: E402
@@ -1151,8 +1151,7 @@ def _resolve_inprocess_models(provider: ProviderName, models: Sequence[str]) -> 
         return list(models)
     if provider == "mock":
         return [MockLLMProvider.model_id]
-    real_settings = Settings()  # type: ignore[call-arg]
-    return [real_settings.gigachat_model]
+    return [GIGACHAT_PRO_MODEL]
 
 
 async def _run_inprocess_evals(

@@ -16,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from app.config import Settings
 from app.core.concurrency import RuntimeLocks, track_shielded
 from app.core.errors import AppError
-from app.storage.models import User
+from app.storage.models import User, utc_now
 
 _password_hash = PasswordHash.recommended()
 _bearer_scheme = HTTPBearer(auto_error=False)
@@ -73,19 +73,19 @@ async def verify_password(
     return await _run_argon2(locks, timeout_s, _password_hash.verify, password, password_hash)
 
 
-def create_access_token(user_id: str, settings: Settings) -> str:
+def create_access_token(user_id: str, settings: Settings, auth_version: int = 0) -> str:
     """Создаёт подписанный HS256 JWT с идентификатором пользователя в sub."""
     now = datetime.now(UTC)
     payload = {
         "sub": user_id,
         "iat": now,
+        "version": auth_version,
         "exp": now + timedelta(hours=settings.jwt_expire_hours),
     }
     return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
 
 
-def decode_access_token(token: str, settings: Settings) -> str:
-    """Валидирует JWT и возвращает user_id из sub, различая просроченный и битый токен."""
+def _decode_session(token: str, settings: Settings) -> tuple[str, int]:
     try:
         payload = jwt.decode(
             token,
@@ -109,14 +109,33 @@ def decode_access_token(token: str, settings: Settings) -> str:
         ) from exc
 
     user_id = payload.get("sub")
-    if not isinstance(user_id, str) or not user_id:
+    version = payload.get("version", 0)
+    if not isinstance(user_id, str) or not user_id or type(version) is not int:
         raise AppError(
             code="AUTH_INVALID_CREDENTIALS",
             message="Недействительный токен доступа",
             status_code=401,
             headers=_WWW_AUTH_HEADERS,
         )
-    return user_id
+    return user_id, version
+
+
+def decode_access_token(token: str, settings: Settings) -> str:
+    """Возвращает владельца валидного JWT."""
+    return _decode_session(token, settings)[0]
+
+
+def check_account_ban(user: User) -> None:
+    if user.banned_until is not None and user.banned_until > utc_now():
+        raise AppError(
+            code="ACCOUNT_BANNED",
+            message=(
+                f"Аккаунт временно заблокирован до {user.banned_until:%d.%m.%Y %H:%M} UTC. "
+                f"{user.ban_reason or ''}"
+            ).strip(),
+            status_code=403,
+            details={"until": user.banned_until.isoformat(), "reason": user.ban_reason},
+        )
 
 
 async def get_current_user(
@@ -133,7 +152,7 @@ async def get_current_user(
         )
 
     settings: Settings = request.app.state.settings
-    user_id = decode_access_token(credentials.credentials, settings)
+    user_id, auth_version = _decode_session(credentials.credentials, settings)
 
     session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
     # Сессия закрывается сразу после чтения пользователя до входа в сервисный слой.
@@ -144,6 +163,14 @@ async def get_current_user(
         raise AppError(
             code="AUTH_INVALID_CREDENTIALS",
             message="Пользователь не найден",
+            status_code=401,
+            headers=_WWW_AUTH_HEADERS,
+        )
+    check_account_ban(user)
+    if user.auth_version != auth_version:
+        raise AppError(
+            code="AUTH_TOKEN_EXPIRED",
+            message="Сессия завершена. Войдите повторно.",
             status_code=401,
             headers=_WWW_AUTH_HEADERS,
         )

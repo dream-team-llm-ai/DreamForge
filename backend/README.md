@@ -8,7 +8,7 @@
 
 ## Быстрый старт (локальный контур для Шагов `2.3`–`2.4`, до `14.12` Freeze)
 
-1. Подготовь `backend/.env` из [`.env.example`](.env.example): `JWT_SECRET >= 32` байт (без `change-me*`), `LLM_PROVIDER=mock` (или `gigachat` + `GIGACHAT_AUTH_KEY`, `GIGACHAT_MODEL=GigaChat-2-Pro`), `LLM_ENV=dev`.
+1. Подготовь `backend/.env` из [`.env.example`](.env.example): `JWT_SECRET >= 32` байт (без `change-me*`), `LLM_PROVIDER=mock` (или `gigachat` + `GIGACHAT_AUTH_KEY`), `LLM_ENV=dev`. При `LLM_PROVIDER=gigachat` приложение всегда запрашивает `GigaChat-2-Pro`. Для сравнения моделей в изолированных eval используй `--models`.
 2. Примени миграции, прогони идемпотентный сид («Сканер подписок» + `M01`) и запусти сервер **из папки `backend/`**:
    ```powershell
    Push-Location backend

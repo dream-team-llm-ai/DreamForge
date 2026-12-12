@@ -69,6 +69,8 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             activeTab={state.researchTab}
             onTabChange={actions.setResearchTab}
             materials={state.materials}
+            materialEditor={state.materialEditor}
+            setMaterialEditor={actions.setMaterialEditor}
             onSaveMaterial={actions.saveMaterial}
             analysis={state.analysisEditor.value}
             onChangeAnalysis={state.analysisEditor.change}

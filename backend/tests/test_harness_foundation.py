@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from app.config import Settings
+from app.config import Settings, get_settings
 from app.core.concurrency import RuntimeLocks
 from app.core.logging import SecretRedactingFilter, configure_logging
 
@@ -42,6 +42,18 @@ def test_gigachat_settings_defaults_and_no_max_model_requests() -> None:
     assert settings.gigachat_cancel_cooldown_sec == 2.0
     assert settings.gigachat_use_json_schema is False
     assert "llm_max_model_requests" not in Settings.model_fields
+
+
+def test_app_settings_pin_pro_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    monkeypatch.setenv("JWT_SECRET", _TEST_JWT_SECRET)
+    monkeypatch.setenv("LLM_PROVIDER", "gigachat")
+    monkeypatch.setenv("GIGACHAT_MODEL", "GigaChat-2")
+    get_settings.cache_clear()
+    try:
+        assert get_settings().gigachat_model == "GigaChat-2-Pro"
+    finally:
+        get_settings.cache_clear()
 
 
 def test_gigachat_settings_empty_str_to_none_and_basic_prefix_normalization() -> None:
@@ -106,6 +118,12 @@ def test_gigachat_auth_key_hidden_in_validation_error() -> None:
     with pytest.raises(ValidationError) as exc_info:
         _make_settings(gigachat_auth_key=leaked_secret)
     assert leaked_secret not in str(exc_info.value)
+
+
+def test_gigachat_prod_requires_auth_key() -> None:
+    with pytest.raises(ValidationError, match="GIGACHAT_AUTH_KEY"):
+        _make_settings(llm_env="prod", llm_provider="gigachat", gigachat_auth_key=None)
+    assert _make_settings(llm_env="prod", llm_provider="mock").llm_provider == "mock"
 
 
 def test_runtime_locks_llm_cooldown_until_default_and_isolation() -> None:

@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.routing import APIRoute
 
 from app.api.v1 import (
+    admin,
     artifacts,
     auth,
     backlog,
@@ -137,6 +138,7 @@ def create_app(
     for router in (
         health.router,
         auth.router,
+        admin.router,
         projects.router,
         members.router,
         workspace.router,

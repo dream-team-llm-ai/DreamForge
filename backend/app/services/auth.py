@@ -10,10 +10,10 @@ from app.config import Settings
 from app.core.concurrency import RuntimeLocks
 from app.core.errors import AppError
 from app.core.rate_limit import RateLimiter
-from app.core.security import create_access_token, hash_password, verify_password
+from app.core.security import check_account_ban, create_access_token, hash_password, verify_password
 from app.schemas.auth import AuthTokenResponse, LoginRequest, RegisterRequest, UserOut
 from app.storage.database import begin_immediate
-from app.storage.models import User
+from app.storage.models import User, utc_now
 
 _DUMMY_HASH_HOLDER: list[str] = []
 
@@ -51,6 +51,10 @@ def _check_registration_gate(
                 status_code=403,
             )
 
+    check_email_domain(normalized_email, settings)
+
+
+def check_email_domain(normalized_email: str, settings: Settings) -> None:
     allowed_domains = settings.allowed_email_domain_set
     if allowed_domains:
         domain = normalized_email.partition("@")[2].lower()
@@ -71,6 +75,8 @@ async def register_user(
     """Регистрирует пользователя: проверяет инвайт/домен и дубль email до Argon2."""
     normalized_email = payload.email.strip().lower()
     _check_registration_gate(normalized_email, payload.invite_code, settings)
+    if bool(payload.terms_version) != bool(payload.privacy_version):
+        raise AppError("LEGAL_ACCEPTANCE_REQUIRED", "Подтвердите оба документа отдельно", 422)
 
     # Быстрая read-проверка дубля до тяжёлого Argon2, чтобы не вешать слот перебором email.
     async with session_factory() as read_session:
@@ -104,6 +110,9 @@ async def register_user(
             name=payload.name,
             email=normalized_email,
             password_hash=password_hash,
+            terms_version=payload.terms_version,
+            privacy_version=payload.privacy_version,
+            legal_accepted_at=utc_now() if payload.terms_version else None,
         )
         session.add(user)
         try:
@@ -115,12 +124,7 @@ async def register_user(
                 status_code=409,
             ) from exc
 
-    access_token = create_access_token(user.id, settings)
-    return AuthTokenResponse(
-        access_token=access_token,
-        token_type="bearer",
-        user=UserOut.model_validate(user),
-    )
+    return account_session(user, settings)
 
 
 async def login_user(
@@ -131,12 +135,13 @@ async def login_user(
     rate_limiter: RateLimiter | None = None,
 ) -> AuthTokenResponse:
     """Аутентифицирует пользователя с per-email backoff до Argon2."""
-    normalized_email = payload.email.strip().lower()
+    criterion = User.email == payload.email if payload.email else User.username == payload.username
+    async with session_factory() as session:
+        user = await session.scalar(select(User).where(criterion))
+    normalized_email = user.email if user else (payload.email or payload.username or "")
     if rate_limiter is not None:
         rate_limiter.check_login_backoff(normalized_email, enabled=settings.rate_limit_enabled)
 
-    async with session_factory() as session:
-        user = await session.scalar(select(User).where(User.email == normalized_email))
     target_hash = (
         user.password_hash
         if user is not None
@@ -160,7 +165,7 @@ async def login_user(
             )
         raise AppError(
             code="AUTH_INVALID_CREDENTIALS",
-            message="Неверный email или пароль",
+            message="Неверный email, логин или пароль",
             status_code=401,
             headers={"WWW-Authenticate": "Bearer"},
         )
@@ -168,9 +173,18 @@ async def login_user(
     if rate_limiter is not None:
         rate_limiter.reset_login_failures(normalized_email)
 
-    access_token = create_access_token(user.id, settings)
+    check_account_ban(user)
+    return account_session(user, settings)
+
+
+def account_profile(user: User, settings: Settings) -> UserOut:
+    return UserOut.model_validate(user).model_copy(
+        update={"is_admin": user.id in settings.admin_user_id_set}
+    )
+
+
+def account_session(user: User, settings: Settings) -> AuthTokenResponse:
     return AuthTokenResponse(
-        access_token=access_token,
-        token_type="bearer",
-        user=UserOut.model_validate(user),
+        access_token=create_access_token(user.id, settings, user.auth_version),
+        user=account_profile(user, settings),
     )
