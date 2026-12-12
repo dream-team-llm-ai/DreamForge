@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { MAX_PROJECT_MEMBERS } from '../api/members'
+import { MAX_PROJECT_MEMBERS, RECOMMENDED_TEAM_MIN } from '../api/members'
 import {
   OVERVIEW_STATUS_LABELS,
   getRecommendedStepCopy,
@@ -107,6 +107,9 @@ export function ProjectOverview({ project, members, overview, onOpenTeam, onOpen
           <span className="overview-team-names">
             {members.map(member => member.name).join(', ')}
           </span>
+          {members.length < RECOMMENDED_TEAM_MIN && (
+            <small>Для командной работы рекомендуется {RECOMMENDED_TEAM_MIN}–{MAX_PROJECT_MEMBERS} участников. Сейчас в проекте {members.length}.</small>
+          )}
         </div>
         <button type="button" className="overview-secondary" onClick={onOpenTeam}>
           Участники

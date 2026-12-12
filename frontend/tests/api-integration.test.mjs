@@ -945,6 +945,7 @@ test('SSR рендер компонентов и pure-хелперы (ProjectOve
   assert.match(overviewHtml, /Нужно пересмотреть/)
   assert.match(overviewHtml, /Готово/)
   assert.match(overviewHtml, /Составить план исследования/)
+  assert.match(overviewHtml, /Для командной работы рекомендуется 5–7 участников\. Сейчас в проекте 0\./)
 
   const switcherExpanded = renderToStaticMarkup(createElement(ProjectSwitcher, {
     currentProject: project,
@@ -976,6 +977,132 @@ test('SSR рендер компонентов и pure-хелперы (ProjectOve
     profile: { ...profileInitial, avatar_url: 'data:image/png;base64,iVBORw0KGgo=' },
   }))
   assert.match(menuAvatarHtml, /<img src="data:image\/png;base64,/)
+})
+
+test('trainer: поля всех артефактов и выбранная встреча меняют payload и ключ повтора', async () => {
+  const { trainerTurnPayload } = await load('workspace/hooks/useWorkspaceTrainer.ts')
+  const selectedFields = {
+    ikr: ['level_1_self_service', 'level_2_no_system', 'level_3_no_need', 'funnel_levels'],
+    research_plan: ['goals', 'research_questions', 'hypotheses', 'target_audience', 'methods', 'action_plan', 'expected_results'],
+    research_analysis: ['summary', 'findings', 'hypothesis_verdicts', 'next_actions'],
+    smarter: ['specific', 'measurable', 'time_bound'],
+    canvas: ['problem', 'solution', 'key_metrics', 'uvp', 'unfair_advantage', 'channels', 'customer_segments', 'cost_structure', 'revenue_streams'],
+    story_map: ['roles'],
+  }
+  const targets = { sprint: 's1', team_review: 'review1' }
+  for (const [mode, fields] of Object.entries(selectedFields)) {
+    const keys = new Set()
+    for (const field of [...fields, null]) {
+      const { payload, key } = trainerTurnPayload('dialog1', 'Уточни формулировку', mode, field, targets, ['R01'])
+      assert.deepEqual(payload, {
+        content: 'Уточни формулировку', mode, active_field: field, target_id: null, material_ids: ['R01'],
+      })
+      assert.equal(JSON.parse(key)[3], field)
+      keys.add(key)
+    }
+    assert.equal(keys.size, fields.length + 1)
+  }
+  const existing = trainerTurnPayload('dialog1', 'Подведи итоги', 'team_review', null, targets, [])
+  const created = trainerTurnPayload('dialog1', 'Подведи итоги', 'team_review', null, { ...targets, team_review: null }, [])
+  assert.equal(existing.payload.target_id, 'review1')
+  assert.equal(created.payload.target_id, null)
+  assert.notEqual(existing.key, created.key)
+})
+
+test('trainer: быстрый ответ переносит актуальные источники того же режима', async () => {
+  const { quickReplySourceIds } = await load('workspace/Trainer.tsx')
+  const { trainerTurnPayload } = await load('workspace/hooks/useWorkspaceTrainer.ts')
+  const messages = [
+    { role: 'trainer', mode: 'research_analysis', cited_source_ids: ['R99'] },
+    { role: 'user', mode: 'research_analysis', material_ids: ['R01', 'R03'] },
+    {
+      role: 'trainer', mode: 'research_analysis', cited_source_ids: ['R01'],
+      agent_steps: [{ source_codes: ['R02', 'R03', 'R01'] }],
+    },
+  ]
+  const materials = [
+    { code: 'R01', status: 'conducted' },
+    { code: 'R02', status: 'conducted' },
+    { code: 'R03', status: 'planned' },
+  ]
+  const inherited = quickReplySourceIds(messages, 2, 'research_analysis', materials)
+  assert.deepEqual(inherited, ['R01', 'R02'])
+  assert.equal(quickReplySourceIds(messages, 0, 'research_analysis', materials), undefined)
+  assert.equal(quickReplySourceIds(messages, 2, 'research_plan', materials), undefined)
+  const prepare = ids => trainerTurnPayload('dialog1', 'Подготовить черновик анализа', 'research_analysis',
+    'findings', { sprint: null, team_review: null }, ids, inherited)
+  const automatic = prepare([])
+  const manual = prepare(['R04'])
+  assert.deepEqual(automatic.payload.material_ids, ['R01', 'R02'])
+  assert.deepEqual(manual.payload.material_ids, ['R04'])
+  assert.notEqual(automatic.key, manual.key)
+})
+
+test('trainer: показывает предупреждения, резерв спринта, цель встречи и статус материалов', async () => {
+  const { Trainer } = await load('workspace/Trainer.tsx')
+  const kinds = ['backlog', 'sprint', 'team_review']
+  const patches = [
+    {
+      operation: 'upsert_items', items: [{ title: 'Проверить выписки' }],
+      duplicate_warnings: [{ title: 'Проверить выписки', existing_item_id: 'b1', message: 'В бэклоге уже есть похожая задача.' }],
+    },
+    {
+      sprint_title: 'Спринт №1', capacity_unit: 'hours', capacity_limit: null,
+      team_availability: { members: [], reserve_hours: 0 },
+    },
+    { kind: 'retro', review_date: '2026-12-12' },
+  ]
+  const messages = kinds.map((kind, index) => ({
+    id: 'm' + index, role: 'trainer', mode: kind, text: 'Обсудим предложение.',
+    draft: {
+      id: 'draft' + index, status: 'pending', target_kind: kind, artifact_type: kind,
+      target_id: [null, 's1', 'review1'][index], summary: 'Черновик', patch: patches[index],
+    },
+  }))
+  const props = {
+    dialog: { id: 'dialog', messages },
+    draft: '', materialIds: [], materials: [
+      { id: 'material1', code: 'R01', title: 'Проведённое интервью', status: 'conducted' },
+      { id: 'material2', code: 'R02', title: 'Будущий опрос', status: 'planned' },
+    ],
+    reviews: [{ id: 'review1', kind: 'retro', review_date: '2026-12-11' }],
+    draftErrors: {}, draftOperations: new Map(), busy: false,
+  }
+  const html = renderToStaticMarkup(createElement(Trainer, {
+    ...props, mode: 'research_analysis', activeField: 'summary',
+  }))
+  assert.match(html, /В бэклоге уже есть похожая задача\.[\s\S]*Применить/)
+  assert.match(html, /По доступности текущего спринта/)
+  assert.doesNotMatch(html, /Ёмкость: 0 ч/)
+  assert.match(html, /Изменение встречи · .* · 2026-12-11/)
+  assert.match(html, /Анализ исследований · Итог/)
+  assert.match(html, /aria-label="Сбросить выбранное поле"/)
+  assert.match(html, /<option(?=[^>]*value="R02")(?=[^>]*disabled)[^>]*>R02 · Будущий опрос \(запланирован\)/)
+  const planHtml = renderToStaticMarkup(createElement(Trainer, { ...props, mode: 'research_plan' }))
+  assert.match(planHtml, /<option value="R02">R02 · Будущий опрос \(запланирован\)/)
+  const savedLink = renderToStaticMarkup(createElement(Trainer, {
+    ...props, mode: 'research_analysis', materialIds: ['R02'],
+  }))
+  assert.match(savedLink, /R02 · Будущий опрос/)
+})
+
+test('research: текст отслеживается до сохранения, анализ доступен с карточки проведённого материала', async () => {
+  const { ResearchMaterialsView, hasMaterialChanges } = await load('workspace/ResearchMaterials.tsx')
+  const original = {
+    id: 'material1', code: 'R01', kind: 'interview', title: 'Интервью', status: 'conducted',
+    content: 'Сохранённый текст', conducted_at: '2026-12-12', plan_action_ref: '',
+  }
+  assert.equal(hasMaterialChanges(original, { ...original }), false)
+  assert.equal(hasMaterialChanges({ ...original, content: 'Несохранённый текст' }, original), true)
+  assert.equal(hasMaterialChanges({ ...original, content: 'Сохранённый текст' }, original), false)
+  assert.equal(hasMaterialChanges(null, original), false)
+  const html = renderToStaticMarkup(createElement(ResearchMaterialsView, {
+    materials: [original, { ...original, id: 'material2', code: 'R02', status: 'planned' }],
+    onAnalyze: () => {},
+  }))
+  assert.equal((html.match(/Анализировать с тренером/g) ?? []).length, 1)
+  assert.match(html, /Код присваивается автоматически по типу материала/)
+  assert.match(html, /При редактировании код сохраняется/)
 })
 
 test('trainer: диалог и polling допускают пропущенные массивы в ответе', async () => {

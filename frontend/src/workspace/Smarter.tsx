@@ -2,8 +2,9 @@ import { smarterCriteria, type SmarterDraft } from '../api/artifacts'
 import { Icon } from './Icon'
 import './smarter.css'
 
-export function Smarter({ value, onChange, error }: {
+export function Smarter({ value, onChange, error, onFieldFocus }: {
   value: SmarterDraft
+  onFieldFocus?: (field: string) => void
   onChange: (value: SmarterDraft) => void
   error: string
 }) {
@@ -27,6 +28,7 @@ export function Smarter({ value, onChange, error }: {
             <section key={id} className={expanded ? 'smarter-criterion smarter-criterion--open' : 'smarter-criterion'}>
               <button type="button" className="smarter-criterion-toggle" id={`smarter-toggle-${id}`}
                 aria-expanded={expanded} aria-controls={`smarter-field-${id}`}
+                onFocus={() => onFieldFocus?.(id)}
                 onClick={() => onChange({ ...value, expanded: expanded ? null : id })}>
                 <span className="smarter-letter" aria-hidden="true">{letter}</span>
                 <span className="smarter-criterion-copy">
@@ -38,6 +40,7 @@ export function Smarter({ value, onChange, error }: {
               </button>
               <div id={`smarter-field-${id}`} hidden={!expanded}>
                 {expanded && <textarea className="artifact-textarea" aria-labelledby={`smarter-toggle-${id}`}
+                  onFocus={() => onFieldFocus?.(id)}
                   maxLength={4000} placeholder={prompt} value={value.criteria[id]}
                   onChange={event => onChange({
                     ...value, criteria: { ...value.criteria, [id]: event.target.value },

@@ -39,6 +39,22 @@ import { dialogModuleToScope, type DialogSelection } from '../workspaceStorage'
 
 type EnqueueFn = <T>(key: string, save: () => Promise<T>) => Promise<T>
 
+export function trainerTurnPayload(
+  dialogId: string,
+  content: string,
+  mode: TrainerMode,
+  activeField: string | null,
+  targets: { sprint: string | null; team_review: string | null },
+  materialIds: string[],
+  quickReplySourceIds?: string[],
+) {
+  const targetId = mode === 'sprint' || mode === 'team_review' ? targets[mode] : null
+  const sourceIds = materialIds.length ? [...materialIds] : (quickReplySourceIds ?? []).slice(0, 20)
+  const payload = { content, mode, active_field: activeField, target_id: targetId, material_ids: sourceIds }
+  const key = JSON.stringify([dialogId, content, mode, activeField, targetId, sourceIds])
+  return { payload, key }
+}
+
 function stageMatchesModule(stage: StageId | undefined, moduleType: DialogModule | null): boolean {
   if (!stage) return moduleType === null
   switch (stage) {
@@ -110,6 +126,7 @@ export function useWorkspaceTrainer(params: {
   trainerMode: TrainerMode
   activeField: string | null
   targetSprintId: string | null
+  targetReviewId: string | null
   enqueue: EnqueueFn
   mountedRef: RefObject<boolean>
   unmountAbortRef: RefObject<AbortController | null>
@@ -135,6 +152,7 @@ export function useWorkspaceTrainer(params: {
     trainerMode,
     activeField,
     targetSprintId,
+    targetReviewId,
     enqueue,
     mountedRef,
     unmountAbortRef,
@@ -271,7 +289,7 @@ export function useWorkspaceTrainer(params: {
   )
 
   const send = useCallback(
-    async (text: string, _topic?: PromptId) => {
+    async (text: string, _topic?: PromptId, quickReplySourceIds?: string[]) => {
       const content = text.trim()
       if (sendLock.current || content.length < 1 || content.length > 4000 || materialIds.length > 20) return
 
@@ -282,11 +300,15 @@ export function useWorkspaceTrainer(params: {
           ? trainerDialogSummary.id
           : (pendingNewDialogIdRef.current ??= crypto.randomUUID())
 
-      const sentMaterialIds = [...materialIds]
-      const key = JSON.stringify([targetDialogId, content, trainerMode,
-        trainerMode === 'smarter' ? activeField : null,
-        trainerMode === 'sprint' ? targetSprintId : null,
-        sentMaterialIds])
+      const { payload: context, key } = trainerTurnPayload(
+        targetDialogId, content, trainerMode, activeField,
+        { sprint: targetSprintId, team_review: targetReviewId }, materialIds, quickReplySourceIds,
+      )
+      const sentMaterialIds = context.material_ids
+      if (quickReplySourceIds !== undefined) {
+        setMaterialIds(sentMaterialIds)
+        setDraft(text)
+      }
       const seq = ++sendSeqRef.current
       const pending = pendingClientMessageIdRef.current.get(key) ?? { id: crypto.randomUUID(), accepted: false, seq }
       pending.seq = seq
@@ -296,11 +318,7 @@ export function useWorkspaceTrainer(params: {
 
       const basePayload: SendMessageRequest = {
         client_message_id: clientMessageId,
-        content,
-        mode: trainerMode,
-        active_field: trainerMode === 'smarter' ? activeField : null,
-        target_id: trainerMode === 'sprint' ? targetSprintId : null,
-        material_ids: sentMaterialIds,
+        ...context,
       }
       const payload: SendMessageRequest | FirstMessageRequest = isFirst
         ? {
@@ -462,6 +480,7 @@ export function useWorkspaceTrainer(params: {
       savedSelection,
       scope,
       targetSprintId,
+      targetReviewId,
       trainerDialogSummary,
       trainerMode,
     ],

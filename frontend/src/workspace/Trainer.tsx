@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { BACKLOG_TYPE_LABELS } from '../api/backlog'
+import { TEAM_REVIEW_KIND_LABELS } from '../api/teamReviews'
 import {
   TRAINER_MODE_LABELS,
   stagePrompt,
   starterPrompts,
   type Dialog,
   type DraftOperation,
+  type Message,
 } from '../api/trainer'
 import type {
   BacklogDraftPatch,
@@ -14,6 +16,7 @@ import type {
   DraftTargetKind,
   SprintDraftPatch,
   TeamReviewDraftPatch,
+  TeamReviewOut,
   TrainerMode,
   MaterialOut,
 } from '../api/types'
@@ -53,9 +56,13 @@ type TrainerProps = {
   busy: boolean
   statusNotice?: string
   mode: TrainerMode
+  activeField?: string | null
+  reviewTargetId?: string | null
+  reviews?: TeamReviewOut[]
+  onClearField?: () => void
   onDraft: (value: string) => void
   onMaterialIds: (ids: string[]) => void
-  onSend: (text: string, topic?: PromptId) => void
+  onSend: (text: string, topic?: PromptId, quickReplySourceIds?: string[]) => void
   onApplyDraft: (dialogId: string, draft: DraftOut, rationale?: string) => Promise<void>
   onDismissDraft: (dialogId: string, draft: DraftOut) => Promise<void>
 }
@@ -95,10 +102,37 @@ const PATCH_FIELD_LABELS: Record<string, string> = {
   roles: 'Роли и задачи карты',
 }
 
-function renderPatchSummary(draft: DraftOut) {
+function reviewTargetLabel(id: string | null | undefined, reviews: TeamReviewOut[]) {
+  if (!id) return 'Новая встреча'
+  const review = reviews.find(item => item.id === id)
+  return review ? `Изменение встречи · ${TEAM_REVIEW_KIND_LABELS[review.kind]} · ${review.review_date}` : 'Изменение существующей встречи'
+}
+
+export function quickReplySourceIds(
+  messages: Message[], index: number, mode: TrainerMode, materials: MaterialOut[],
+): string[] | undefined {
+  const message = messages[index]
+  if (message?.role !== 'trainer' || message.mode !== mode ||
+      messages.slice(index + 1).some(item => item.role === 'trainer')) return undefined
+
+  const previousUser = messages.slice(0, index).reverse().find(item => item.role === 'user')
+  const candidates = [
+    ...(message.cited_source_ids ?? []),
+    ...(message.agent_steps?.flatMap(step => step.source_codes ?? []) ?? []),
+    ...(previousUser?.mode === mode ? previousUser.material_ids ?? [] : []),
+  ]
+  const eligibleCodes = new Set(materials
+    .filter(item => mode !== 'research_analysis' || item.status === 'conducted')
+    .map(item => item.code))
+  return [...new Set(candidates)].filter(code => eligibleCodes.has(code))
+}
+
+function renderPatchSummary(draft: DraftOut, reviews: TeamReviewOut[]) {
   const patch = draft.patch as Record<string, unknown>
 
   if (draft.target_kind === 'backlog' && Array.isArray(patch.items)) {
+    const warnings = patch.operation === 'upsert_items' && Array.isArray(patch.duplicate_warnings)
+      ? patch.duplicate_warnings as BacklogDraftPatch['duplicate_warnings'] : []
     const validItems = (patch.items as unknown[]).filter(
       (item): item is BacklogDraftPatch['items'][number] =>
         Boolean(item) && typeof item === 'object' && typeof (item as { title?: unknown }).title === 'string',
@@ -115,6 +149,12 @@ function renderPatchSummary(draft: DraftOut) {
             </li>
           ))}
         </ul>
+        {warnings.length > 0 && (
+          <div>
+            <strong>Возможные дубликаты</strong>
+            <ul>{warnings.map((warning, index) => <li key={index}>{warning.message}</li>)}</ul>
+          </div>
+        )}
       </div>
     )
   }
@@ -125,7 +165,9 @@ function renderPatchSummary(draft: DraftOut) {
     const rawHours = members.reduce((sum, entry) => sum + (typeof entry.hours === 'number' ? entry.hours : 0), 0)
     const reserve = typeof sprintPatch.team_availability?.reserve_hours === 'number' ? sprintPatch.team_availability.reserve_hours : 0
     const availableHours = Math.max(0, Number((rawHours - reserve).toFixed(2)))
-    const displayCapacity = sprintPatch.capacity_limit ?? availableHours
+    const displayCapacity = draft.target_id && sprintPatch.capacity_limit === null && members.length === 0
+      ? 'По доступности текущего спринта'
+      : `${sprintPatch.capacity_limit ?? availableHours} ${sprintPatch.capacity_unit === 'sp' ? 'SP' : 'ч'}`
     const planSteps = Array.isArray(sprintPatch.implementation_plan) ? sprintPatch.implementation_plan.length : 0
     return (
       <div className="trainer-proposal-preview">
@@ -133,7 +175,7 @@ function renderPatchSummary(draft: DraftOut) {
           <strong>{sprintPatch.sprint_title}</strong> — {sprintPatch.goal || 'без цели'}
         </div>
         <div>
-          Ёмкость: {displayCapacity} {sprintPatch.capacity_unit === 'sp' ? 'SP' : 'ч'} · Шагов плана: {planSteps}
+          Ёмкость: {displayCapacity} · Шагов плана: {planSteps}
         </div>
       </div>
     )
@@ -143,6 +185,7 @@ function renderPatchSummary(draft: DraftOut) {
     const reviewPatch = patch as unknown as TeamReviewDraftPatch
     return (
       <div className="trainer-proposal-preview">
+        <div>{reviewTargetLabel(draft.target_id, reviews)}</div>
         <div>
           Формат: <strong>{reviewPatch.kind.toUpperCase()}</strong>
           {reviewPatch.review_date ? ` · ${reviewPatch.review_date}` : ''}
@@ -194,11 +237,13 @@ function ProposalCard({
   operation,
   appliedRationale,
   error,
+  reviews,
   onApply,
   onDismiss,
 }: {
   dialogId: string
   draft: DraftOut
+  reviews: TeamReviewOut[]
   operation?: DraftOperation
   appliedRationale?: string | null
   error?: string
@@ -240,7 +285,7 @@ function ProposalCard({
       </div>
 
       <p className="trainer-proposal-summary">{draft.summary}</p>
-      {renderPatchSummary(draft)}
+      {renderPatchSummary(draft, reviews)}
 
       {status === 'applied' && appliedRationale && (
         <p className="trainer-rationale-note">Комментарий: {appliedRationale}</p>
@@ -313,6 +358,10 @@ export function Trainer({
   busy,
   statusNotice,
   mode,
+  activeField,
+  reviewTargetId,
+  reviews = [],
+  onClearField,
   onDraft,
   onMaterialIds,
   onSend,
@@ -322,7 +371,12 @@ export function Trainer({
   const stage = stagePrompt(mode)
   const valid = draft.trim().length > 0 && draft.trim().length <= 4000
   const availableMaterials = materials.filter(item => !materialIds.includes(item.code))
+  const modeLabel = TRAINER_MODE_LABELS[mode]
   const end = useRef<HTMLDivElement>(null)
+
+  function sendQuickReply(text: string, index: number) {
+    onSend(text, undefined, quickReplySourceIds(dialog?.messages ?? [], index, mode, materials))
+  }
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'nearest' })
@@ -410,6 +464,7 @@ export function Trainer({
                     draft={message.draft}
                     operation={draftOperations.get(message.draft.id)}
                     error={draftErrors[message.draft.id]}
+                    reviews={reviews}
                     appliedRationale={message.applied_rationale}
                     onApply={onApplyDraft}
                     onDismiss={onDismissDraft}
@@ -434,7 +489,7 @@ export function Trainer({
                         type="button"
                         key={replyText}
                         disabled={busy}
-                        onClick={() => onSend(replyText)}
+                        onClick={() => sendQuickReply(replyText, index)}
                       >
                         {replyText}
                       </button>
@@ -505,6 +560,15 @@ export function Trainer({
           if (!busy && valid) onSend(draft)
         }}
       >
+        <div className="trainer-attachments" aria-label="Контекст запроса">
+          {activeField ? (
+            <div className="trainer-attachment">
+              <span>{modeLabel} · {PATCH_FIELD_LABELS[activeField] ?? activeField}</span>
+              <IconButton icon="close" label="Сбросить выбранное поле" onClick={onClearField} />
+            </div>
+          ) : <span className="trainer-mode-pill">{modeLabel}</span>}
+          {mode === 'team_review' && <span className="trainer-mode-pill">{reviewTargetLabel(reviewTargetId, reviews)}</span>}
+        </div>
         {materialIds.length > 0 && (
           <div className="trainer-attachments">
             {materialIds.map(code => (
@@ -524,7 +588,11 @@ export function Trainer({
                 if (event.target.value) onMaterialIds([...materialIds, event.target.value])
               }}>
               <option value="">Материалы</option>
-              {availableMaterials.map(item => <option key={item.id} value={item.code}>{item.code} · {item.title}</option>)}
+              {availableMaterials.map(item => (
+                <option key={item.id} value={item.code} disabled={mode === 'research_analysis' && item.status === 'planned'}>
+                  {item.code} · {item.title}{item.status === 'planned' && ' (запланирован)'}
+                </option>
+              ))}
             </select>
           )}
           <textarea

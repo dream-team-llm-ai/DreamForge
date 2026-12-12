@@ -51,6 +51,8 @@ export function Sprints({
   reviews = [],
   onChangeReviews,
   reviewsError,
+  trainerReviewTargetId,
+  onTrainerReviewTarget,
 }: {
   sprints: SprintDetailOut[]
   activeSprintId: string | null
@@ -67,6 +69,8 @@ export function Sprints({
   reviews?: TeamReviewOut[]
   onChangeReviews?: (next: TeamReviewOut, optimistic?: boolean) => Promise<TeamReviewOut>
   reviewsError?: string
+  trainerReviewTargetId?: string | null
+  onTrainerReviewTarget?: (id: string | null) => void
 }) {
   const [pickerOpen, setPickerOpen] = useState(false)
   const [creating, setCreating] = useState(false)
@@ -143,6 +147,8 @@ export function Sprints({
           members={members}
           onChange={onChangeReviews}
           error={reviewsError}
+          trainerTargetId={trainerReviewTargetId}
+          onTrainerTarget={onTrainerReviewTarget}
         />
       </div>
     )

@@ -70,6 +70,7 @@ class ToolContext:
     remaining_material_chars: int = 32000
     read_source_slices: dict[str, str] = field(default_factory=dict)
     read_source_codes: set[str] = field(default_factory=set)
+    mode: TrainerMode = "general"
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,9 +318,10 @@ async def _get_materials_handler(
 
     for code, title, kind, status, prefix in rows:
         raw_prefix = str(prefix or "")
-        # Запланированный материал без текста пропускаем и не добавляем в read_source_*.
-        if status == "planned" and not raw_prefix.strip():
+        if status == "planned" and (ctx.mode == "research_analysis" or not raw_prefix.strip()):
             skipped_planned_codes.append(code)
+            continue
+        if ctx.mode == "research_analysis" and (status != "conducted" or not raw_prefix.strip()):
             continue
         if ctx.remaining_material_chars < _MIN_MATERIAL_ALLOWANCE:
             break

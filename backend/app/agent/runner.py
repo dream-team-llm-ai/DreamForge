@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Any, Final
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -22,12 +23,14 @@ from app.llm.base import (
     TurnTelemetry,
 )
 from app.llm.gateway import LLMGateway
+from app.llm.parser import EvidenceQuoteMismatch
 from app.llm.prompts import (
     PROMPT_VERSION,
     build_initial_messages,
     enforce_input_budget,
     generate_turn_nonce,
     scan_untrusted_inputs,
+    wrap_untrusted_data,
 )
 from app.schemas.dialog import AIEnvelope
 
@@ -42,8 +45,105 @@ _STATIC_SECURITY_REPAIR_HINT: Final[str] = (
 )
 
 
-def _build_safe_repair_message(error: AppError) -> str:
+_DRAFT_CLAIM = re.compile(
+    r"\bчерновик(?:\s+(?!(?:не|будет|если|когда|может)\b)[\w«»–-]+){0,4}"
+    r"\s+(?:создан|сформирован|подготовлен|готов)\b"
+    r"|\b(?:создал[аи]?|сформировал[аи]?|подготовил[аи]?|вот готовый)\s+черновик\b",
+    re.IGNORECASE,
+)
+_NO_DRAFT_REASON = re.compile(
+    r"недостаточно|не хватает|нехватк|без (?:данных|материалов|источников)"
+    r"|нет\b[^.!?\n]{0,40}\b(?:данных|материалов|источников)"
+    r"|(?:материал|источник)\w*[^.!?\n]{0,25}(?:отсутству|не найден|не загружен|не содерж)"
+    r"|не\s+(?:могу|могу помочь|буду|удалось|готов|смогу)|отказываюсь"
+    r"|\b(?:cannot|can't|insufficient|no (?:materials|sources|data))\b",
+    re.IGNORECASE,
+)
+_DRAFT_REQUEST = re.compile(r"\b(?:черновик[аи]?|draft)\b", re.IGNORECASE)
+_DRAFT_ACTION = re.compile(
+    r"\b(?:подготов\w*|состав\w*|сдела\w*|созда\w*|предлож\w*|добав\w*"
+    r"|сформиру\w*|дай(?:те)?|верни(?:те)?|нужен|хочу|можно|prepare|create|generate)\b",
+    re.IGNORECASE,
+)
+_FIELD_ACTION = re.compile(r"\b(?:сформулиру\w*|уточни\w*|formulate|refine)\b", re.IGNORECASE)
+_NO_DRAFT_REQUEST = re.compile(
+    r"\bбез черновика\b|\bне\s+(?:нужен|состав\w*|подготов\w*|созда\w*|дела\w*)",
+    re.IGNORECASE,
+)
+
+
+def _has_context(value: object) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, dict):
+        return any(_has_context(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_has_context(item) for item in value)
+    return False
+
+
+def _draft_violation(
+    envelope: AIEnvelope, request: LLMRequest, ctx: ToolContext, *, skip_required: bool
+) -> str | None:
+    draft = envelope.draft
+    active_field = request.active_field
+    if draft is not None:
+        if active_field and draft.scope == "field" and draft.target_field != active_field:
+            return "DRAFT_TARGET_FIELD_MISMATCH"
+        return None
+    if request.mode == "general" or envelope.questions or skip_required:
+        return None
+    if _NO_DRAFT_REASON.search(envelope.reply):
+        return None
+    if _DRAFT_CLAIM.search(envelope.reply):
+        return "DRAFT_REQUIRED"
+    if (
+        request.requested_material_ids or request.mode == "research_analysis"
+    ) and not ctx.read_source_slices:
+        return None
+    user_message = request.user_message
+    if _NO_DRAFT_REQUEST.search(user_message):
+        return None
+    explicit = (
+        _DRAFT_REQUEST.fullmatch(user_message.strip(" .!?"))
+        or (_DRAFT_REQUEST.search(user_message) and _DRAFT_ACTION.search(user_message))
+        or (active_field and _FIELD_ACTION.search(user_message))
+    )
+    if explicit and (
+        ctx.read_source_slices
+        or _has_context(request.current_artifact_data)
+        or _has_context(request.project_description)
+        or request.history
+        or _has_context(request.onboarding)
+    ):
+        return "DRAFT_REQUIRED"
+    return None
+
+
+def _build_safe_repair_message(error: AppError, ctx: ToolContext, active_field: str | None) -> str:
     """Формирует безопасную подсказку на шаг repair без утечки сырых текстов и секретов."""
+    if isinstance(error, EvidenceQuoteMismatch):
+        snippet = ctx.read_source_slices.get(error.source_id, "")[:180]
+        if snippet.strip():
+            example = wrap_untrusted_data(
+                error.source_id, json.dumps(snippet, ensure_ascii=False), nonce=ctx.turn_nonce
+            )
+            return (
+                "Для evidence_quotes скопируй непрерывный фрагмент строки JSON ниже дословно: "
+                "сохрани буквы, регистр, кавычки и тире. Верни полный JSON-объект AIEnvelope "
+                "с непустой строкой reply, исправленной evidence_quotes и запрошенным draft.\n"
+                f"{example}"
+            )
+    if error.details and error.details.get("reason") == "draft_post_validation":
+        target = (
+            f' со scope="field", target_field={json.dumps(active_field)} и кратким target_label'
+            if active_field
+            else ""
+        )
+        return (
+            "Верни полный JSON-объект AIEnvelope: сохрани непустую строку reply (1–2 предложения) "
+            f"и обязательно добавь применимый объект draft{target} с непустыми summary и patch."
+        )
     if error.code == "LLM_INVALID_JSON" and isinstance(error.details, dict):
         if error.details.get("reason") == "output_security_violation":
             return _STATIC_SECURITY_REPAIR_HINT
@@ -64,8 +164,15 @@ def _build_safe_repair_message(error: AppError) -> str:
             if clean_locs:
                 summary_parts.append("Поля схемы: " + ", ".join(clean_locs))
         details_text = f" ({'; '.join(summary_parts)})" if summary_parts else ""
+        reply_hint = ""
+        if error.details.get("reason") == "schema_validation_error":
+            reply_hint = (
+                'Обязательно заполни корневое поле "reply" непустой строкой на русском '
+                "(1–2 предложения), даже если возвращаешь draft. "
+            )
         return (
             f"Предыдущий ответ нарушил формат JSON-конверта или проверку цитат{details_text}. "
+            f"{reply_hint}"
             "Верни строго один валидный JSON-объект AIEnvelope с дословными цитатами "
             "из уже прочитанных фрагментов и без лишнего текста."
         )
@@ -144,6 +251,7 @@ class AgentRunner:
             turn_nonce=turn_nonce,
             max_material_chars_per_source=self._settings.llm_max_material_chars_per_source,
             remaining_material_chars=self._settings.llm_max_total_material_chars,
+            mode=llm_request.mode,
         )
         collector = AgentStepCollector()
         functions = self._registry.gigachat_functions()
@@ -161,6 +269,7 @@ class AgentRunner:
         desired_fc: FunctionCallMode = "auto" if functions else "none"
         functions_state_ids: list[str] = []
         pending_repair_error: AppError | None = None
+        empty_material_read = False
         last_model_id = self._settings.gigachat_model
 
         while True:
@@ -274,6 +383,8 @@ class AgentRunner:
                     async with asyncio.timeout_at(deadline):
                         dispatch_res = await self._registry.dispatch(tool_name, raw_args, ctx)
 
+                    if tool_name == "get_materials":
+                        empty_material_read = dispatch_res.status == "empty"
                     if dispatch_res.injection_flagged:
                         resolved_telemetry.injection_flagged = True
                     for url in dispatch_res.untrusted_urls:
@@ -420,6 +531,19 @@ class AgentRunner:
                     functions_state_ids=functions_state_ids,
                     untrusted_urls=untrusted_urls,
                 )
+                violation = _draft_violation(
+                    envelope,
+                    llm_request,
+                    ctx,
+                    skip_required=resolved_telemetry.injection_flagged or empty_material_read,
+                )
+                if violation:
+                    raise AppError(
+                        code="LLM_INVALID_JSON",
+                        message="Модель не вернула черновик для запрошенной правки",
+                        status_code=502,
+                        details={"reason": "draft_post_validation", "violations": [violation]},
+                    )
                 break
             except AppError as val_err:
                 if val_err.code == "LLM_REFUSED" or requests_used >= MAX_MODEL_REQUESTS:
@@ -430,18 +554,18 @@ class AgentRunner:
                     isinstance(val_err.details, dict)
                     and val_err.details.get("reason") == "output_security_violation"
                 )
-                messages.append(
-                    {
-                        "role": "assistant",
-                        "content": (
-                            "[скрыто политикой безопасности]" if is_security_leak else response.text
-                        ),
-                    }
-                )
+                previous_content = response.text
+                if is_security_leak:
+                    previous_content = "[скрыто политикой безопасности]"
+                elif isinstance(val_err, EvidenceQuoteMismatch):
+                    previous_content = "[цитата не прошла проверку]"
+                messages.append({"role": "assistant", "content": previous_content})
                 messages.append(
                     {
                         "role": "user",
-                        "content": _build_safe_repair_message(val_err),
+                        "content": _build_safe_repair_message(
+                            val_err, ctx, llm_request.active_field
+                        ),
                     }
                 )
                 desired_fc = "none"

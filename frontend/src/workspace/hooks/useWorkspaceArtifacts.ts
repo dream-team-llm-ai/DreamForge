@@ -192,12 +192,13 @@ export function useWorkspaceArtifacts(params: {
   const saveMaterial = useCallback(
     async (id: string | null, payload: MaterialCreate & MaterialUpdate) => {
       if (id && Object.keys(payload).length === 0) return
-      await enqueue('materials', async () => {
+      return enqueue('materials', async () => {
         const saved = id
           ? await materialsApi.updateMaterial(projectId, id, payload)
           : await materialsApi.createMaterial(projectId, payload)
         setMaterials(current => (id ? current.map(item => (item.id === id ? saved : item)) : [...current, saved]))
         onSaved()
+        return saved
       })
     },
     [enqueue, onSaved, projectId],

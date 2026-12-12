@@ -325,7 +325,11 @@ def build_initial_messages(
         role = raw_role if raw_role in {"user", "assistant"} else "user"
         raw_content = str(item.get("content", ""))
         mode_tag = item.get("mode")
-        prefix = f"[mode={mode_tag}] " if isinstance(mode_tag, str) and mode_tag else ""
+        prefix = (
+            f"[mode={mode_tag}] "
+            if isinstance(mode_tag, str) and mode_tag and mode_tag != request.mode
+            else ""
+        )
         messages.append(
             {
                 "role": role,
