@@ -78,17 +78,19 @@ export function ProjectOverview({ project, members, overview, onOpenTeam, onOpen
       </header>
       {draft && (
         <form className="overview-edit" onSubmit={save} noValidate aria-label="Редактирование проекта">
-          <Field id="overview-project-name" label="Название проекта" value={draft.title} required maxLength={200}
-            error={nameError ? 'Введите название проекта.' : undefined}
-            onChange={event => {
-              setNameError(false)
-              setDraft({ ...draft, title: event.target.value })
-            }} />
-          <div className="project-description">
-            <label htmlFor="overview-project-description">Описание</label>
-            <textarea id="overview-project-description" maxLength={projectDescriptionLimit}
-              value={draft.description} onChange={event => setDraft({ ...draft, description: event.target.value })} />
-          </div>
+          <fieldset className="form-fieldset form-fieldset--stack" disabled={saving}>
+            <Field id="overview-project-name" label="Название проекта" value={draft.title} required maxLength={200}
+              error={nameError ? 'Введите название проекта.' : undefined}
+              onChange={event => {
+                setNameError(false)
+                setDraft({ ...draft, title: event.target.value })
+              }} />
+            <div className="project-description">
+              <label htmlFor="overview-project-description">Описание</label>
+              <textarea id="overview-project-description" maxLength={projectDescriptionLimit}
+                value={draft.description} onChange={event => setDraft({ ...draft, description: event.target.value })} />
+            </div>
+          </fieldset>
           <div className="overview-edit-actions">
             <button type="button" className="overview-secondary" disabled={saving} onClick={() => setDraft(null)}>Отмена</button>
             <PrimaryButton type="submit" disabled={saving} aria-busy={saving}>{saving ? 'Сохраняем…' : 'Сохранить'}</PrimaryButton>

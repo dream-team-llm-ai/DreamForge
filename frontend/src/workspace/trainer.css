@@ -349,3 +349,11 @@
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+
+@media (pointer: coarse) {
+  .trainer-dismiss, .trainer-material-select { min-height: 40px; height: auto; }
+}
+
+@media (max-width: 760px) and (pointer: coarse) {
+  .trainer-material-select, .trainer-rationale-field input { font-size: 16px; min-height: 40px; }
+}

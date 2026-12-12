@@ -228,7 +228,7 @@ export function ResearchMaterialsView({
             />
           </div>
 
-          <div className="research-material-grid">
+          <fieldset className="form-fieldset research-material-grid" disabled={saving}>
             <label className="research-flow-field research-flow-field--wide">
               Название
               <input
@@ -317,30 +317,31 @@ export function ResearchMaterialsView({
                 }
               />
             </label>
-          </div>
-
-          <label className="research-flow-field">
-            Текстовое содержимое ({draft.content.length} / {MAX_MATERIAL_CONTENT.toLocaleString('ru-RU')} симв.)
-            <textarea
-              ref={contentInputRef}
-              name="materialContent"
-              className="artifact-textarea"
-              rows={4}
-              maxLength={MAX_MATERIAL_CONTENT}
-              aria-invalid={errorField === 'content'}
-              placeholder={
-                draft.status === 'conducted'
-                  ? 'Запишите заметки, цитаты респондента или сводку результатов…'
-                  : 'Для запланированного материала можно оставить заметку или пустое поле'
-              }
-              value={draft.content}
-              onChange={event => {
-                setFormError('')
-                setErrorField(null)
-                setDraft(prev => (prev ? { ...prev, content: event.target.value } : null))
-              }}
-            />
-          </label>
+          </fieldset>
+          <fieldset className="form-fieldset" disabled={saving}>
+            <label className="research-flow-field">
+              Текстовое содержимое ({draft.content.length} / {MAX_MATERIAL_CONTENT.toLocaleString('ru-RU')} симв.)
+              <textarea
+                ref={contentInputRef}
+                name="materialContent"
+                className="artifact-textarea"
+                rows={4}
+                maxLength={MAX_MATERIAL_CONTENT}
+                aria-invalid={errorField === 'content'}
+                placeholder={
+                  draft.status === 'conducted'
+                    ? 'Запишите заметки, цитаты респондента или сводку результатов…'
+                    : 'Для запланированного материала можно оставить заметку или пустое поле'
+                }
+                value={draft.content}
+                onChange={event => {
+                  setFormError('')
+                  setErrorField(null)
+                  setDraft(prev => (prev ? { ...prev, content: event.target.value } : null))
+                }}
+              />
+            </label>
+          </fieldset>
 
           {formError && (
             <p className="field-error" role="alert">
@@ -723,37 +724,43 @@ export function ResearchAnalysisView({
             }
           />
         </header>
-        <ol className="research-list">
-          {analysis.next_actions.map((action, index) => (
-            <li key={index}>
-              <span aria-hidden="true">{index + 1}</span>
-              <input
-                maxLength={1000}
-                aria-label={`Следующий шаг ${index + 1}`}
-                placeholder="Опишите следующий шаг после анализа"
-                value={action}
-                onChange={event =>
-                  commit({
-                    ...analysis,
-                    next_actions: analysis.next_actions.map((entry, idx) =>
-                      idx === index ? event.target.value : entry,
-                    ),
-                  })
-                }
-              />
-              <IconButton
-                icon="research-remove"
-                label={`Удалить следующий шаг ${index + 1}`}
-                onClick={() =>
-                  commit({
-                    ...analysis,
-                    next_actions: analysis.next_actions.filter((_, idx) => idx !== index),
-                  })
-                }
-              />
-            </li>
-          ))}
-        </ol>
+        {analysis.next_actions.length === 0 ? (
+          <p className="research-flow-empty-inline">
+            Следующих шагов пока нет — нажмите «+», чтобы зафиксировать действия после анализа.
+          </p>
+        ) : (
+          <ol className="research-list">
+            {analysis.next_actions.map((action, index) => (
+              <li key={index}>
+                <span aria-hidden="true">{index + 1}</span>
+                <input
+                  maxLength={1000}
+                  aria-label={`Следующий шаг ${index + 1}`}
+                  placeholder="Опишите следующий шаг после анализа"
+                  value={action}
+                  onChange={event =>
+                    commit({
+                      ...analysis,
+                      next_actions: analysis.next_actions.map((entry, idx) =>
+                        idx === index ? event.target.value : entry,
+                      ),
+                    })
+                  }
+                />
+                <IconButton
+                  icon="research-remove"
+                  label={`Удалить следующий шаг ${index + 1}`}
+                  onClick={() =>
+                    commit({
+                      ...analysis,
+                      next_actions: analysis.next_actions.filter((_, idx) => idx !== index),
+                    })
+                  }
+                />
+              </li>
+            ))}
+          </ol>
+        )}
       </section>
 
       {sizeError && (

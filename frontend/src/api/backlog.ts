@@ -54,12 +54,18 @@ export const DEFAULT_BACKLOG_FILTERS: BacklogFilters = {
   executor: '',
 }
 
+export const MAX_BACKLOG_QUERY_LENGTH = 200
+
+export function normalizeBacklogQuery(query: string): string {
+  return query.trim().slice(0, MAX_BACKLOG_QUERY_LENGTH).trimEnd()
+}
+
 /** Фильтрует список задач бэклога по текстовому запросу и параметрам. */
 export function filterBacklogItems(
   items: readonly BacklogItemOut[],
   filters: Partial<BacklogFilters>,
 ): BacklogItemOut[] {
-  const query = (filters.search ?? '').trim().toLowerCase()
+  const query = normalizeBacklogQuery(filters.search ?? '').toLowerCase()
   return items.filter(item => {
     if (filters.item_type && item.item_type !== filters.item_type) return false
     if (filters.priority && item.priority !== filters.priority) return false
@@ -148,11 +154,33 @@ export function buildAgentBrief(
   }
 }
 
+export interface BacklogListOptions {
+  q?: string
+  type?: BacklogItemType
+  priority?: BacklogPriority
+  status?: BacklogStatus
+  assignee_user_id?: string
+  executor?: BacklogExecutor
+  signal?: AbortSignal
+}
+
 /** HTTP-клиент бэклога продукта и генерации брифов для ИИ-агента. */
 export const backlogApi = {
-  /** Загружает список задач бэклога и текущую backlog_version. */
-  list(projectId: string, signal?: AbortSignal): Promise<BacklogListResponse> {
-    return apiRequest<BacklogListResponse>(`/projects/${projectId}/backlog`, { signal })
+  /** Загружает список задач бэклога (с опциональной серверной фильтрацией) и backlog_version. */
+  list(projectId: string, options?: BacklogListOptions): Promise<BacklogListResponse> {
+    const params = new URLSearchParams()
+    const query = normalizeBacklogQuery(options?.q ?? '')
+    if (query) params.set('q', query)
+    if (options?.type) params.set('type', options.type)
+    if (options?.priority) params.set('priority', options.priority)
+    if (options?.status) params.set('status', options.status)
+    if (options?.assignee_user_id) params.set('assignee_user_id', options.assignee_user_id)
+    if (options?.executor) params.set('executor', options.executor)
+    const qs = params.toString()
+    return apiRequest<BacklogListResponse>(
+      qs ? `/projects/${projectId}/backlog?${qs}` : `/projects/${projectId}/backlog`,
+      { signal: options?.signal },
+    )
   },
 
   /** Создаёт новую задачу в бэклоге. */

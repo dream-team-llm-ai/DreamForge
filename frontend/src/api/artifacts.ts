@@ -591,11 +591,24 @@ export const researchAnalysisApi = {
   },
 }
 
+export interface MaterialsListOptions {
+  limit?: number
+  offset?: number
+  signal?: AbortSignal
+}
+
 /** HTTP-клиент материалов исследования (заметки, интервью, опросы). */
 export const materialsApi = {
   /** Возвращает список материалов проекта. */
-  list(projectId: string, signal?: AbortSignal): Promise<MaterialOut[]> {
-    return apiRequest<MaterialOut[]>(`/projects/${projectId}/materials`, { signal })
+  list(projectId: string, options?: MaterialsListOptions): Promise<MaterialOut[]> {
+    const params = new URLSearchParams()
+    if (typeof options?.limit === 'number') params.set('limit', String(options.limit))
+    if (typeof options?.offset === 'number') params.set('offset', String(options.offset))
+    const qs = params.toString()
+    return apiRequest<MaterialOut[]>(
+      qs ? `/projects/${projectId}/materials?${qs}` : `/projects/${projectId}/materials`,
+      { signal: options?.signal },
+    )
   },
 
   /** Создаёт новый материал исследования. */

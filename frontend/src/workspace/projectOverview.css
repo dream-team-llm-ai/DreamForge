@@ -271,7 +271,7 @@
   .overview-route-item { padding: 6px 8px; }
 }
 
-@container (max-width: 340px) {
+@container (max-width: 380px) {
   .project-overview { padding: 12px; gap: 12px; }
   .overview-recommendation, .overview-team-strip { padding: 11px 12px; gap: 10px; }
   .overview-header { padding: 0 0 12px; gap: 10px; }
@@ -296,4 +296,14 @@
   .overview-route-item {
     transition: none;
   }
+}
+
+@media (pointer: coarse) {
+  .overview-secondary,
+  .overview-route-item,
+  .overview-recommendation .primary-button { min-height: 44px; }
+}
+
+@media (min-width: 1600px) {
+  .project-overview { padding-inline: max(26px, calc((100% - 1160px) / 2)); }
 }

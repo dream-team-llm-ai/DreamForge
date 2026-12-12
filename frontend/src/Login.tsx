@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { AccountLayout, PasswordField, validAccountEmail } from './AccountLayout'
 import { accountApi } from './api/account'
 import { errorMessage } from './api/client'
@@ -12,6 +12,8 @@ export function Login({ onComplete }: { onComplete: (session: AuthTokenResponse)
   const [submitted, setSubmitted] = useState(false)
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState('')
+  const attempt = useRef<AbortController | null>(null)
+  useLayoutEffect(() => () => attempt.current?.abort(), [])
   const emailError = validAccountEmail(email) ? undefined : 'Введите корректный адрес электронной почты.'
   const passwordError = password.length >= 1 && password.length <= 128
     ? undefined
@@ -19,7 +21,7 @@ export function Login({ onComplete }: { onComplete: (session: AuthTokenResponse)
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (saving) return
+    if (attempt.current) return
 
     setSubmitted(true)
     setNotice('')
@@ -28,13 +30,20 @@ export function Login({ onComplete }: { onComplete: (session: AuthTokenResponse)
       return
     }
 
+    const controller = new AbortController()
+    attempt.current = controller
+    const isCurrent = () => attempt.current === controller && !controller.signal.aborted
     setSaving(true)
     try {
-      onComplete(await accountApi.login({ email, password }))
+      const session = await accountApi.login({ email, password }, controller.signal)
+      if (isCurrent()) onComplete(session)
     } catch (error) {
-      setNotice(errorMessage(error, 'Не удалось войти. Попробуйте ещё раз.'))
+      if (isCurrent()) setNotice(errorMessage(error, 'Не удалось войти. Попробуйте ещё раз.'))
     } finally {
-      setSaving(false)
+      if (attempt.current === controller) {
+        attempt.current = null
+        if (!controller.signal.aborted) setSaving(false)
+      }
     }
   }
 
@@ -60,6 +69,7 @@ export function Login({ onComplete }: { onComplete: (session: AuthTokenResponse)
       <p className="registration-login">
         Нет аккаунта? <a className="text-button" href="/register" onClick={event => {
           event.preventDefault()
+          attempt.current?.abort()
           navigate('/register')
         }}>Зарегистрироваться</a>
       </p>
