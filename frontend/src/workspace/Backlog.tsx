@@ -299,7 +299,14 @@ export function Backlog({
     try {
       const current = editingItem === 'new' ? null : items.find(item => item.id === editingItem.id)
       if (editingItem !== 'new' && (!current || current.version !== editingItem.version)) {
-        throw new ApiError(409, 'BACKLOG_VERSION_CONFLICT', 'Задача изменилась после открытия формы.')
+        if (current) setEditingItem(current)
+        throw new ApiError(
+          409,
+          'BACKLOG_VERSION_CONFLICT',
+          current
+            ? 'Задача изменилась после открытия формы. Нажмите «Сохранить» ещё раз, чтобы перезаписать актуальную версию.'
+            : 'Задача была удалена другим пользователем.',
+        )
       }
       const payload: BacklogItemCreate = {
         title: cleanTitle, item_type: form.item_type, priority: form.priority, status: form.status,

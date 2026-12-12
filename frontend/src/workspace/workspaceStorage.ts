@@ -1,5 +1,6 @@
 import { apiRequest } from '../api/client'
 import type {
+  DialogModule,
   UserPreferencesOut,
   WorkspaceOut,
   WorkspacePanel,
@@ -143,15 +144,43 @@ function resolveTabTool(tab: WorkspaceTab): ToolId | null {
   return toolIds.find(id => id === tab.id) ?? null
 }
 
+/** Преобразует модуль диалога ИИ-тренера в область вкладок активных диалогов. */
+export function dialogModuleToScope(moduleType?: DialogModule | null): 'general' | StageId {
+  switch (moduleType) {
+    case 'ikr':
+      return 'ikr'
+    case 'research_plan':
+    case 'research_analysis':
+      return 'research'
+    case 'smarter':
+      return 'smarter'
+    case 'canvas':
+      return 'canvas'
+    case 'story_map':
+      return 'stories'
+    case 'backlog':
+      return 'backlog'
+    case 'sprint':
+    case 'team_review':
+      return 'sprints'
+    default:
+      return 'general'
+  }
+}
+
 /** Восстанавливает клиентское состояние workspace из ответа сервера и предпочтений пользователя. */
 export function restoreWorkspace(
   saved: WorkspaceOut,
   theorySeenTools: readonly string[],
+  activeDialogModule?: DialogModule | null,
 ): WorkspaceState {
   const { state } = saved
   const visited = stageIds.filter(stage => (state.trainer_seen_tools ?? []).includes(moduleKey(stage)))
   const theorySeen = stageIds.filter(stage => theorySeenTools.includes(moduleKey(stage)))
-  const activeDialogs: DialogSelection = state.active_dialog_id ? { general: state.active_dialog_id } : {}
+  const activeDialogScope = dialogModuleToScope(activeDialogModule)
+  const activeDialogs: DialogSelection = state.active_dialog_id
+    ? { [activeDialogScope]: state.active_dialog_id }
+    : {}
 
   if (saved.revision === 0 && (!Array.isArray(state.panels) || state.panels.length === 0)) {
     return {

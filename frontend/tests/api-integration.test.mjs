@@ -693,13 +693,108 @@ test('edge-cases: NETWORK_ERROR, HTTP-date Retry-After, 409 DIALOG_ALREADY_EXIST
       trainer_seen_tools: ['smarter'],
     },
     updated_at: '2026-12-12T00:00:00Z',
-  }, ['smarter'])
+  }, ['smarter'], 'smarter')
   assert.equal(restoredNonZero.revision, 4)
   assert.equal(restoredNonZero.split, 40)
   assert.equal(restoredNonZero.collapsed, true)
   assert.equal(restoredNonZero.layout.maximized, 'right')
   assert.equal(restoredNonZero.layout.theoryScroll['theory-smarter'], 240)
-  assert.equal(restoredNonZero.activeDialogs.general, 'd-42')
+  assert.equal(restoredNonZero.activeDialogs.smarter, 'd-42')
+  assert.equal(restoredNonZero.activeDialogs.general, undefined)
+
+  // Ratchet: DIALOG_ALREADY_EXISTS когда новый client_message_id ещё не попал в диалог -> досылает POST /messages
+  mockFetch(() => jsonResponse({ error: { code: 'DIALOG_ALREADY_EXISTS', message: 'Уже существует' } }, 409))
+  mockFetch(url => {
+    assert.equal(url, '/api/v1/projects/p1/dialogs/00000000-0000-4000-8000-000000000003')
+    return jsonResponse({
+      id: '00000000-0000-4000-8000-000000000003',
+      title: 'Первый',
+      module_type: 'ikr',
+      turns: [{
+        user_message: {
+          id: 'u-old',
+          client_message_id: 'cm-old',
+          author_user_id: 'user-1',
+          author_name: null,
+          content: 'Старый текст',
+          mode: 'ikr',
+          active_field: null,
+          target_id: null,
+          material_ids: [],
+          created_at: '2026-12-12T00:00:00Z',
+        },
+        assistant_message: {
+          id: 'a-old',
+          turn_id: 't-old',
+          reply_to_id: 'u-old',
+          reply: 'Старый ответ',
+          questions: [],
+          quick_replies: [],
+          cited_source_ids: [],
+          evidence_quotes: [],
+          agent_steps: [],
+          draft: null,
+          created_at: '2026-12-12T00:00:01Z',
+        },
+        run_status: 'succeeded',
+      }],
+    })
+  })
+  mockFetch((url, init) => {
+    assert.equal(url, '/api/v1/projects/p1/dialogs/00000000-0000-4000-8000-000000000003/messages')
+    assert.equal(init.method, 'POST')
+    assert.equal(JSON.parse(init.body).client_message_id, 'cm-new')
+    return jsonResponse({ user_message: { id: 'u-new' }, assistant_message: { id: 'a-new', reply: 'Новый ответ' } })
+  })
+  mockFetch(url => {
+    assert.equal(url, '/api/v1/projects/p1/dialogs/00000000-0000-4000-8000-000000000003')
+    return jsonResponse({
+      id: '00000000-0000-4000-8000-000000000003',
+      title: 'Первый',
+      module_type: 'ikr',
+      turns: [{
+        user_message: {
+          id: 'u-new',
+          client_message_id: 'cm-new',
+          author_user_id: 'user-1',
+          author_name: null,
+          content: 'Отредактированный вопрос',
+          mode: 'ikr',
+          active_field: null,
+          target_id: null,
+          material_ids: [],
+          created_at: '2026-12-12T00:00:02Z',
+        },
+        assistant_message: {
+          id: 'a-new',
+          turn_id: 't-new',
+          reply_to_id: 'u-new',
+          reply: 'Новый ответ',
+          questions: [],
+          quick_replies: [],
+          cited_source_ids: [],
+          evidence_quotes: [],
+          agent_steps: [],
+          draft: null,
+          created_at: '2026-12-12T00:00:03Z',
+        },
+        run_status: 'succeeded',
+      }],
+    })
+  })
+  const recoveredFollowup = await trainerMod.sendTurnWithRecovery({
+    projectId: 'p1',
+    dialogId: '00000000-0000-4000-8000-000000000003',
+    isFirst: true,
+    payload: {
+      dialog_id: '00000000-0000-4000-8000-000000000003',
+      client_message_id: 'cm-new',
+      content: 'Отредактированный вопрос',
+      mode: 'ikr',
+    },
+    pollIntervalMs: 5,
+  })
+  assert.equal(recoveredFollowup.turns.at(-1)?.assistant_message?.reply, 'Новый ответ')
 })
 
 test('SSR рендер компонентов и pure-хелперы (ProjectOverview, ProjectSwitcher, AccountMenu, Canvas, StoryMap, ResearchMaterials, Sprints)', async () => {

@@ -51,6 +51,8 @@ export function useVersionedEditor<View, Saved>({
   const unsaved = useRef<number | null>(null)
   const applyingExternalCount = useRef(0)
   const debounceTimer = useRef<number | null>(null)
+  const mountedRef = useRef(true)
+  const loadAbortRef = useRef<AbortController | null>(null)
 
   const loadRef = useRef(load)
   loadRef.current = load
@@ -70,7 +72,14 @@ export function useVersionedEditor<View, Saved>({
     }
   }
 
-  useEffect(() => clearTimer, [])
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      clearTimer()
+      loadAbortRef.current?.abort()
+    }
+  }, [])
 
   async function runSave(
     id: number,
@@ -88,8 +97,11 @@ export function useVersionedEditor<View, Saved>({
         let candidate = next
         let baseConfirmed = confirmed.current
         if (refreshConfirmed && !isFunctional) {
-          const fresh = await loadRef.current()
-          if (id <= reloadEpoch.current) return
+          const controller = new AbortController()
+          loadAbortRef.current?.abort()
+          loadAbortRef.current = controller
+          const fresh = await loadRef.current(controller.signal)
+          if (!mountedRef.current || controller.signal.aborted || id <= reloadEpoch.current) return
           if (mergeOnConflictRef.current) {
             candidate = mergeOnConflictRef.current(fresh, valueRef.current, confirmed.current)
           }
@@ -99,7 +111,7 @@ export function useVersionedEditor<View, Saved>({
           ? (candidate as (saved: Saved) => View)(baseConfirmed)
           : (candidate as View)
         const saved = await persistRef.current(baseConfirmed, proposed)
-        if (id <= reloadEpoch.current) return
+        if (!mountedRef.current || id <= reloadEpoch.current) return
         confirmed.current = saved
         if (isFunctional || unsaved.current === id) unsaved.current = null
         if (id === latest.current || isFunctional) {
@@ -111,9 +123,9 @@ export function useVersionedEditor<View, Saved>({
           setError('')
         }
       } catch (err) {
+        if (!mountedRef.current) throw err
         if (!silentError && id > reloadEpoch.current && (id === latest.current || isFunctional)) {
-          const isConflict =
-            err instanceof ApiError && (err.status === 409 || err.code.endsWith('_VERSION_CONFLICT'))
+          const isConflict = err instanceof ApiError && err.code.endsWith('_VERSION_CONFLICT')
           if (isConflict && !isFunctional) setConflict(true)
           setError(errorMessage(err, 'Не удалось сохранить изменения. Введённые данные сохранены в редакторе.'))
         }
@@ -162,7 +174,7 @@ export function useVersionedEditor<View, Saved>({
   }
 
   async function flush(): Promise<void> {
-    if (debounceTimer.current !== null) {
+    if (debounceTimer.current !== null || unsaved.current !== null) {
       clearTimer()
       await runSave(latest.current, valueRef.current, false, false)
       return
@@ -171,6 +183,7 @@ export function useVersionedEditor<View, Saved>({
   }
 
   function syncFromServer(saved: Saved) {
+    if (!mountedRef.current) return
     if (unsaved.current !== null) {
       confirmed.current = saved
       return
@@ -187,8 +200,12 @@ export function useVersionedEditor<View, Saved>({
   }
 
   async function reloadFromLatest(): Promise<void> {
+    const controller = new AbortController()
+    loadAbortRef.current?.abort()
+    loadAbortRef.current = controller
     try {
-      const fresh = await loadRef.current()
+      const fresh = await loadRef.current(controller.signal)
+      if (!mountedRef.current || controller.signal.aborted) return
       clearTimer()
       latest.current += 1
       reloadEpoch.current = latest.current
@@ -200,6 +217,7 @@ export function useVersionedEditor<View, Saved>({
       setConflict(false)
       setError('')
     } catch (err) {
+      if (!mountedRef.current || controller.signal.aborted) return
       setError(errorMessage(err, 'Не удалось загрузить данные с сервера.'))
     }
   }

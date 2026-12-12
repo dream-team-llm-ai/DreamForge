@@ -90,7 +90,7 @@ export function Onboarding({
       onComplete(updatedProject)
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
-        ;(onUnauthorized ?? onLogout)?.()
+        onUnauthorized?.()
       } else {
         setSubmitError(errorMessage(error, 'Не удалось сохранить ответы онбординга. Попробуйте ещё раз.'))
       }

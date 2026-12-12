@@ -200,6 +200,7 @@ export interface PollDialogOptions {
   intervalMs?: number
   timeoutMs?: number
   signal?: AbortSignal
+  requireExactMatch?: boolean
 }
 
 /** Опрашивает GET /dialogs/{id} до завершения хода ИИ-тренера (run_status !== 'running'). */
@@ -212,12 +213,12 @@ export async function pollDialogUntilSettled(
   const intervalMs = options?.intervalMs ?? 2_000
   const timeoutMs = options?.timeoutMs ?? 90_000
   const deadline = Date.now() + timeoutMs
+  const requireExactMatch = options?.requireExactMatch ?? false
 
   while (true) {
     const detail = await trainerApi.getDialog(projectId, dialogId, options?.signal)
-    const matchingTurn =
-      detail.turns.find(turn => turn.user_message.client_message_id === clientMessageId) ??
-      detail.turns.at(-1)
+    const exactTurn = detail.turns.find(turn => turn.user_message.client_message_id === clientMessageId)
+    const matchingTurn = requireExactMatch ? exactTurn : exactTurn ?? detail.turns.at(-1)
 
     if (matchingTurn && matchingTurn.run_status !== 'running') {
       return detail
@@ -226,6 +227,17 @@ export async function pollDialogUntilSettled(
       throw new ApiError(0, 'LLM_TIMEOUT', 'Превышено время ожидания ответа ИИ-тренера.')
     }
     await abortableSleep(Math.min(intervalMs, Math.max(0, deadline - Date.now())), options?.signal)
+  }
+}
+
+function toSendMessagePayload(payload: SendMessageRequest | FirstMessageRequest): SendMessageRequest {
+  return {
+    client_message_id: payload.client_message_id,
+    content: payload.content,
+    mode: payload.mode,
+    active_field: payload.active_field ?? null,
+    target_id: payload.target_id ?? null,
+    material_ids: payload.material_ids ?? null,
   }
 }
 
@@ -258,12 +270,13 @@ export async function sendTurnWithRecovery(
   } = params
 
   const maxRetries = 3
+  let activeIsFirst = isFirst
   for (let attempt = 0; ; attempt += 1) {
     try {
-      if (isFirst) {
+      if (activeIsFirst) {
         await trainerApi.sendFirstMessage(projectId, payload as FirstMessageRequest, signal)
       } else {
-        await trainerApi.sendMessage(projectId, dialogId, payload, signal)
+        await trainerApi.sendMessage(projectId, dialogId, toSendMessagePayload(payload), signal)
       }
       return await trainerApi.getDialog(projectId, dialogId, signal)
     } catch (error) {
@@ -278,16 +291,44 @@ export async function sendTurnWithRecovery(
         continue
       }
 
-      const canPollRecover =
-        error.status === 409 &&
-        (error.code === 'GENERATION_IN_PROGRESS' || (isFirst && error.code === 'DIALOG_ALREADY_EXISTS'))
-      if (canPollRecover) {
+      if (error.status === 409 && error.code === 'GENERATION_IN_PROGRESS') {
         onStatus?.('ИИ-тренер завершает ответ…')
         return pollDialogUntilSettled(projectId, dialogId, payload.client_message_id, {
           intervalMs: pollIntervalMs,
           timeoutMs: pollTimeoutMs,
           signal,
         })
+      }
+
+      if (activeIsFirst && error.status === 409 && error.code === 'DIALOG_ALREADY_EXISTS') {
+        const existing = await trainerApi.getDialog(projectId, dialogId, signal)
+        const existingTurn = existing.turns.find(
+          turn => turn.user_message.client_message_id === payload.client_message_id,
+        )
+        if (existingTurn) {
+          if (existingTurn.run_status !== 'running') return existing
+          onStatus?.('ИИ-тренер завершает ответ…')
+          return pollDialogUntilSettled(projectId, dialogId, payload.client_message_id, {
+            intervalMs: pollIntervalMs,
+            timeoutMs: pollTimeoutMs,
+            signal,
+            requireExactMatch: true,
+          })
+        }
+
+        const lastTurn = existing.turns.at(-1)
+        if (lastTurn?.run_status === 'running') {
+          onStatus?.('ИИ-тренер завершает предыдущий ответ…')
+          await pollDialogUntilSettled(projectId, dialogId, lastTurn.user_message.client_message_id, {
+            intervalMs: pollIntervalMs,
+            timeoutMs: pollTimeoutMs,
+            signal,
+          })
+        }
+        if (attempt < maxRetries) {
+          activeIsFirst = false
+          continue
+        }
       }
 
       throw error

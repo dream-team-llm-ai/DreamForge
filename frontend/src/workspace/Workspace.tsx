@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState, type DragEvent, type PointerEvent } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type DragEvent, type PointerEvent } from 'react'
 import type { Profile } from '../api/account'
 import {
   getArtifact,
@@ -91,6 +91,7 @@ import { Trainer, type PromptId } from './Trainer'
 import { useSaveQueue, useVersionedEditor } from './useSaveQueue'
 import './workspace.css'
 import {
+  dialogModuleToScope,
   loadUserPreferences,
   loadWorkspace,
   mergeMonotonicTools,
@@ -449,14 +450,14 @@ export function Workspace(props: WorkspaceProps) {
       .catch(error => {
         if (controller.signal.aborted) return
         if (error instanceof ApiError && error.status === 401) {
-          ;(onUnauthorized ?? onLogout)?.()
+          onUnauthorized?.()
           return
         }
         setLoadError(errorMessage(error, 'Не удалось загрузить рабочее пространство проекта.'))
       })
 
     return () => controller.abort()
-  }, [projectId, reloadNonce, onUnauthorized, onLogout])
+  }, [projectId, reloadNonce, onUnauthorized])
 
   if (loadError) {
     return (
@@ -537,14 +538,18 @@ function WorkspaceLoaded({
 }: WorkspaceProps & { initialData: WorkspaceInitialData }) {
   const [project, setProject] = useState(initialProject)
   const projectId = project.id
-  const handleUnauthorized = onUnauthorized ?? onLogout
+  const handleUnauthorized = onUnauthorized
   const enqueue = useSaveQueue(handleUnauthorized)
 
   const mountedRef = useRef(true)
+  const unmountAbortRef = useRef<AbortController | null>(null)
   useEffect(() => {
     mountedRef.current = true
+    const controller = new AbortController()
+    unmountAbortRef.current = controller
     return () => {
       mountedRef.current = false
+      controller.abort()
     }
   }, [])
 
@@ -554,7 +559,7 @@ function WorkspaceLoaded({
   const refreshOverview = useCallback(async () => {
     const reqId = ++overviewReqRef.current
     try {
-      const fresh = await projectApi.getOverview(projectId)
+      const fresh = await projectApi.getOverview(projectId, unmountAbortRef.current?.signal)
       if (mountedRef.current && overviewReqRef.current === reqId) {
         setOverview(fresh)
       }
@@ -672,7 +677,12 @@ function WorkspaceLoaded({
   const [teamModalOpen, setTeamModalOpen] = useState(false)
 
   const [initialWorkspace] = useState(() =>
-    restoreWorkspace(initialData.workspace, initialData.preferences.theory_seen_tools),
+    restoreWorkspace(
+      initialData.workspace,
+      initialData.preferences.theory_seen_tools,
+      initialData.activeDialog?.module_type ??
+        initialData.dialogs.find(d => d.id === initialData.workspace.state.active_dialog_id)?.module_type,
+    ),
   )
   const workspaceRevision = useRef(initialWorkspace.revision)
   const knownTrainerSeenRef = useRef(
@@ -753,13 +763,16 @@ function WorkspaceLoaded({
     mergeOnConflict: mergeSprintConflict,
   })
 
-  const sprints = sprintEditor.value.map(sprint => {
-    const items = sprint.items.flatMap(row => {
-      const item = backlog.find(candidate => candidate.id === row.id)
-      return item ? [item] : []
+  const sprints = useMemo(() => {
+    const backlogById = new Map(backlog.map(item => [item.id, item]))
+    return sprintEditor.value.map(sprint => {
+      const items = sprint.items.flatMap(row => {
+        const item = backlogById.get(row.id)
+        return item ? [item] : []
+      })
+      return { ...sprint, items, capacity_summary: computeSprintCapacity({ ...sprint, items }) }
     })
-    return { ...sprint, items, capacity_summary: computeSprintCapacity({ ...sprint, items }) }
-  })
+  }, [sprintEditor.value, backlog])
 
   const [teamReviews, setTeamReviews] = useState<TeamReviewOut[]>(initialData.reviews)
   const [reviewEdits, setReviewEdits] = useState<Record<string, TeamReviewOut>>({})
@@ -1124,8 +1137,10 @@ function WorkspaceLoaded({
 
   async function persistTeamReview(next: TeamReviewOut, refreshConfirmed = false): Promise<TeamReviewOut> {
     try {
-      return await enqueue('review:' + next.id, async () => {
-        const baseList = refreshConfirmed ? await teamReviewsApi.list(projectId) : reviewsConfirmed.current
+      return await enqueue('reviews', async () => {
+        const baseList = refreshConfirmed
+          ? await teamReviewsApi.list(projectId, unmountAbortRef.current?.signal)
+          : reviewsConfirmed.current
         const existing = baseList.find(review => review.id === next.id)
         const payload = {
           kind: next.kind,
@@ -1137,9 +1152,11 @@ function WorkspaceLoaded({
         const saved = existing
           ? await teamReviewsApi.update(projectId, next.id, { ...payload, expected_version: existing.version })
           : await teamReviewsApi.create(projectId, payload)
-        reviewsConfirmed.current = existing
-          ? baseList.map(review => (review.id === saved.id ? saved : review))
-          : [saved, ...baseList]
+        const latestBase = refreshConfirmed ? baseList : reviewsConfirmed.current
+        reviewsConfirmed.current = latestBase.some(review => review.id === saved.id)
+          ? latestBase.map(review => (review.id === saved.id ? saved : review))
+          : [saved, ...latestBase]
+        if (!mountedRef.current) return saved
         setTeamReviews(reviewsConfirmed.current)
         setReviewEdits(current => {
           if (current[next.id] !== next) return current
@@ -1152,10 +1169,12 @@ function WorkspaceLoaded({
         return saved
       })
     } catch (error) {
-      if (error instanceof ApiError && error.code === 'REVIEW_VERSION_CONFLICT') {
-        setReviewConflict({ id: next.id, pending: next })
+      if (mountedRef.current) {
+        if (error instanceof ApiError && error.code === 'REVIEW_VERSION_CONFLICT') {
+          setReviewConflict({ id: next.id, pending: next })
+        }
+        setTeamReviewsError(errorMessage(error, 'Не удалось сохранить встречу.'))
       }
-      setTeamReviewsError(errorMessage(error, 'Не удалось сохранить встречу.'))
       throw error
     }
   }
@@ -1208,14 +1227,19 @@ function WorkspaceLoaded({
       reviewTimersRef.current.clear()
       reviewPendingEditsRef.current.clear()
       try {
-        const fresh = await teamReviewsApi.list(projectId)
-        reviewsConfirmed.current = fresh
-        setTeamReviews(fresh)
-        setReviewEdits({})
-        setReviewConflict(null)
-        setTeamReviewsError('')
+        await enqueue('reviews', async () => {
+          const fresh = await teamReviewsApi.list(projectId, unmountAbortRef.current?.signal)
+          reviewsConfirmed.current = fresh
+          if (!mountedRef.current) return
+          setTeamReviews(fresh)
+          setReviewEdits({})
+          setReviewConflict(null)
+          setTeamReviewsError('')
+        })
       } catch (error) {
-        setTeamReviewsError(errorMessage(error, 'Не удалось загрузить встречи команды.'))
+        if (mountedRef.current) {
+          setTeamReviewsError(errorMessage(error, 'Не удалось загрузить встречи команды.'))
+        }
       }
     },
     overwriteConflict: async () => {
@@ -1340,13 +1364,16 @@ function WorkspaceLoaded({
         return
       }
       case 'team_review': {
-        const freshReviews = await teamReviewsApi.list(projectId)
-        reviewsConfirmed.current = freshReviews
-        setTeamReviews(freshReviews)
-        setReviewEdits({})
-        setReviewConflict(null)
-        setTeamReviewsError('')
-        setSprintsTab('reviews')
+        await enqueue('reviews', async () => {
+          const freshReviews = await teamReviewsApi.list(projectId, unmountAbortRef.current?.signal)
+          reviewsConfirmed.current = freshReviews
+          if (!mountedRef.current) return
+          setTeamReviews(freshReviews)
+          setReviewEdits({})
+          setReviewConflict(null)
+          setTeamReviewsError('')
+          setSprintsTab('reviews')
+        })
         return
       }
       case 'artifact':
@@ -1376,7 +1403,7 @@ function WorkspaceLoaded({
 
   async function refreshDialogSilently(dialogId: string): Promise<void> {
     try {
-      const fresh = await trainerApi.getDialog(projectId, dialogId)
+      const fresh = await trainerApi.getDialog(projectId, dialogId, unmountAbortRef.current?.signal)
       if (!mountedRef.current) return
       setDialogCache(current => ({ ...current, [fresh.id]: dialogDetailToView(fresh) }))
     } catch {
@@ -1476,6 +1503,12 @@ function WorkspaceLoaded({
   }
 
   function selectDialog(id?: string) {
+    if (sendLock.current) {
+      sendAbortRef.current?.abort()
+      sendAbortRef.current = null
+      sendLock.current = false
+      setPendingDialog(undefined)
+    }
     pendingNewDialogIdRef.current = null
     setActiveDialogs(current => ({ ...current, [dialogScope]: id ?? null }))
     setDraft('')
@@ -1608,9 +1641,13 @@ function WorkspaceLoaded({
         return [summary, ...current.filter(dialog => dialog.id !== detail.id)]
       })
 
-      setActiveDialogs(previous =>
-        previous[dialogScope] === savedSelection ? { ...previous, [dialogScope]: detail.id } : previous,
-      )
+      setActiveDialogs(previous => {
+        const resolvedScope = dialogModuleToScope(detail.module_type)
+        if (resolvedScope === dialogScope) {
+          return previous[dialogScope] === savedSelection ? { ...previous, [dialogScope]: detail.id } : previous
+        }
+        return { ...previous, [resolvedScope]: detail.id }
+      })
       setDraft(previous => (previous === text ? '' : previous))
       setMaterialIds(previous =>
         previous.length === sentMaterialIds.length &&

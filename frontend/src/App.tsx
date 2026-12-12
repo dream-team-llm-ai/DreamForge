@@ -377,7 +377,6 @@ export function App() {
         onLogout={clearSession}
         onProfileChange={handleProfileChange}
         onAccountDeleted={handleAccountDeleted}
-        onUnauthorized={clearSession}
         onBack={openProjects}
         onComplete={item => go(projectPath(item))}
       />
@@ -394,7 +393,6 @@ export function App() {
         onLogout={clearSession}
         onProfileChange={handleProfileChange}
         onAccountDeleted={handleAccountDeleted}
-        onUnauthorized={clearSession}
         onBack={openProjects}
         onComplete={updatedProject => {
           setLoaded({
@@ -420,7 +418,6 @@ export function App() {
         onAccountDeleted={handleAccountDeleted}
         onSelectProject={item => go(projectPath(item))}
         onCreateProject={() => go('/projects/new')}
-        onUnauthorized={clearSession}
         onProjectUpdated={updated => {
           setLoaded(current =>
             current?.key === loadKey

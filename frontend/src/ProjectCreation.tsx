@@ -59,7 +59,7 @@ export function ProjectCreation({
     try {
       onComplete(await projectApi.createProject({ title: project.name, description: project.description }))
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) (onUnauthorized ?? onLogout)?.()
+      if (error instanceof ApiError && error.status === 401) onUnauthorized?.()
       else setNotice(errorMessage(error, 'Не удалось создать проект. Попробуйте ещё раз.'))
     } finally {
       setSaving(false)
