@@ -1,4 +1,4 @@
-import { apiRequest } from './client'
+import { ApiError, apiRequest, errorMessage } from './client'
 import type { ProjectMemberAddRequest, ProjectMemberOut, ProjectMemberRole } from './types'
 
 export const MAX_PROJECT_MEMBERS = 7
@@ -30,4 +30,25 @@ export const membersApi = {
       method: 'DELETE',
     })
   },
+}
+
+/** Форматирует ошибки управления участниками команды (лимит 7 чел., выход владельца). */
+export function formatMemberError(error: unknown, fallback: string): string {
+  if (!(error instanceof ApiError)) return fallback
+  if (
+    error.code === 'PROJECT_MEMBER_LIMIT_EXCEEDED' ||
+    ((error.status === 409 || error.status === 422) && /7|лимит|limit/i.test(error.message))
+  ) {
+    return `Достигнут лимит команды: в проекте может быть не более ${MAX_PROJECT_MEMBERS} участников.`
+  }
+  if (error.code === 'OWNER_CANNOT_LEAVE') {
+    return 'Владелец проекта не может покинуть проект.'
+  }
+  if (error.code === 'MEMBER_ALREADY_EXISTS' || error.code === 'ALREADY_MEMBER') {
+    return 'Этот пользователь уже состоит в проекте.'
+  }
+  if (error.status === 404 || error.code === 'USER_NOT_FOUND') {
+    return 'Пользователь с таким email не найден. Попросите участника сначала зарегистрироваться.'
+  }
+  return errorMessage(error, fallback)
 }

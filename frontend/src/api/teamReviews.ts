@@ -65,11 +65,24 @@ export function createTeamReviewDraft(
   }
 }
 
+export interface TeamReviewsListOptions {
+  kind?: TeamReviewKind
+  sprint_id?: string
+  signal?: AbortSignal
+}
+
 /** HTTP-клиент встреч команды (Daily / Demo / Retro). */
 export const teamReviewsApi = {
   /** Загружает список записей встреч команды по проекту. */
-  list(projectId: string, signal?: AbortSignal): Promise<TeamReviewOut[]> {
-    return apiRequest<TeamReviewOut[]>(`/projects/${projectId}/team-reviews`, { signal })
+  list(projectId: string, options?: TeamReviewsListOptions): Promise<TeamReviewOut[]> {
+    const params = new URLSearchParams()
+    if (options?.kind) params.set('kind', options.kind)
+    if (options?.sprint_id) params.set('sprint_id', options.sprint_id)
+    const qs = params.toString()
+    return apiRequest<TeamReviewOut[]>(
+      qs ? `/projects/${projectId}/team-reviews?${qs}` : `/projects/${projectId}/team-reviews`,
+      { signal: options?.signal },
+    )
   },
 
   /** Создаёт новую запись встречи команды. */

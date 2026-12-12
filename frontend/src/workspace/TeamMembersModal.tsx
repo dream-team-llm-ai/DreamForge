@@ -3,8 +3,8 @@ import {
   MAX_PROJECT_MEMBERS,
   MEMBER_ROLE_LABELS,
   RECOMMENDED_TEAM_MIN,
+  formatMemberError,
 } from '../api/members'
-import { errorMessage } from '../api/client'
 import type { ProjectMemberOut } from '../api/types'
 import { IconButton } from './Icon'
 import './teamMembers.css'
@@ -74,7 +74,7 @@ export function TeamMembersModal({
       await onAddMember(normalized)
       setEmail('')
     } catch (error) {
-      setFormError(errorMessage(error, 'Не удалось добавить участника.'))
+      setFormError(formatMemberError(error, 'Не удалось добавить участника.'))
     } finally {
       setBusy(false)
     }
@@ -87,7 +87,7 @@ export function TeamMembersModal({
     try {
       await onRemoveMember(userId)
     } catch (error) {
-      setFormError(errorMessage(error, 'Не удалось изменить состав команды.'))
+      setFormError(formatMemberError(error, 'Не удалось изменить состав команды.'))
     } finally {
       setBusy(false)
     }
@@ -136,7 +136,7 @@ export function TeamMembersModal({
             aria-label="Email участника"
             aria-invalid={Boolean(formError)}
             aria-describedby={formError ? 'team-form-error' : undefined}
-            placeholder="teammate@urfu.ru"
+            placeholder="name@university.ru"
             disabled={atLimit || busy}
             value={email}
             onChange={event => {

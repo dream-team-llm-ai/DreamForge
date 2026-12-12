@@ -6,6 +6,7 @@ import {
   BACKLOG_STATUS_LABELS,
   BACKLOG_TYPE_LABELS,
   DEFAULT_BACKLOG_FILTERS,
+  MAX_BACKLOG_QUERY_LENGTH,
   buildAgentBrief,
   filterBacklogItems,
   reorderBacklogItems,
@@ -109,28 +110,42 @@ function parseStoryPoints(raw: string): { ok: true; value: number | null } | { o
 
 export function Backlog({
   items,
+  visibleItems,
   members,
   onCreate,
   onUpdate,
   onDelete,
   onReorder,
   backlogVersion,
+  filters: controlledFilters,
+  onFiltersChange,
+  filterStatus = 'idle',
   onSelectItem,
   onLoadAgentBrief,
   error,
 }: {
   items: BacklogItemOut[]
+  visibleItems?: BacklogItemOut[]
   members: ProjectMemberOut[]
   onCreate: (data: BacklogItemCreate) => Promise<BacklogItemOut>
   onUpdate: (id: string, data: BacklogItemUpdate) => Promise<BacklogItemOut>
   onDelete: (id: string) => Promise<void>
   onReorder: (request: BacklogReorderRequest) => Promise<void>
   backlogVersion: number
+  filters?: BacklogFilters
+  onFiltersChange?: (next: BacklogFilters) => void
+  filterStatus?: 'idle' | 'loading'
   onSelectItem?: (id: string | null) => void
   onLoadAgentBrief?: (itemId: string) => Promise<AgentBriefOut>
   error?: string
 }) {
-  const [filters, setFilters] = useState<BacklogFilters>(DEFAULT_BACKLOG_FILTERS)
+  const [internalFilters, setInternalFilters] = useState<BacklogFilters>(DEFAULT_BACKLOG_FILTERS)
+  const filters = controlledFilters ?? internalFilters
+  function updateFilters(updater: (prev: BacklogFilters) => BacklogFilters) {
+    const next = updater(filters)
+    if (onFiltersChange) onFiltersChange(next)
+    else setInternalFilters(next)
+  }
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [draggedId, setDraggedId] = useState<string | null>(null)
   const [editingItem, setEditingItem] = useState<BacklogItemOut | 'new' | null>(null)
@@ -155,6 +170,8 @@ export function Backlog({
   const briefRequestIdRef = useRef(0)
   const [copiedBrief, setCopiedBrief] = useState(false)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+  const deleteLock = useRef(false)
   const editDialogRef = useRef<HTMLDialogElement | null>(null)
   const briefDialogRef = useRef<HTMLDialogElement | null>(null)
   const titleInputRef = useRef<HTMLInputElement | null>(null)
@@ -186,10 +203,10 @@ export function Backlog({
     }
   }, [briefItem])
 
-  const filteredItems = filterBacklogItems(items, filters)
   const hasActiveFilters = Boolean(
     filters.search.trim() || filters.item_type || filters.priority || filters.status || filters.executor,
   )
+  const filteredItems = visibleItems && hasActiveFilters ? visibleItems : filterBacklogItems(items, filters)
 
   const memberNameById = new Map(members.map(member => [member.user_id, member.name]))
 
@@ -204,25 +221,39 @@ export function Backlog({
     setEditingItem('new')
   }
 
+  function findCurrentItem(id: string) {
+    const full = items.find(item => item.id === id)
+    const visible = hasActiveFilters ? visibleItems?.find(item => item.id === id) : undefined
+    return visible && (!full || full.version <= visible.version) ? visible : full
+  }
+
   function openEditModal(item: BacklogItemOut) {
-    setForm(toFormState(item))
+    const current = findCurrentItem(item.id) ?? item
+    setForm(toFormState(current))
     setFormError('')
-    setEditingItem(item)
+    setEditingItem(current)
   }
 
   async function handleDelete(id: string) {
+    if (deleteLock.current) return
     if (confirmDeleteId !== id) {
       setConfirmDeleteId(id)
       return
     }
+    deleteLock.current = true
+    setDeletingId(id)
     try {
       await onDelete(id)
+      if (!mountedRef.current) return
+      setConfirmDeleteId(null)
+      if (selectedId === id) selectRow(null)
+      if (briefItem?.id === id) closeBrief()
     } catch {
-      return
+      // Ошибка отображается через состояние бэклога. Подтверждение остаётся открытым для повтора.
+    } finally {
+      deleteLock.current = false
+      if (mountedRef.current) setDeletingId(null)
     }
-    setConfirmDeleteId(null)
-    if (selectedId === id) selectRow(null)
-    if (briefItem?.id === id) closeBrief()
   }
 
   function openBrief(item: BacklogItemOut) {
@@ -297,7 +328,7 @@ export function Backlog({
     setSaving(true)
     setFormError('')
     try {
-      const current = editingItem === 'new' ? null : items.find(item => item.id === editingItem.id)
+      const current = editingItem === 'new' ? null : findCurrentItem(editingItem.id)
       if (editingItem !== 'new' && (!current || current.version !== editingItem.version)) {
         if (current) setEditingItem(current)
         throw new ApiError(
@@ -378,115 +409,121 @@ export function Backlog({
         </button>
       </header>
 
-      <div className="backlog-filters" role="search" aria-label="Фильтры бэклога">
-        <input
-          type="search"
-          className="backlog-search"
-          aria-label="Поиск по бэклогу"
-          placeholder="Поиск по бэклогу"
-          value={filters.search}
-          onChange={event => setFilters(prev => ({ ...prev, search: event.target.value }))}
-        />
+      {items.length > 0 && (
+        <div className="backlog-filters" role="search" aria-label="Фильтры бэклога">
+          <input
+            type="search"
+            className="backlog-search"
+            maxLength={MAX_BACKLOG_QUERY_LENGTH}
+            aria-label="Поиск по бэклогу"
+            placeholder="Поиск по бэклогу"
+            value={filters.search}
+            onChange={event => updateFilters(prev => ({ ...prev, search: event.target.value }))}
+          />
 
-        <select
-          className="backlog-filter-select"
-          aria-label="Фильтр по типу"
-          value={filters.item_type}
-          onChange={event =>
-            setFilters(prev => ({ ...prev, item_type: event.target.value as BacklogItemType | '' }))
-          }
-        >
-          <option value="">Тип</option>
-          {ITEM_TYPES.map(type => (
-            <option key={type} value={type}>
-              {BACKLOG_TYPE_LABELS[type]}
-            </option>
-          ))}
-        </select>
-
-        <select
-          className="backlog-filter-select"
-          aria-label="Фильтр по приоритету"
-          value={filters.priority}
-          onChange={event =>
-            setFilters(prev => ({ ...prev, priority: event.target.value as BacklogPriority | '' }))
-          }
-        >
-          <option value="">Приоритет</option>
-          {PRIORITIES.map(priority => (
-            <option key={priority} value={priority}>
-              {BACKLOG_PRIORITY_LABELS[priority]}
-            </option>
-          ))}
-        </select>
-
-        <select
-          className="backlog-filter-select"
-          aria-label="Фильтр по статусу"
-          value={filters.status}
-          onChange={event =>
-            setFilters(prev => ({ ...prev, status: event.target.value as BacklogStatus | '' }))
-          }
-        >
-          <option value="">Статус</option>
-          {STATUSES.map(status => (
-            <option key={status} value={status}>
-              {BACKLOG_STATUS_LABELS[status]}
-            </option>
-          ))}
-        </select>
-
-        <select
-          className="backlog-filter-select"
-          aria-label="Фильтр по исполнителю"
-          value={filters.executor}
-          onChange={event =>
-            setFilters(prev => ({ ...prev, executor: event.target.value as BacklogExecutor | '' }))
-          }
-        >
-          <option value="">Исполнитель</option>
-          {EXECUTORS.map(executor => (
-            <option key={executor} value={executor}>
-              {BACKLOG_EXECUTOR_LABELS[executor]}
-            </option>
-          ))}
-        </select>
-
-        {hasActiveFilters && (
-          <button
-            type="button"
-            className="backlog-ghost-btn"
-            onClick={() => setFilters(DEFAULT_BACKLOG_FILTERS)}
+          <select
+            className="backlog-filter-select"
+            aria-label="Фильтр по типу"
+            value={filters.item_type}
+            onChange={event =>
+              updateFilters(prev => ({ ...prev, item_type: event.target.value as BacklogItemType | '' }))
+            }
           >
-            Сбросить
-          </button>
-        )}
-      </div>
+            <option value="">Тип</option>
+            {ITEM_TYPES.map(type => (
+              <option key={type} value={type}>
+                {BACKLOG_TYPE_LABELS[type]}
+              </option>
+            ))}
+          </select>
+
+          <select
+            className="backlog-filter-select"
+            aria-label="Фильтр по приоритету"
+            value={filters.priority}
+            onChange={event =>
+              updateFilters(prev => ({ ...prev, priority: event.target.value as BacklogPriority | '' }))
+            }
+          >
+            <option value="">Приоритет</option>
+            {PRIORITIES.map(priority => (
+              <option key={priority} value={priority}>
+                {BACKLOG_PRIORITY_LABELS[priority]}
+              </option>
+            ))}
+          </select>
+
+          <select
+            className="backlog-filter-select"
+            aria-label="Фильтр по статусу"
+            value={filters.status}
+            onChange={event =>
+              updateFilters(prev => ({ ...prev, status: event.target.value as BacklogStatus | '' }))
+            }
+          >
+            <option value="">Статус</option>
+            {STATUSES.map(status => (
+              <option key={status} value={status}>
+                {BACKLOG_STATUS_LABELS[status]}
+              </option>
+            ))}
+          </select>
+
+          <select
+            className="backlog-filter-select"
+            aria-label="Фильтр по исполнителю"
+            value={filters.executor}
+            onChange={event =>
+              updateFilters(prev => ({ ...prev, executor: event.target.value as BacklogExecutor | '' }))
+            }
+          >
+            <option value="">Исполнитель</option>
+            {EXECUTORS.map(executor => (
+              <option key={executor} value={executor}>
+                {BACKLOG_EXECUTOR_LABELS[executor]}
+              </option>
+            ))}
+          </select>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              className="backlog-ghost-btn"
+              onClick={() => updateFilters(() => DEFAULT_BACKLOG_FILTERS)}
+            >
+              Сбросить
+            </button>
+          )}
+
+          {filterStatus === 'loading' && (
+            <span className="backlog-filter-status" role="status">
+              Обновляем…
+            </span>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <p className="field-error" role="alert">
+          {error}
+        </p>
+      )}
 
       <div className="backlog-table-wrap">
         {items.length === 0 ? (
-          <>
-            <div className="backlog-empty-header" aria-hidden="true">
-              <span>Название</span>
-              <span>Тип</span>
-              <span>Приоритет</span>
-              <span>Статус</span>
-              <span>Ответственный</span>
+          <div className="backlog-empty">
+            <div className="backlog-empty-circle" aria-hidden="true">
+              <Icon name="backlog-tab" />
             </div>
-            <div className="backlog-empty">
-              <div className="backlog-empty-circle" aria-hidden="true">
-                <Icon name="backlog-tab" />
-              </div>
-              <h2>Бэклог пока пуст</h2>
-              <p>
-                Добавьте первую задачу: пользовательскую историю, задачу, ошибку или улучшение.
-                ИИ-тренер поможет с декомпозицией и критериями приёмки.
-              </p>
-              <button type="button" className="backlog-primary-btn" onClick={openCreateModal}>
-                + Добавить первую задачу
-              </button>
-            </div>
-          </>
+            <h2>Бэклог пока пуст</h2>
+            <p>
+              Добавьте первую задачу: пользовательскую историю, задачу, ошибку или улучшение.
+              ИИ-тренер поможет с декомпозицией и критериями приёмки.
+            </p>
+            <button type="button" className="backlog-primary-btn" onClick={openCreateModal}>
+              + Добавить первую задачу
+            </button>
+          </div>
         ) : filteredItems.length === 0 ? (
           <div className="backlog-empty">
             <h2>Ничего не найдено</h2>
@@ -494,7 +531,7 @@ export function Backlog({
             <button
               type="button"
               className="backlog-secondary-btn"
-              onClick={() => setFilters(DEFAULT_BACKLOG_FILTERS)}
+              onClick={() => updateFilters(() => DEFAULT_BACKLOG_FILTERS)}
             >
               Сбросить фильтры
             </button>
@@ -643,6 +680,7 @@ export function Backlog({
                                 type="button"
                                 className="backlog-action-btn backlog-action-btn--danger"
                                 aria-label={`Подтвердить удаление «${item.title}»`}
+                                disabled={deletingId !== null}
                                 onClick={() => handleDelete(item.id)}
                               >
                                 Да
@@ -650,6 +688,7 @@ export function Backlog({
                               <button
                                 type="button"
                                 className="backlog-action-btn"
+                                disabled={deletingId !== null}
                                 onClick={() => setConfirmDeleteId(null)}
                               >
                                 Нет
@@ -660,6 +699,7 @@ export function Backlog({
                               type="button"
                               className="backlog-action-btn backlog-action-btn--danger"
                               aria-label={`Удалить «${item.title}»`}
+                              disabled={deletingId !== null}
                               onClick={() => handleDelete(item.id)}
                             >
                               ✕
@@ -675,12 +715,6 @@ export function Backlog({
           </div>
         )}
       </div>
-
-      {error && (
-        <p className="field-error" role="alert">
-          {error}
-        </p>
-      )}
 
       <dialog
         ref={editDialogRef}
@@ -703,7 +737,7 @@ export function Backlog({
               <IconButton icon="close" label="Закрыть окно" disabled={saving} onClick={() => setEditingItem(null)} />
             </div>
 
-            <div className="backlog-form-grid">
+            <fieldset className="form-fieldset backlog-form-grid" disabled={saving}>
               <label className="backlog-field backlog-field--full">
                 Название *
                 <input
@@ -896,7 +930,7 @@ export function Backlog({
                   </button>
                 </div>
               </div>
-            </div>
+            </fieldset>
 
             {formError && (
               <p className="field-error" role="alert">

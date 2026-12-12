@@ -1,5 +1,5 @@
 .team-modal {
-  width: min(520px, calc(100vw - 24px));
+  width: min(520px, calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
   max-height: calc(100dvh - 32px);
   padding: 0;
   border: 1px solid var(--border);
@@ -42,7 +42,7 @@
 .team-modal-body {
   display: grid;
   gap: 14px;
-  padding: 18px 20px 20px;
+  padding: 18px 20px max(20px, env(safe-area-inset-bottom));
 }
 
 .team-modal-header {
@@ -267,6 +267,13 @@
   }
 }
 
+@media (max-width: 1023px) {
+  .team-modal {
+    max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    overflow: auto;
+  }
+}
+
 @media (max-width: 520px) {
   .team-add-form {
     flex-direction: column;
@@ -275,4 +282,15 @@
   .team-member-row {
     flex-wrap: wrap;
   }
+}
+
+@media (max-width: 1023px) and (pointer: coarse) {
+  .team-add-input, .team-add-btn, .team-remove-btn, .team-modal-header .workspace-icon-button {
+    min-height: 44px;
+  }
+  .team-remove-btn, .team-modal-header .workspace-icon-button { min-width: 44px; }
+}
+
+@media (max-width: 760px) and (pointer: coarse) {
+  .team-add-input { font-size: 16px; min-height: 44px; }
 }

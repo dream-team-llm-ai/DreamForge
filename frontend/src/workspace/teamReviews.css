@@ -240,7 +240,7 @@
   }
 
   .team-reviews-list {
-    grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 185px), 1fr));
   }
 }
 
@@ -255,4 +255,10 @@
     flex-direction: column;
     align-items: stretch;
   }
+}
+
+@media (pointer: coarse) {
+  .team-reviews-pill,
+  .team-reviews-section-box .sprints-input,
+  .team-reviews-section-box .sprints-select { min-height: 40px; height: auto; }
 }

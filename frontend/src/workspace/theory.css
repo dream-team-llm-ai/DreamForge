@@ -27,3 +27,30 @@
   .theory-article { padding-inline: 14px; }
   .theory-article h1 { font-size: 20px; line-height: 25px; overflow-wrap: anywhere; }
 }
+
+@container (max-width: 480px) {
+  .theory { flex-direction: column; }
+  .theory-nav {
+    flex: 0 0 auto;
+    max-height: 34%;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    padding: 12px;
+  }
+  .theory-article { padding: 0 14px 20px; }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .theory-nav-item { min-height: 44px; }
+  .theory-nav-item > .workspace-icon-button {
+    opacity: 1;
+    pointer-events: auto;
+    width: 38px;
+    height: 38px;
+    @media (max-width: 1023px) { width: 40px; height: 40px; }
+  }
+}
+
+@media (min-width: 1600px) {
+  .theory-article section { max-width: 76ch; }
+}
