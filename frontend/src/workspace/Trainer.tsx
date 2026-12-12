@@ -1,42 +1,170 @@
 import { useEffect, useRef, useState } from 'react'
-import { stagePrompt, starterPrompts, type Dialog } from '../api/mockTrainer'
-import { smarterCriteria, type SmarterDraft, type SmarterProposal } from '../api/mockSmarter'
-import type { Hypothesis } from '../api/mockResearch'
+import {
+  TRAINER_MODE_LABELS,
+  stagePrompt,
+  starterPrompts,
+  type Dialog,
+} from '../api/mockTrainer'
+import type {
+  BacklogDraftPatch,
+  DraftArtifactType,
+  DraftOut,
+  DraftTargetKind,
+  SprintDraftPatch,
+  TeamReviewDraftPatch,
+  TrainerMode,
+  MaterialOut,
+} from '../api/types'
 import { PrimaryButton } from '../ui'
 import { Icon, IconButton } from './Icon'
+import './trainer.css'
 
 const promptIcons = ['prompt-idea', 'prompt-route', 'prompt-search', 'prompt-method']
 export type PromptId = typeof starterPrompts[number]['id']
 
+const TARGET_KIND_LABELS: Record<DraftTargetKind, string> = {
+  artifact: 'Артефакт',
+  backlog: 'Бэклог',
+  sprint: 'Спринт',
+  team_review: 'Встреча',
+}
+
+const ARTIFACT_TYPE_LABELS: Record<DraftArtifactType, string> = {
+  ikr: 'ИКР',
+  research_plan: 'План исследования',
+  research_analysis: 'Анализ исследований',
+  smarter: 'SMARTER',
+  canvas: 'Lean Canvas',
+  story_map: 'User Story Map',
+  backlog: 'Бэклог',
+  sprint: 'Спринт',
+  team_review: 'Встреча команды',
+}
+
 type TrainerProps = {
   dialog?: Dialog
   draft: string
-  attachment: string
+  materials: MaterialOut[]
+  materialIds: string[]
+  draftErrors: Record<string, string>
+  applyingDrafts: ReadonlySet<string>
   busy: boolean
-  scope?: Dialog['scope']
+  mode: TrainerMode
   onDraft: (value: string) => void
-  onAttachment: (name: string) => void
+  onMaterialIds: (ids: string[]) => void
   onSend: (text: string, topic?: PromptId) => void
-  onApplySmarter: (proposal: SmarterProposal) => void
-  smarterValues: SmarterDraft['criteria']
-  onApplyResearch: (proposal: Hypothesis) => void
-  hypotheses: Hypothesis[]
+  onApplyDraft: (dialogId: string, draft: DraftOut, rationale?: string) => Promise<void>
+  onDismissDraft: (dialogId: string, draft: DraftOut) => Promise<void>
 }
 
-function ProposalCard({ title, text, method, criterion, applied, onApply }: {
-  title: string
-  text: string
-  method?: string
-  criterion?: string
-  applied: boolean
-  onApply: () => void
+function renderPatchSummary(draft: DraftOut) {
+  const patch = draft.patch as Record<string, unknown>
+
+  if (draft.target_kind === 'backlog' && Array.isArray(patch.items)) {
+    const validItems = (patch.items as unknown[]).filter(
+      (item): item is BacklogDraftPatch['items'][number] =>
+        Boolean(item) && typeof item === 'object' && typeof (item as { title?: unknown }).title === 'string',
+    )
+    return (
+      <div className="trainer-proposal-preview">
+        <div>Элементов к добавлению/обновлению: {validItems.length}</div>
+        <ul>
+          {validItems.slice(0, 5).map((item, idx) => (
+            <li key={idx}>
+              <strong>{item.title}</strong> ({item.item_type ?? 'story'},{' '}
+              {item.executor === 'agent' ? 'ИИ-агент' : 'Человек'})
+            </li>
+          ))}
+        </ul>
+      </div>
+    )
+  }
+
+  if (draft.target_kind === 'sprint' && typeof patch.sprint_title === 'string') {
+    const sprintPatch = patch as unknown as SprintDraftPatch
+    const members = Array.isArray(sprintPatch.team_availability?.members) ? sprintPatch.team_availability.members : []
+    const rawHours = members.reduce((sum, entry) => sum + (typeof entry.hours === 'number' ? entry.hours : 0), 0)
+    const reserve = typeof sprintPatch.team_availability?.reserve_hours === 'number' ? sprintPatch.team_availability.reserve_hours : 0
+    const availableHours = Math.max(0, Number((rawHours - reserve).toFixed(2)))
+    const displayCapacity = sprintPatch.capacity_limit ?? availableHours
+    const planSteps = Array.isArray(sprintPatch.implementation_plan) ? sprintPatch.implementation_plan.length : 0
+    return (
+      <div className="trainer-proposal-preview">
+        <div>
+          <strong>{sprintPatch.sprint_title}</strong> — {sprintPatch.goal || 'без цели'}
+        </div>
+        <div>
+          Ёмкость: {displayCapacity} {sprintPatch.capacity_unit === 'sp' ? 'SP' : 'ч'} · Шагов плана: {planSteps}
+        </div>
+      </div>
+    )
+  }
+
+  if (draft.target_kind === 'team_review' && typeof patch.kind === 'string') {
+    const reviewPatch = patch as unknown as TeamReviewDraftPatch
+    return (
+      <div className="trainer-proposal-preview">
+        <div>
+          Формат: <strong>{reviewPatch.kind.toUpperCase()}</strong>
+          {reviewPatch.review_date ? ` · ${reviewPatch.review_date}` : ''}
+        </div>
+        {reviewPatch.summary && <div>{reviewPatch.summary}</div>}
+      </div>
+    )
+  }
+
+  const lines = Object.entries(patch)
+    .filter(([, value]) => value !== undefined && value !== null)
+    .map(([key, value]) => {
+      if (typeof value === 'string') return `${key}: ${value}`
+      if (Array.isArray(value)) return `${key}: ${value.length} эл.`
+      return `${key}: обновлено`
+    })
+
+  if (!lines.length) return null
+  return (
+    <div className="trainer-proposal-preview">
+      <ul>
+        {lines.slice(0, 5).map((line, index) => (
+          <li key={index}>{line}</li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+function buildCopyPayload(draft: DraftOut): string {
+  const header = `${draft.target_label ?? ARTIFACT_TYPE_LABELS[draft.artifact_type]}\n${draft.summary}`
+  const patchLines = Object.entries(draft.patch)
+    .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
+    .join('\n')
+  return `${header}\n\n${patchLines}`
+}
+
+function ProposalCard({
+  dialogId,
+  draft,
+  appliedRationale,
+  error,
+  onApply,
+  onDismiss,
+}: {
+  dialogId: string
+  draft: DraftOut
+  appliedRationale?: string | null
+  error?: string
+  onApply: (dialogId: string, draft: DraftOut, rationale?: string) => Promise<void>
+  onDismiss: (dialogId: string, draft: DraftOut) => Promise<void>
 }) {
+  const [rationaleOpen, setRationaleOpen] = useState(false)
+  const [rationale, setRationale] = useState('')
   const [copyStatus, setCopyStatus] = useState('')
+
+  const status = draft.status
 
   async function copy() {
     try {
-      const details = method && criterion ? `\n\nСпособ проверки: ${method}\nКритерий проверки: ${criterion}` : ''
-      await navigator.clipboard.writeText(text + details)
+      await navigator.clipboard.writeText(buildCopyPayload(draft))
       setCopyStatus('Скопировано')
     } catch {
       setCopyStatus('Не удалось скопировать')
@@ -45,29 +173,103 @@ function ProposalCard({ title, text, method, criterion, applied, onApply }: {
 
   return (
     <div className="trainer-proposal">
-      <p className="trainer-proposal-label">{title}</p>
-      <p>{text}</p>
-      {method && criterion && <dl className="trainer-proposal-details">
-        <div><dt>Способ проверки</dt><dd>{method}</dd></div>
-        <div><dt>Критерий проверки</dt><dd>{criterion}</dd></div>
-      </dl>}
+      <div className="trainer-proposal-header">
+        <div className="trainer-proposal-tags">
+          <span className="trainer-proposal-target">{TARGET_KIND_LABELS[draft.target_kind]}</span>
+          <span className="trainer-proposal-label">
+            {draft.target_label ?? ARTIFACT_TYPE_LABELS[draft.artifact_type]}
+          </span>
+        </div>
+        {(status === 'applied' || status === 'dismissed' || status === 'applying') && (
+          <span className={`trainer-proposal-state trainer-proposal-state--${status}`}>
+            {status === 'applying' ? 'Применяется…' : status === 'applied' ? 'Применено' : 'Отклонено'}
+          </span>
+        )}
+      </div>
+
+      <p className="trainer-proposal-summary">{draft.summary}</p>
+      {renderPatchSummary(draft)}
+
+      {status === 'applied' && appliedRationale && (
+        <p className="trainer-rationale-note">Комментарий: {appliedRationale}</p>
+      )}
+
+      {status === 'pending' && rationaleOpen && (
+        <label className="trainer-rationale-field">
+          Причина / комментарий к решению (необязательно)
+          <input
+            maxLength={2000}
+            placeholder="Например: учли ограничения по срокам до 14.12"
+            value={rationale}
+            onChange={event => setRationale(event.target.value)}
+          />
+        </label>
+      )}
+
       <div className="trainer-proposal-actions">
-        <PrimaryButton type="button" onClick={onApply} disabled={applied}>
-          <Icon name="proposal-apply" />{applied ? 'Применено' : 'Применить'}
+        <PrimaryButton
+          type="button"
+          disabled={status !== 'pending'}
+          onClick={() => { void onApply(dialogId, draft, rationale.trim() || undefined) }}
+        >
+          <Icon name="proposal-apply" />
+          {status === 'applied' ? 'Применено' : 'Применить'}
         </PrimaryButton>
+
+        {(status === 'pending' || status === 'applying') && (
+          <>
+            <button
+              type="button"
+              className="trainer-dismiss"
+              disabled={status !== 'pending'}
+              onClick={() => { void onDismiss(dialogId, draft) }}
+            >
+              Отклонить
+            </button>
+            <button
+              type="button"
+              className="trainer-copy"
+              disabled={status !== 'pending'}
+              onClick={() => setRationaleOpen(open => !open)}
+            >
+              {rationaleOpen ? 'Скрыть комментарий' : '+ Причина'}
+            </button>
+          </>
+        )}
+
         <button type="button" className="trainer-copy" onClick={copy}>
-          <Icon name="proposal-copy" />Копировать
+          <Icon name="proposal-copy" />
+          Копировать
         </button>
       </div>
-      {copyStatus && <p className="trainer-copy-status" role="status">{copyStatus}</p>}
+      {error && <p className="field-error" role="alert">{error}</p>}
+      {copyStatus && (
+        <p className="trainer-copy-status" role="status">
+          {copyStatus}
+        </p>
+      )}
     </div>
   )
 }
 
-export function Trainer({ dialog, draft, attachment, busy, scope, onDraft, onAttachment,
-  onSend, onApplySmarter, smarterValues, onApplyResearch, hypotheses }: TrainerProps) {
-  const stage = stagePrompt(scope)
-  const file = useRef<HTMLInputElement>(null)
+export function Trainer({
+  dialog,
+  draft,
+  materials,
+  materialIds,
+  draftErrors,
+  applyingDrafts,
+  busy,
+  mode,
+  onDraft,
+  onMaterialIds,
+  onSend,
+  onApplyDraft,
+  onDismissDraft,
+}: TrainerProps) {
+  const stage = stagePrompt(mode)
+  const valid = draft.trim().length > 0 && draft.trim().length <= 4000
+  const availableMaterials = materials.filter(item => !materialIds.includes(item.code))
   const end = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -75,79 +277,133 @@ export function Trainer({ dialog, draft, attachment, busy, scope, onDraft, onAtt
   }, [dialog, busy])
 
   return (
-    <div className={scope ? 'trainer trainer--context' : 'trainer'}>
+    <div className={mode !== 'general' ? 'trainer trainer--context' : 'trainer'}>
       {dialog?.messages.length ? (
         <div className="trainer-messages" role="log" aria-label="Диалог с ИИ-тренером">
-          {dialog.messages.map((message, index) => {
-            const smarterProposal = message.proposal
-            const criterion = smarterProposal && smarterCriteria.find(item => item.id === smarterProposal.criterion)
-            const researchProposal = message.researchProposal
-            const target = hypotheses.findIndex(row => row.id === researchProposal?.id)
-            const hypothesis = hypotheses[target]
-            return (
-            <div className={`trainer-message trainer-message--${message.role}`} key={`${dialog.id}-${index}`}>
-              {message.role === 'trainer' && <span className="trainer-avatar"><Icon name="trainer" /></span>}
-              <div>
-                <p>{message.text}</p>
-                {message.attachment && <small>{message.attachment}</small>}
-                {smarterProposal && criterion && (
-                  <ProposalCard title={`${criterion.letter} — ${criterion.label}`} text={smarterProposal.text}
-                    applied={smarterValues[smarterProposal.criterion] === smarterProposal.text}
-                    onApply={() => onApplySmarter(smarterProposal)} />
+          {dialog.messages.map((message, index) => (
+            <div className={`trainer-message trainer-message--${message.role}`} key={`${dialog.id}-${message.id}-${index}`}>
+              {message.role === 'trainer' && (
+                <span className="trainer-avatar" aria-hidden="true">
+                  <Icon name="trainer" />
+                </span>
+              )}
+              <div className="trainer-message-body">
+                {message.role === 'user' && message.author_name && (
+                  <span className="trainer-author">{message.author_name}</span>
                 )}
-                {researchProposal && <ProposalCard title={`Гипотеза ${target < 0 ? hypotheses.length + 1 : target + 1}`}
-                  text={researchProposal.text} method={researchProposal.method} criterion={researchProposal.criterion}
-                  applied={hypothesis?.text === researchProposal.text && hypothesis.method === researchProposal.method &&
-                    hypothesis.criterion === researchProposal.criterion} onApply={() => onApplyResearch(researchProposal)} />}
-                {message.reflection && <div className="research-reflection">
-                  <strong>Вопрос для размышления</strong><p>{message.reflection}</p>
-                  <div className="trainer-context-prompts">
-                    <button type="button" disabled={busy} onClick={() => onSend('Помоги выбрать участников')}>Помоги выбрать участников</button>
+                {message.role === 'trainer' && message.mode && message.mode !== 'general' && (
+                  <span className="trainer-mode-pill">{TRAINER_MODE_LABELS[message.mode]}</span>
+                )}
+
+                {message.role === 'trainer' && Boolean(message.agent_steps?.length) && (
+                  <details className="trainer-steps">
+                    <summary>Шаги агента ({message.agent_steps?.length})</summary>
+                    <ul className="trainer-steps-list">
+                      {message.agent_steps?.map(step => (
+                        <li key={`${step.seq}-${step.type}`} className="trainer-step-item">
+                          <span>{step.label_ru ?? step.tool_name ?? step.type}</span>
+                          {step.tool_name && <code className="trainer-step-tool">{step.tool_name}</code>}
+                          {step.source_codes?.map(code => (
+                            <span key={code} className="trainer-source-pill">
+                              {code}
+                            </span>
+                          ))}
+                          {step.status && <span className="trainer-step-status">{step.status}</span>}
+                          {typeof step.duration_ms === 'number' && (
+                            <span className="trainer-step-duration">{step.duration_ms} мс</span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+
+                <p className="trainer-message-text">{message.text}</p>
+                {message.material_ids?.length ? <small>{message.material_ids.join(', ')}</small> : message.attachment && <small>{message.attachment}</small>}
+
+                {message.role === 'trainer' &&
+                  (Boolean(message.cited_source_ids?.length) ||
+                    Boolean(message.evidence_quotes?.length)) && (
+                    <div className="trainer-citations">
+                      {Boolean(message.cited_source_ids?.length) && (
+                        <div className="trainer-citation-pills">
+                          <span>Источники:</span>
+                          {message.cited_source_ids?.map(code => (
+                            <span key={code} className="trainer-source-pill">
+                              {code}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {Boolean(message.evidence_quotes?.length) && (
+                        <ul className="trainer-quotes-list">
+                          {message.evidence_quotes?.map((quote, idx) => (
+                            <li key={idx} className="trainer-quote-item">
+                              <strong>[{quote.source_id}]</strong> «{quote.quote}»
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+
+                {message.role === 'trainer' && message.draft && (
+                  <ProposalCard
+                    dialogId={dialog.id}
+                    draft={applyingDrafts.has(message.draft.id) ? { ...message.draft, status: 'applying' } : message.draft}
+                    error={draftErrors[message.draft.id]}
+                    appliedRationale={message.applied_rationale}
+                    onApply={onApplyDraft}
+                    onDismiss={onDismissDraft}
+                  />
+                )}
+
+                {message.role === 'trainer' && Boolean(message.questions?.length) && (
+                  <div className="trainer-questions">
+                    <strong>Вопросы тренера</strong>
+                    <ol>
+                      {message.questions?.map((question, qIndex) => (
+                        <li key={qIndex}>{question}</li>
+                      ))}
+                    </ol>
                   </div>
-                </div>}
+                )}
+
+                {message.role === 'trainer' && Boolean(message.quick_replies?.length) && (
+                  <div className="trainer-context-prompts">
+                    {message.quick_replies?.map(replyText => (
+                      <button
+                        type="button"
+                        key={replyText}
+                        disabled={busy}
+                        onClick={() => onSend(replyText)}
+                      >
+                        {replyText}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
-            )
-          })}
-          {busy && <p className="trainer-thinking">ИИ-тренер готовит ответ…</p>}
+          ))}
+          {busy && <p className="trainer-thinking" role="status" aria-live="polite">ИИ-тренер готовит ответ…</p>}
           <div ref={end} />
-        </div>
-      ) : scope === 'ikr' ? (
-        <div className="trainer-messages">
-          <div className="trainer-message trainer-message--trainer">
-            <span className="trainer-avatar"><Icon name="trainer" /></span>
-            <div>
-              <p>Давайте сформулируем ИКР вашего проекта.<br />Начнём с первого уровня: какую функцию должен самостоятельно выполнять ваш продукт?</p>
-              <div className="trainer-context-prompts">
-                {['Помоги составить ИКР', 'Покажи пример ИКР'].map(prompt => (
-                  <button type="button" key={prompt} disabled={busy} onClick={() => onSend(prompt)}>{prompt}</button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : scope === 'smarter' ? (
-        <div className="trainer-messages">
-          <div className="trainer-message trainer-message--trainer">
-            <span className="trainer-avatar"><Icon name="trainer" /></span>
-            <p>Какой критерий SMARTER сформулируем? Откройте его в редакторе и задайте вопрос.</p>
-          </div>
-        </div>
-      ) : scope === 'research' ? (
-        <div className="trainer-messages">
-          <div className="trainer-message trainer-message--trainer">
-            <span className="trainer-avatar"><Icon name="trainer" /></span>
-            <p>Опишите, что хотите проверить в исследовании. Я помогу уточнить гипотезу, способ проверки и критерий.</p>
-          </div>
         </div>
       ) : stage ? (
         <div className="trainer-messages">
           <div className="trainer-message trainer-message--trainer">
-            <span className="trainer-avatar"><Icon name="trainer" /></span>
-            <div>
-              <p>{stage.greeting}</p>
+            <span className="trainer-avatar" aria-hidden="true">
+              <Icon name="trainer" />
+            </span>
+            <div className="trainer-message-body">
+              <span className="trainer-mode-pill">{TRAINER_MODE_LABELS[mode]}</span>
+              <p className="trainer-message-text">{stage.greeting}</p>
               <div className="trainer-context-prompts">
-                <button type="button" disabled={busy} onClick={() => onSend(stage.prompt)}>{stage.prompt}</button>
+                {stage.prompts.map(prompt => (
+                  <button type="button" key={prompt} disabled={busy} onClick={() => onSend(prompt)}>
+                    {prompt}
+                  </button>
+                ))}
               </div>
             </div>
           </div>
@@ -160,34 +416,64 @@ export function Trainer({ dialog, draft, attachment, busy, scope, onDraft, onAtt
             <p className="trainer-question">С чего хотите начать?</p>
             <div className="trainer-prompts">
               {starterPrompts.map((prompt, index) => (
-                <button type="button" key={prompt.id} onClick={() => onSend(prompt.title, prompt.id)} disabled={busy}>
-                  <span className="trainer-prompt-icon"><Icon name={promptIcons[index]} /></span>
-                  <span><strong>{prompt.title}</strong><small>{prompt.description}</small></span>
+                <button
+                  type="button"
+                  key={prompt.id}
+                  onClick={() => onSend(prompt.title, prompt.id)}
+                  disabled={busy}
+                >
+                  <span className="trainer-prompt-icon">
+                    <Icon name={promptIcons[index]} />
+                  </span>
+                  <span>
+                    <strong>{prompt.title}</strong>
+                    <small>{prompt.description}</small>
+                  </span>
                 </button>
               ))}
             </div>
           </div>
         </div>
       )}
-      <form className="trainer-form" onSubmit={event => {
-        event.preventDefault()
-        onSend(draft)
-      }}>
-        {attachment && <div className="trainer-attachment">
-          <span>{attachment}</span>
-          <IconButton icon="close" label="Удалить вложение" onClick={() => onAttachment('')} />
-        </div>}
+
+      <form
+        className="trainer-form"
+        onSubmit={event => {
+          event.preventDefault()
+          if (!busy && valid) onSend(draft)
+        }}
+      >
+        {materialIds.map(code => (
+          <div className="trainer-attachment" key={code}>
+            <span>{code} · {materials.find(item => item.code === code)?.title ?? 'Источник не найден'}</span>
+            <IconButton icon="close" label={'Открепить ' + code}
+              onClick={() => onMaterialIds(materialIds.filter(id => id !== code))} />
+          </div>
+        ))}
+        {materialIds.length === 20 && <small className="trainer-character-count">Можно прикрепить до 20 материалов.</small>}
         <div className="trainer-composer">
-          <input type="file" ref={file} hidden onChange={event => {
-            onAttachment(event.target.files?.[0]?.name ?? '')
-            event.target.value = ''
-          }} />
-          <IconButton icon="attach" label="Прикрепить файл" onClick={() => file.current?.click()} />
-          <input className="trainer-input" aria-label="Сообщение" placeholder="Задай вопрос или попроси помочь..."
-            value={draft} onChange={event => onDraft(event.target.value)} />
-          <IconButton icon="send" label="Отправить сообщение" type="submit"
-            disabled={busy || (!draft.trim() && !attachment)} />
+          {availableMaterials.length > 0 && materialIds.length < 20 && (
+            <select className="trainer-material-select" aria-label="Прикрепить материал проекта" value=""
+              onChange={event => {
+                if (event.target.value) onMaterialIds([...materialIds, event.target.value])
+              }}>
+              <option value="">Материалы</option>
+              {availableMaterials.map(item => <option key={item.id} value={item.code}>{item.code} · {item.title}</option>)}
+            </select>
+          )}
+          <textarea
+            className="trainer-input"
+            aria-label="Сообщение"
+            aria-describedby={draft.length >= 3600 ? 'trainer-character-count' : undefined}
+            rows={2}
+            maxLength={4000}
+            placeholder="Задай вопрос или попроси помочь…"
+            value={draft}
+            onChange={event => onDraft(event.target.value)}
+          />
+          <IconButton icon="send" label="Отправить сообщение" type="submit" disabled={busy || !valid} />
         </div>
+        {draft.length >= 3600 && <small id="trainer-character-count" className="trainer-character-count">{draft.length} / 4000</small>}
       </form>
     </div>
   )

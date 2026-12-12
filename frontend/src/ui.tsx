@@ -2,37 +2,57 @@ import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from 'react
 import brandIcon from '../registration-brand.svg'
 import headerBrandIcon from '../project-brand.svg'
 import backIcon from '../project-back.svg'
+import { AccountMenu } from './AccountMenu'
 import type { Profile } from './api/mockAccount'
+import type { AuthTokenResponse } from './api/types'
 
 function Brand({ compact = false }: { compact?: boolean }) {
   return (
     <div className="brand">
-      <img src={compact ? headerBrandIcon : brandIcon} alt="" />
+      <img src={compact ? headerBrandIcon : brandIcon} alt="" aria-hidden="true" />
       <span>AI PDLC-тренер</span>
     </div>
   )
+}
+
+export function SkipLink() {
+  return <a className="skip-link" href="#main-content">Перейти к основному содержимому</a>
 }
 
 export function PrimaryButton(props: ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button {...props} className="primary-button" />
 }
 
-function ProfileBadge({ profile }: { profile: Profile }) {
-  return (
-    <div className="project-profile">
-      <span className="project-avatar" aria-hidden="true">{Array.from(profile.name)[0]?.toLocaleUpperCase('ru')}</span>
-      <span className="project-user" title={profile.name}>{profile.name}</span>
-    </div>
-  )
-}
-
-export function AppHeader({ profile, workspace = false }: { profile?: Profile; workspace?: boolean }) {
+export function AppHeader({
+  profile,
+  workspace = false,
+  onProjects,
+  onLogout,
+  onProfileChange,
+  onAccountDeleted,
+}: {
+  profile?: Profile
+  workspace?: ReactNode
+  onProjects?: () => void
+  onLogout?: () => void
+  onProfileChange?: (next: AuthTokenResponse) => void
+  onAccountDeleted?: () => void
+}) {
   if (!profile) return <header className="account-header"><Brand /></header>
 
   return (
     <header className={workspace ? 'project-header project-header--workspace' : 'project-header'}>
       {!workspace && <Brand compact />}
-      <ProfileBadge profile={profile} />
+      {typeof workspace !== 'boolean' && workspace}
+      <div className="project-header-actions">
+        <AccountMenu
+          profile={profile}
+          onProjects={onProjects}
+          onLogout={onLogout}
+          onProfileChange={onProfileChange}
+          onAccountDeleted={onAccountDeleted}
+        />
+      </div>
     </header>
   )
 }
@@ -40,7 +60,7 @@ export function AppHeader({ profile, workspace = false }: { profile?: Profile; w
 export function BackButton({ onClick }: { onClick: () => void }) {
   return (
     <button className="project-back" type="button" onClick={onClick}>
-      <img src={backIcon} alt="" />
+      <img src={backIcon} alt="" aria-hidden="true" />
       Назад
     </button>
   )
@@ -66,7 +86,7 @@ export function Field({ id, label, error, action, ...input }: FieldProps) {
         />
         {action}
       </div>
-      {error && <span className="field-error" id={`${id}-error`}>{error}</span>}
+      {error && <span className="field-error" id={`${id}-error`} role="alert">{error}</span>}
     </div>
   )
 }

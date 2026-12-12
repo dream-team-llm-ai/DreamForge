@@ -47,13 +47,29 @@
   color: #526985;
   font-size: 13.158px;
   font-weight: 500;
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out), background-color var(--dur-fast) ease;
+}
+
+@starting-style {
+  .ikr-funnel li {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
 }
 
 .ikr-funnel li > span { min-width: 10px; margin-right: 7.8px; }
 .ikr-funnel li input { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--workspace-text); font-size: 12.825px; font-weight: 400; }
 .ikr-funnel li input::placeholder { color: var(--muted); opacity: 1; }
 .ikr-funnel li:hover { background: var(--workspace-strip); }
-.ikr-funnel li > .workspace-icon-button { width: 20px; height: 20px; opacity: 0; pointer-events: none; }
+.ikr-funnel li > .workspace-icon-button {
+  width: 20px;
+  height: 20px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease;
+}
 .ikr-funnel li:hover > .workspace-icon-button,
 .ikr-funnel li > .workspace-icon-button:focus-visible { opacity: 1; pointer-events: auto; }
 .ikr-funnel [draggable="true"] { cursor: grab; }
@@ -71,4 +87,6 @@
   color: var(--accent);
   font-size: 12.168px;
   font-weight: 500;
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease;
 }
+.trainer-context-prompts button:active:enabled { transform: scale(0.97); }

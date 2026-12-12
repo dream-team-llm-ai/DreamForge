@@ -4,7 +4,9 @@ import workspaceIcon from '../project-workspace.svg'
 import trainerIcon from '../project-trainer.svg'
 import type { Profile } from './api/mockAccount'
 import { projectApi, projectDescriptionLimit } from './api/mockProject'
-import { AppHeader, BackButton, Field, PrimaryButton } from './ui'
+import { errorMessage, MockApiError } from './api/mockStorage'
+import type { AuthTokenResponse, ProjectOut } from './api/types'
+import { AppHeader, BackButton, Field, PrimaryButton, SkipLink } from './ui'
 
 const benefits = [
   ['Персональный маршрут', 'План работы над проектом с учётом вашего опыта.', routeIcon],
@@ -15,11 +17,25 @@ const benefits = [
 type ProjectCreationProps = {
   profile: Profile
   onBack: () => void
-  onComplete: () => void
+  onComplete: (project: ProjectOut) => void
+  onProjects?: () => void
+  onLogout?: () => void
+  onProfileChange?: (next: AuthTokenResponse) => void
+  onAccountDeleted?: () => void
+  onUnauthorized?: () => void
 }
 
-export function ProjectCreation({ profile, onBack, onComplete }: ProjectCreationProps) {
-  const [project, setProject] = useState(() => projectApi.readProject(profile.email) ?? {
+export function ProjectCreation({
+  profile,
+  onBack,
+  onComplete,
+  onProjects,
+  onLogout,
+  onProfileChange,
+  onAccountDeleted,
+  onUnauthorized,
+}: ProjectCreationProps) {
+  const [project, setProject] = useState({
     name: '',
     description: '',
   })
@@ -41,10 +57,10 @@ export function ProjectCreation({ profile, onBack, onComplete }: ProjectCreation
 
     setSaving(true)
     try {
-      await projectApi.saveProject(profile.email, project)
-      onComplete()
-    } catch {
-      setNotice('Не удалось сохранить проект в этом браузере.')
+      onComplete(await projectApi.createProject(profile.id, { title: project.name, description: project.description }))
+    } catch (error) {
+      if (error instanceof MockApiError && error.status === 401) (onUnauthorized ?? onLogout)?.()
+      else setNotice(errorMessage(error, 'Не удалось сохранить проект в этом браузере.'))
     } finally {
       setSaving(false)
     }
@@ -52,14 +68,21 @@ export function ProjectCreation({ profile, onBack, onComplete }: ProjectCreation
 
   return (
     <div className="project-page">
-      <AppHeader profile={profile} />
-      <main className="project-main">
+      <SkipLink />
+      <AppHeader
+        profile={profile}
+        onProjects={onProjects}
+        onLogout={onLogout}
+        onProfileChange={onProfileChange}
+        onAccountDeleted={onAccountDeleted}
+      />
+      <main className="project-main" id="main-content" tabIndex={-1}>
         <div className="project-layout">
           <section className="project-card" aria-labelledby="project-title">
             <h1 id="project-title">Создайте проект</h1>
             <p className="project-intro">Укажите название и при желании добавьте краткое описание проекта.</p>
             <form className="project-form" noValidate onSubmit={submit}>
-              <Field id="project-name" label="Название проекта" required
+              <Field id="project-name" name="projectName" label="Название проекта" required maxLength={200}
                 placeholder="Введите название проекта" value={project.name} error={nameError}
                 onChange={event => {
                   setProject({ ...project, name: event.target.value })
@@ -70,7 +93,7 @@ export function ProjectCreation({ profile, onBack, onComplete }: ProjectCreation
                   <label htmlFor="project-description">Описание</label>
                   <span id="project-description-optional">необязательно</span>
                 </div>
-                <textarea id="project-description" maxLength={projectDescriptionLimit}
+                <textarea id="project-description" name="projectDescription" maxLength={projectDescriptionLimit}
                   aria-describedby="project-description-optional project-description-count"
                   placeholder="Кратко опишите идею вашего проекта" value={project.description}
                   onChange={event => {
@@ -83,9 +106,9 @@ export function ProjectCreation({ profile, onBack, onComplete }: ProjectCreation
               </div>
               <div className="project-actions">
                 <BackButton onClick={onBack} />
-                <PrimaryButton type="submit" disabled={saving}>Создать проект</PrimaryButton>
+                <PrimaryButton type="submit" disabled={saving} aria-busy={saving}>{saving ? 'Создаём…' : 'Создать проект'}</PrimaryButton>
               </div>
-              {notice && <p className="project-notice" role="status">{notice}</p>}
+              {notice && <p className="project-notice field-error" role="alert">{notice}</p>}
             </form>
           </section>
           <aside className="project-benefits" aria-labelledby="project-benefits-title">
@@ -93,7 +116,7 @@ export function ProjectCreation({ profile, onBack, onComplete }: ProjectCreation
             <ul>
               {benefits.map(([title, detail, icon]) => (
                 <li key={title}>
-                  <div className="project-benefit-icon"><img src={icon} alt="" /></div>
+                  <div className="project-benefit-icon"><img src={icon} alt="" aria-hidden="true" /></div>
                   <div>
                     <p>{title}</p>
                     <p className="project-benefit-detail">{detail}</p>

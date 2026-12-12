@@ -5,7 +5,7 @@ import './smarter.css'
 export function Smarter({ value, onChange, error }: {
   value: SmarterDraft
   onChange: (value: SmarterDraft) => void
-  error: boolean
+  error: string
 }) {
   const completed = smarterCriteria.filter(({ id }) => value.criteria[id].trim()).length
 
@@ -38,7 +38,7 @@ export function Smarter({ value, onChange, error }: {
               </button>
               <div id={`smarter-field-${id}`} hidden={!expanded}>
                 {expanded && <textarea className="artifact-textarea" aria-labelledby={`smarter-toggle-${id}`}
-                  placeholder={prompt} value={value.criteria[id]}
+                  maxLength={4000} placeholder={prompt} value={value.criteria[id]}
                   onChange={event => onChange({
                     ...value, criteria: { ...value.criteria, [id]: event.target.value },
                   })} />}
@@ -47,7 +47,7 @@ export function Smarter({ value, onChange, error }: {
           )
         })}
       </div>
-      {error && <p className="field-error" role="alert">Не удалось сохранить SMARTER в этом браузере.</p>}
+      {error && <p className="field-error" role="alert">{error}</p>}
     </div>
   )
 }
