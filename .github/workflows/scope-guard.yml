@@ -1,7 +1,7 @@
 name: scope-guard
 on:
   pull_request:
-    branches: [main]
+    branches: [main, dev/fullstack]
   push:
     branches: ['dev/**']
 
@@ -20,4 +20,4 @@ jobs:
         env:
           ROLE_BRANCH: ${{ github.head_ref || github.ref_name }}
           ACTOR_LOGIN: ${{ github.event.pull_request.user.login || github.actor }}
-        run: bash scripts/check-scope.sh origin/main
+        run: bash scripts/check-scope.sh "origin/${GITHUB_BASE_REF:-main}"

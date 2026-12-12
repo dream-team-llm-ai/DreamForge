@@ -1,7 +1,7 @@
 name: pr-labeler
 on:
   pull_request:
-    branches: [main]
+    branches: [main, dev/fullstack]
 
 permissions:
   contents: read
