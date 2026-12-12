@@ -1,5 +1,4 @@
 import { useRef, useState, type FormEvent } from 'react'
-import { pythonJsonByteLength } from '../api/mockStorage'
 import {
   HYPOTHESIS_VERDICT_LABELS,
   MATERIAL_KIND_LABELS,
@@ -7,9 +6,9 @@ import {
   MAX_ANALYSIS_ITEMS,
   MAX_ARTIFACT_JSON_BYTES,
   MAX_MATERIAL_CONTENT,
-} from '../api/mockResearchMaterials'
-import { errorMessage } from '../api/mockStorage'
-import type { Hypothesis } from '../api/mockResearch'
+  type Hypothesis,
+} from '../api/artifacts'
+import { errorMessage, pythonJsonByteLength } from '../api/client'
 import type {
   HypothesisVerdict,
   MaterialCreate,

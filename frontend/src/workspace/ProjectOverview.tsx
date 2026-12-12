@@ -1,8 +1,13 @@
 import { useState, type FormEvent } from 'react'
-import { MAX_PROJECT_MEMBERS } from '../api/mockMembers'
-import { getRecommendedStepCopy, moduleKeyToToolId, OVERVIEW_STATUS_LABELS } from '../api/mockOverview'
-import { projectDescriptionLimit, type Project } from '../api/mockProject'
-import { errorMessage } from '../api/mockStorage'
+import { MAX_PROJECT_MEMBERS } from '../api/members'
+import {
+  OVERVIEW_STATUS_LABELS,
+  getRecommendedStepCopy,
+  moduleKeyToToolId,
+  projectDescriptionLimit,
+  type Project,
+} from '../api/projects'
+import { errorMessage } from '../api/client'
 import type { ProjectMemberOut, ProjectOverviewOut, ProjectUpdate } from '../api/types'
 import { Field, PrimaryButton } from '../ui'
 import { Icon } from './Icon'

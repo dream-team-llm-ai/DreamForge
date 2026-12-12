@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { FunnelLevel, Ikr as IkrValue } from '../api/mockIkr'
+import type { FunnelLevel, Ikr as IkrValue } from '../api/artifacts'
 import { IconButton } from './Icon'
 import './artifact.css'
 
