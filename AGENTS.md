@@ -9,6 +9,7 @@
 |---|---|---|---|
 | `backend` | `dev/backend` | да | всё, кроме `frontend/` и `team/status/frontend.md` |
 | `frontend` | `dev/frontend` | да | всё, кроме `backend/` и `team/status/backend.md` |
+| `fullstack` | `dev/fullstack` | да | всё (`*`, общая ветка полировки `backend` + `frontend`) |
 | `ai` | `dev/ai` | нет | `ai/`, `backend/data/prompts/` (`.txt/.json/.md`), `contracts/backend-ai.md`, `docs/decisions/` |
 | `design` | `dev/docs` | нет | `design/` |
 | `analytics` | `dev/docs` | нет | `docs/product/` |
@@ -21,7 +22,7 @@
 ## 2. Старт и конец сессии
 
 **Старт:**
-1. `git fetch --all --prune` → `git merge origin/main --no-edit` (в `dev/docs` и `dev/ai` также `git merge origin/<ветка> --no-edit`).
+1. `git fetch --all --prune` → `git merge origin/main --no-edit` (в `dev/fullstack`, `dev/docs` и `dev/ai` также `git merge origin/<ветка> --no-edit`).
 2. Запусти `.\scripts\team-sync.ps1`, прочитай свежие `team/status/*.md`, `contracts/`, `docs/decisions/` и `AGENTS.md` своей зоны.
 3. Задачи команды ведутся в **Miro**. Кратко доложи человеку, что нового.
 
@@ -32,7 +33,7 @@
 
 ## 3. Запрещено и правила работы
 
-- **Запрещено:** пушить в `main` и чужие `dev/*`; `push --force`, `rebase`/`reset` общей истории (исключение: `--force-with-lease` в свою `dev/backend` / `dev/frontend`); создавать ветки на GitHub всем, кроме `backend`, `frontend` и `maintainers` (`maint/*`); менять чужие зоны и системные файлы (`AGENTS.md`, `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `.github/`, `.githooks/`, `scripts/`, `team/roles.md`, `team/scopes.conf`); коммитить секреты (`.env`, ключи, `*.sqlite`, ПДн); выдумывать данные респондентов; ослаблять тесты и документы.
+- **Запрещено:** пушить в `main` и чужие `dev/*`; `push --force`, `rebase`/`reset` общей истории (`dev/fullstack`, `dev/ai`, `dev/docs`, исключение: `--force-with-lease` в свою `dev/backend` / `dev/frontend`); создавать ветки на GitHub всем, кроме `backend`, `frontend`, `fullstack` и `maintainers` (`maint/*`); менять чужие зоны и системные файлы (`AGENTS.md`, `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `.github/`, `.githooks/`, `scripts/`, `team/roles.md`, `team/scopes.conf`); коммитить секреты (`.env`, ключи, `*.sqlite`, ПДн); выдумывать данные респондентов; ослаблять тесты и документы.
 - **Участники без ИИ:** от них **не требуются** Conventional Commits, `team/status/*.md` и скрипты — учитывай их правки в вебе, чате или Miro.
 - **GitHub CLI (`gh`):** опционален для PR (если не установлен — выдай готовый текст PR человеку).
 - **Совместные файлы и код:** `contracts/` правит указанный редактор; `docs/decisions/` по `0000-template.md`; код — в `backend/` и `frontend/`.

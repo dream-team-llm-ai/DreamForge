@@ -1,16 +1,16 @@
 name: ci
 on:
   pull_request:
-    branches: [main]
+    branches: [main, dev/fullstack]
   push:
-    branches: [main]
+    branches: [main, dev/fullstack]
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev/fullstack' }}
 
 jobs:
   backend:
@@ -63,3 +63,5 @@ jobs:
         run: npm ci
       - name: Build frontend
         run: npm run build
+      - name: Test frontend
+        run: node --test tests/*.test.mjs

@@ -9,7 +9,7 @@ for arg in "$@"; do
     --full) SPARSE_MODE="full" ;;
     --only-me) SPARSE_MODE="only-me" ;;
     -h|--help)
-      echo "Использование: $0 <backend|frontend|ai|design|analytics|teamlead> [--only-me | --full]"
+      echo "Использование: $0 <backend|frontend|fullstack|ai|design|analytics|teamlead> [--only-me | --full]"
       exit 0
       ;;
     *)
@@ -19,17 +19,18 @@ for arg in "$@"; do
 done
 
 if [ -z "$ROLE" ]; then
-  echo "Выбери роль: backend, frontend, ai, design, analytics, teamlead"
+  echo "Выбери роль: backend, frontend, fullstack, ai, design, analytics, teamlead"
   read -r -p "Роль: " ROLE
 fi
 
 case "$ROLE" in
   backend) BRANCH="dev/backend"; SPARSE_MODE="full" ;;
   frontend) BRANCH="dev/frontend"; SPARSE_MODE="full" ;;
+  fullstack) BRANCH="dev/fullstack"; SPARSE_MODE="full" ;;
   ai) BRANCH="dev/ai" ;;
   design|analytics|teamlead) BRANCH="dev/docs" ;;
   *)
-    echo "Неизвестная роль: '$ROLE'. Допустимые: backend, frontend, ai, design, analytics, teamlead."
+    echo "Неизвестная роль: '$ROLE'. Допустимые: backend, frontend, fullstack, ai, design, analytics, teamlead."
     exit 1
     ;;
 esac
@@ -59,7 +60,7 @@ else
 fi
 
 git merge origin/main --no-edit
-if { [ "$BRANCH" = "dev/docs" ] || [ "$BRANCH" = "dev/ai" ]; } && git rev-parse --verify --quiet "origin/$BRANCH" >/dev/null; then
+if { [ "$BRANCH" = "dev/docs" ] || [ "$BRANCH" = "dev/ai" ] || [ "$BRANCH" = "dev/fullstack" ]; } && git rev-parse --verify --quiet "origin/$BRANCH" >/dev/null; then
   git merge "origin/$BRANCH" --no-edit
 fi
 

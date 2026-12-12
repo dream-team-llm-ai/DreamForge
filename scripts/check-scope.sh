@@ -203,7 +203,7 @@ if [ "${#SECRET_VIOLATIONS[@]}" -gt 0 ]; then
   FAIL=1
 fi
 if [ "${#CODE_VIOLATIONS[@]}" -gt 0 ]; then
-  echo "scope-guard: В ветке dev/$ROLE запрещён код — разрешены только документы, промпты (в backend/data/prompts/ — только .txt/.json/.md) и макеты; код пишется только в dev/backend и dev/frontend."
+  echo "scope-guard: В ветке dev/$ROLE запрещён код — разрешены только документы, промпты (в backend/data/prompts/ — только .txt/.json/.md) и макеты; код пишется только в dev/backend, dev/frontend и dev/fullstack."
   printf '  - %s\n' "${CODE_VIOLATIONS[@]}"
   FAIL=1
 fi
