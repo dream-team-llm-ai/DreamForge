@@ -1,0 +1,224 @@
+/* Переключатель проектов в боковой панели рабочего пространства */
+.project-switcher {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+.workspace--collapsed .project-switcher {
+  flex: none;
+  width: 100%;
+}
+
+/* В свёрнутой панели скрываем только шеврон, но сохраняем иконку папки */
+.workspace--collapsed .project-switcher .workspace-project img:first-child {
+  display: block;
+}
+
+.project-switcher .workspace-project[aria-expanded="false"] img:first-child {
+  transform: none;
+}
+
+.project-switcher .workspace-project[aria-expanded="false"] img:last-child:not(:first-child) {
+  transform: rotate(0deg);
+}
+
+.project-switcher .workspace-project[aria-expanded="true"] img:last-child:not(:first-child) {
+  transform: rotate(180deg);
+}
+
+.project-switcher-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  display: grid;
+  gap: 4px;
+  width: min(248px, calc(100vw - 24px));
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--workspace-text);
+  box-shadow: 0 10px 28px rgb(15 23 42 / 14%), 0 2px 6px rgb(15 23 42 / 6%);
+  transform-origin: top left;
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
+}
+
+@starting-style {
+  .project-switcher-popover {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+}
+
+.workspace--collapsed .project-switcher-popover,
+.project-switcher-popover[data-collapsed="true"] {
+  top: 0;
+  left: calc(100% + 10px);
+  width: min(248px, calc(100vw - 72px));
+  transform-origin: top left;
+}
+
+@starting-style {
+  .workspace--collapsed .project-switcher-popover,
+  .project-switcher-popover[data-collapsed="true"] {
+    opacity: 0;
+    transform: translateX(-4px) scale(0.96);
+  }
+}
+
+.project-switcher-list {
+  display: grid;
+  gap: 2px;
+  max-height: min(240px, 42dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.project-switcher-item,
+.project-switcher-action,
+.project-switcher-retry {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--workspace-text);
+  font-size: 13px;
+  line-height: 18px;
+  text-align: left;
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease;
+}
+
+.project-switcher-item,
+.project-switcher-action {
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 8px;
+}
+
+.project-switcher-item {
+  justify-content: space-between;
+  font-weight: 500;
+}
+
+.project-switcher-item--current {
+  background: var(--workspace-strip);
+  font-weight: 600;
+}
+
+.project-switcher-item-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-switcher-check {
+  flex: none;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.project-switcher-action {
+  font-weight: 500;
+  color: var(--workspace-text);
+}
+
+.project-switcher-item:hover,
+.project-switcher-action:hover {
+  background: var(--workspace-strip);
+}
+
+.project-switcher-item:active:enabled,
+.project-switcher-action:active:enabled,
+.project-switcher-retry:active:enabled {
+  transform: scale(0.97);
+}
+
+.project-switcher-item:focus-visible,
+.project-switcher-action:focus-visible,
+.project-switcher-retry:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.project-switcher-divider {
+  height: 1px;
+  margin: 2px 2px;
+  background: var(--border);
+}
+
+.project-switcher-actions {
+  display: grid;
+  gap: 2px;
+}
+
+.project-switcher-status,
+.project-switcher-empty {
+  padding: 10px 8px;
+  color: var(--workspace-muted);
+  font-size: 12.5px;
+  line-height: 17px;
+}
+
+.project-switcher-error {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 6px;
+  background: #fef2f2;
+  color: var(--danger);
+  font-size: 12.5px;
+  line-height: 17px;
+}
+
+.project-switcher-retry {
+  justify-content: center;
+  width: fit-content;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid #fecaca;
+  background: var(--surface);
+  color: var(--danger);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.project-switcher-retry:hover {
+  background: #fee2e2;
+}
+
+@media (max-width: 760px) {
+  .project-switcher-popover {
+    width: min(248px, calc(100vw - 72px));
+    max-width: calc(100vw - 20px);
+    transform-origin: top left;
+  }
+
+  .workspace--collapsed .project-switcher-popover,
+  .project-switcher-popover[data-collapsed="true"] {
+    left: calc(100% + 8px);
+    width: min(248px, calc(100vw - 72px));
+    transform-origin: top left;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project-switcher-popover,
+  .project-switcher-item,
+  .project-switcher-action,
+  .project-switcher-retry,
+  .project-switcher .workspace-project img:last-child {
+    transition-duration: 0.01ms !important;
+    transform: none;
+  }
+}

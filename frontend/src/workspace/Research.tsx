@@ -1,6 +1,10 @@
 import { researchMethods, type Hypothesis, type ResearchItem, type ResearchPlan, type ResearchTask } from '../api/mockResearch'
-import { Icon, IconButton } from './Icon'
+import type { MaterialCreate, MaterialOut, MaterialUpdate, ResearchAnalysisData } from '../api/types'
+import { IconButton } from './Icon'
+import { ResearchAnalysisView, ResearchMaterialsView } from './ResearchMaterials'
 import './research.css'
+
+export type ResearchSubtab = 'plan' | 'materials' | 'analysis'
 
 function addItem() {
   return { id: crypto.randomUUID(), text: '' }
@@ -18,7 +22,8 @@ function ResearchList({ title, label, rows, onChange }: {
 }) {
   return (
     <section className="research-section">
-      <header><h2>{title}</h2><IconButton icon="research-add" label={`Добавить: ${label}`} onClick={() => {
+      <header><h2>{title}</h2><IconButton icon="research-add" label={`Добавить: ${label}`} disabled={rows.length >= 50} onClick={() => {
+        if (rows.length >= 50) return
         const row = addItem()
         onChange([...rows, row])
       }} /></header>
@@ -27,6 +32,7 @@ function ResearchList({ title, label, rows, onChange }: {
           <li key={row.id}>
             <span aria-hidden="true">{index + 1}</span>
             <input aria-label={`${label} ${index + 1}`} placeholder={`Введите: ${label.toLowerCase()}`}
+              maxLength={500}
               value={row.text}
               onChange={event => onChange(replaceItem(rows, row.id, { text: event.target.value }))} />
             <IconButton icon="research-remove" label={`Удалить: ${label} ${index + 1}`}
@@ -42,10 +48,28 @@ const taskColumns = [
   ['text', 'Действие'], ['deadline', 'Срок'], ['owner', 'Ответственный'],
 ] as const
 
-export function Research({ plan, onChange, error }: {
+export function Research({
+  plan,
+  onChange,
+  error,
+  activeTab = 'plan',
+  onTabChange,
+  materials = [],
+  onSaveMaterial,
+  analysis,
+  onChangeAnalysis,
+  analysisError,
+}: {
   plan: ResearchPlan
   onChange: (plan: ResearchPlan) => void
-  error: boolean
+  error: string
+  activeTab?: ResearchSubtab
+  onTabChange?: (tab: ResearchSubtab) => void
+  materials?: MaterialOut[]
+  onSaveMaterial?: (id: string | null, payload: MaterialCreate & MaterialUpdate) => Promise<void>
+  analysis?: ResearchAnalysisData
+  onChangeAnalysis?: (next: ResearchAnalysisData) => void
+  analysisError?: string
 }) {
   function editHypothesis(id: string, change: Partial<Hypothesis>) {
     onChange({ ...plan, hypotheses: replaceItem(plan.hypotheses, id, change) })
@@ -57,14 +81,71 @@ export function Research({ plan, onChange, error }: {
 
   return (
     <div className="artifact research">
-      <h1>План продуктового исследования</h1>
+      <div className="research-top">
+        <h1>
+          {activeTab === 'materials'
+            ? 'Материалы исследований'
+            : activeTab === 'analysis'
+              ? 'Анализ исследований'
+              : 'План продуктового исследования'}
+        </h1>
+        {onTabChange && (
+          <div className="research-subtabs" role="tablist" aria-label="Разделы исследования">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'plan'}
+              className={activeTab === 'plan' ? 'research-subtab research-subtab--active' : 'research-subtab'}
+              onClick={() => onTabChange('plan')}
+            >
+              План
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'materials'}
+              className={activeTab === 'materials' ? 'research-subtab research-subtab--active' : 'research-subtab'}
+              onClick={() => onTabChange('materials')}
+            >
+              Материалы ({materials.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'analysis'}
+              className={activeTab === 'analysis' ? 'research-subtab research-subtab--active' : 'research-subtab'}
+              onClick={() => onTabChange('analysis')}
+            >
+              Анализ
+            </button>
+          </div>
+        )}
+      </div>
+
+      {activeTab === 'materials' && onSaveMaterial ? (
+        <ResearchMaterialsView
+          materials={materials}
+          onSave={onSaveMaterial}
+
+        />
+      ) : activeTab === 'analysis' && analysis && onChangeAnalysis ? (
+        <ResearchAnalysisView
+          analysis={analysis}
+          materials={materials}
+          planHypotheses={plan.hypotheses}
+          onChange={onChangeAnalysis}
+          error={analysisError}
+        />
+      ) : (
+        <>
       <ResearchList title="Цели исследования" label="Цель" rows={plan.goals}
         onChange={goals => onChange({ ...plan, goals })} />
       <ResearchList title="Исследовательские вопросы" label="Вопрос" rows={plan.questions}
         onChange={questions => onChange({ ...plan, questions })} />
       <section className="research-section">
         <header><h2>Гипотезы <small>необязательно</small></h2>
-          <IconButton icon="research-add" label="Добавить гипотезу" onClick={() => {
+          <IconButton icon="research-add" label="Добавить гипотезу" disabled={plan.hypotheses.length >= 50} onClick={() => {
+            if (plan.hypotheses.length >= 50) return
             const row = addItem()
             onChange({ ...plan, hypotheses: [...plan.hypotheses, { ...row, method: '', criterion: '' }], expanded: row.id })
           }} />
@@ -78,7 +159,7 @@ export function Research({ plan, onChange, error }: {
                 <div className="research-hypothesis-row">
                   <span aria-hidden="true">{index + 1}</span>
                   {open ? <textarea aria-label={`Гипотеза ${index + 1}`} placeholder="Сформулируйте гипотезу"
-                    rows={1} value={row.text} onChange={event => editHypothesis(row.id, { text: event.target.value })} />
+                    maxLength={1000} rows={1} value={row.text} onChange={event => editHypothesis(row.id, { text: event.target.value })} />
                     : <button type="button" className="research-hypothesis-summary"
                       onClick={() => onChange({ ...plan, expanded: row.id })}>{row.text || 'Сформулируйте гипотезу'}</button>}
                   <IconButton icon="research-chevron" label={open ? 'Свернуть гипотезу' : 'Раскрыть гипотезу'}
@@ -93,7 +174,7 @@ export function Research({ plan, onChange, error }: {
                     </select>
                   </label>
                   <label>Критерий проверки
-                    <input value={row.criterion} placeholder="Укажите критерий"
+                    <input value={row.criterion} placeholder="Укажите критерий" maxLength={1000}
                       onChange={event => editHypothesis(row.id, { criterion: event.target.value })} />
                   </label>
                   <IconButton className="workspace-icon-button research-delete-hypothesis"
@@ -107,12 +188,15 @@ export function Research({ plan, onChange, error }: {
       </section>
       <section className="research-section">
         <h2><label htmlFor="research-audience">Целевая аудитория</label></h2>
-        <textarea className="artifact-textarea" id="research-audience" rows={2} value={plan.audience}
+        <textarea className="artifact-textarea" id="research-audience" rows={2} maxLength={4000} value={typeof plan.audience === 'string' ? plan.audience : JSON.stringify(plan.audience, null, 2)}
+          readOnly={typeof plan.audience !== 'string'}
           onChange={event => onChange({ ...plan, audience: event.target.value })} />
       </section>
       <section className="research-section">
-        <header><h2>План проведения</h2><IconButton icon="research-add" label="Добавить действие"
-          onClick={() => onChange({ ...plan, tasks: [...plan.tasks, { ...addItem(), deadline: '', owner: '' }] })} /></header>
+        <header><h2>План проведения</h2><IconButton icon="research-add" label="Добавить действие" disabled={plan.tasks.length >= 50}
+          onClick={() => {
+            if (plan.tasks.length < 50) onChange({ ...plan, tasks: [...plan.tasks, { ...addItem(), deadline: '', owner: '' }] })
+          }} /></header>
         <div className="research-grid">
           <table>
             <thead><tr>{taskColumns.map(([key, title]) => <th key={key} scope="col">{title}</th>)}</tr></thead>
@@ -121,6 +205,7 @@ export function Research({ plan, onChange, error }: {
                 {taskColumns.map(([key, title]) => (
                   <td key={key}>
                     <input aria-label={`${title}, строка ${index + 1}`} value={task[key]}
+                      maxLength={key === 'text' ? 1000 : 200}
                       onChange={event => editTask(task.id, { [key]: event.target.value })} />
                     {key === 'owner' && <IconButton className="workspace-icon-button research-delete-task"
                       icon="research-remove" label={`Удалить действие ${index + 1}`}
@@ -134,10 +219,12 @@ export function Research({ plan, onChange, error }: {
       </section>
       <section className="research-section">
         <h2><label htmlFor="research-outcomes">Ожидаемые результаты</label></h2>
-        <textarea className="artifact-textarea" id="research-outcomes" rows={2} value={plan.outcomes}
+        <textarea className="artifact-textarea" id="research-outcomes" rows={2} maxLength={4000} value={plan.outcomes}
           onChange={event => onChange({ ...plan, outcomes: event.target.value })} />
       </section>
-      {error && <p className="field-error" role="alert">Не удалось сохранить план в этом браузере.</p>}
+      {error && <p className="field-error" role="alert">{error}</p>}
+        </>
+      )}
     </div>
   )
 }

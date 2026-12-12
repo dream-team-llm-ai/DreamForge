@@ -7,7 +7,7 @@ const icons = import.meta.glob<string>('./icons/*.svg', {
 })
 
 export function Icon({ name }: { name: string }) {
-  return <img className="workspace-icon" src={icons[`./icons/${name}.svg`]} alt="" draggable={false} />
+  return <img className="workspace-icon" src={icons[`./icons/${name}.svg`]} alt="" aria-hidden="true" draggable={false} />
 }
 
 export function IconButton({ icon, label, ...props }: ComponentPropsWithRef<'button'> & {
