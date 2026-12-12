@@ -3,7 +3,7 @@ import brandIcon from '../registration-brand.svg'
 import headerBrandIcon from '../project-brand.svg'
 import backIcon from '../project-back.svg'
 import { AccountMenu } from './AccountMenu'
-import type { Profile } from './api/mockAccount'
+import type { Profile } from './api/account'
 import type { AuthTokenResponse } from './api/types'
 
 function Brand({ compact = false }: { compact?: boolean }) {

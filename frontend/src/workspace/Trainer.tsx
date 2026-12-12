@@ -4,7 +4,7 @@ import {
   stagePrompt,
   starterPrompts,
   type Dialog,
-} from '../api/mockTrainer'
+} from '../api/trainer'
 import type {
   BacklogDraftPatch,
   DraftArtifactType,
@@ -49,6 +49,7 @@ type TrainerProps = {
   draftErrors: Record<string, string>
   applyingDrafts: ReadonlySet<string>
   busy: boolean
+  statusNotice?: string
   mode: TrainerMode
   onDraft: (value: string) => void
   onMaterialIds: (ids: string[]) => void
@@ -260,6 +261,7 @@ export function Trainer({
   draftErrors,
   applyingDrafts,
   busy,
+  statusNotice,
   mode,
   onDraft,
   onMaterialIds,
@@ -320,6 +322,11 @@ export function Trainer({
 
                 <p className="trainer-message-text">{message.text}</p>
                 {message.material_ids?.length ? <small>{message.material_ids.join(', ')}</small> : message.attachment && <small>{message.attachment}</small>}
+                {message.role === 'user' && message.run_status === 'failed' && (
+                  <small className="field-error" role="status">
+                    ИИ-тренер не смог завершить ответ на это сообщение. Попробуйте отправить снова.
+                  </small>
+                )}
 
                 {message.role === 'trainer' &&
                   (Boolean(message.cited_source_ids?.length) ||
@@ -386,7 +393,11 @@ export function Trainer({
               </div>
             </div>
           ))}
-          {busy && <p className="trainer-thinking" role="status" aria-live="polite">ИИ-тренер готовит ответ…</p>}
+          {busy && (
+            <p className="trainer-thinking" role="status" aria-live="polite">
+              {statusNotice || 'ИИ-тренер готовит ответ…'}
+            </p>
+          )}
           <div ref={end} />
         </div>
       ) : stage ? (
