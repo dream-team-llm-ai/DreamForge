@@ -26,6 +26,7 @@ export type Layout = {
   focused: PanelId
   maximized: PanelId | null
   visited: StageId[]
+  theorySeen: StageId[]
   theory: Partial<Record<TheoryTab, StageId>>
   theoryScroll: Partial<Record<TheoryTab, number>>
   trainerStage?: StageId
@@ -36,6 +37,7 @@ export const initialLayout: Layout = {
   focused: 'left',
   maximized: null,
   visited: [],
+  theorySeen: [],
   theory: {},
   theoryScroll: {},
 }
@@ -78,31 +80,39 @@ function openTab(layout: Layout, tool: ToolId, requested?: PanelId, section?: St
   }
   if (!isStage(tool)) return next
   next = { ...next, trainerStage: tool }
-  if (layout.visited.includes(tool)) return next
+  const needTrainer = !layout.visited.includes(tool)
+  const needTheory = !layout.theorySeen.includes(tool)
+  if (!needTrainer && !needTheory) return next
 
-  next = { ...next, visited: [...next.visited, tool] }
-  const companion = theoryTab(tool)
-  const trainerPanel = panels.find(panel => panel.tabs.includes('trainer'))
-  const otherId = target.id === 'left' ? 'right' : 'left'
-  if (trainerPanel || tabCount(next) < tabLimit) {
-    if (panels.length === 1) {
-      const empty: Panel = { id: otherId, tabs: [], active: null }
-      panels = otherId === 'right' ? [...panels, empty] : [empty, ...panels]
-    }
-    panels = panels.map(panel => {
-      if (panel.id === otherId) return {
-        ...panel, tabs: panel.tabs.includes('trainer') ? panel.tabs : [...panel.tabs, 'trainer'],
-        active: 'trainer',
+  if (needTrainer) {
+    next = { ...next, visited: [...next.visited, tool] }
+    const trainerPanel = panels.find(panel => panel.tabs.includes('trainer'))
+    const otherId = target.id === 'left' ? 'right' : 'left'
+    if (trainerPanel || tabCount(next) < tabLimit) {
+      if (panels.length === 1) {
+        const empty: Panel = { id: otherId, tabs: [], active: null }
+        panels = otherId === 'right' ? [...panels, empty] : [empty, ...panels]
       }
-      return panel.tabs.includes('trainer') ? withoutTab(panel, 'trainer') : panel
-    })
-    next = { ...next, panels }
+      panels = panels.map(panel => {
+        if (panel.id === otherId) return {
+          ...panel, tabs: panel.tabs.includes('trainer') ? panel.tabs : [...panel.tabs, 'trainer'],
+          active: 'trainer',
+        }
+        return panel.tabs.includes('trainer') ? withoutTab(panel, 'trainer') : panel
+      })
+      next = { ...next, panels }
+    }
   }
-  if (tabCount(next) < tabLimit && !panels.some(panel => panel.tabs.some(tab =>
-    tab === companion || (isTheoryTab(tab) && theorySection(next, tab) === tool)))) {
-    next = { ...next, panels: panels.map(panel => panel.id === target.id
-      ? { ...panel, tabs: [...panel.tabs, companion] }
-      : panel) }
+
+  if (needTheory) {
+    next = { ...next, theorySeen: [...next.theorySeen, tool] }
+    const companion = theoryTab(tool)
+    if (tabCount(next) < tabLimit && !panels.some(panel => panel.tabs.some(tab =>
+      tab === companion || (isTheoryTab(tab) && theorySection(next, tab) === tool)))) {
+      next = { ...next, panels: panels.map(panel => panel.id === target.id
+        ? { ...panel, tabs: [...panel.tabs, companion] }
+        : panel) }
+    }
   }
   return next
 }

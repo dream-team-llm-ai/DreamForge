@@ -1,4 +1,4 @@
-import { smarterCriteria, type SmarterDraft } from '../api/mockSmarter'
+import { smarterCriteria, type SmarterDraft } from '../api/artifacts'
 import { Icon } from './Icon'
 import './smarter.css'
 

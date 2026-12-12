@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { accountCapabilities, type Profile } from './api/mockAccount'
+import { accountCapabilities, type Profile } from './api/account'
 import type { AuthTokenResponse } from './api/types'
 import { AccountAvatar, AccountSettingsModal } from './AccountSettingsModal'
 import './accountMenu.css'

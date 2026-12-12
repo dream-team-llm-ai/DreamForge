@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { accountApi } from './api/mockAccount'
-import { ProjectCreation } from './ProjectCreation'
-import { Registration } from './Registration'
+import { accountApi, type Profile } from './api/account'
+import {
+  ApiError,
+  TOKEN_STORAGE_KEY,
+  errorMessage,
+  getAccessToken,
+  setUnauthorizedHandler,
+} from './api/client'
+import { projectApi } from './api/projects'
+import type { AuthTokenResponse, ProjectOut } from './api/types'
 import { Login } from './Login'
 import { Onboarding } from './Onboarding'
-import { projectApi } from './api/mockProject'
-import { errorMessage, MockApiError } from './api/mockStorage'
-import type { AuthTokenResponse, ProjectOut, UserOut } from './api/types'
-import { Workspace } from './workspace/Workspace'
+import { ProjectCreation } from './ProjectCreation'
+import { Registration } from './Registration'
 import { routePath, useRoute, type Route } from './router'
 import { AppHeader, SkipLink } from './ui'
+import { Workspace } from './workspace/Workspace'
 
 const titles: Record<Route['name'], string> = {
   register: 'Регистрация',
@@ -27,99 +33,156 @@ function projectPath(project: ProjectOut): string {
   return routePath({ name: project.onboarding_completed ? 'workspace' : 'onboarding', projectId: project.id })
 }
 
-function avatarUrlOf(user: UserOut | { avatar_url?: string | null }): string | null {
-  return 'avatar_url' in user ? user.avatar_url ?? null : null
-}
-
 export function App() {
   const [route, go] = useRoute()
-  const [session, setSession] = useState<AuthTokenResponse | null>(accountApi.readSession)
+  const [sessionUser, setSessionUser] = useState<Profile | null>(null)
+  const [authLoading, setAuthLoading] = useState(() => accountApi.hasToken())
+  const [authError, setAuthError] = useState('')
+  const [authEpoch, setAuthEpoch] = useState(0)
+  const [loaded, setLoaded] = useState<ProjectLoad>()
+
+  const sessionUserRef = useRef(sessionUser)
+  sessionUserRef.current = sessionUser
+
   const clearSession = useCallback(() => {
     try {
       accountApi.clearSession()
     } finally {
-      setSession(null)
+      setSessionUser(null)
+      setAuthLoading(false)
+      setAuthError('')
+      setLoaded(undefined)
       go('/login', { replace: true })
     }
   }, [go])
-  const handleUnauthorized = useCallback((failedToken?: string) => {
-    const current = accountApi.readSession()
-    if (current && failedToken && current.access_token !== failedToken) {
-      setSession(current)
+
+  const handleUnauthorized = useCallback(
+    (failedToken: string | null) => {
+      const currentToken = getAccessToken()
+      if (currentToken && failedToken && currentToken !== failedToken) {
+        setSessionUser(null)
+        setAuthLoading(true)
+        setAuthError('')
+        setLoaded(undefined)
+        setAuthEpoch(epoch => epoch + 1)
+        return
+      }
+      clearSession()
+    },
+    [clearSession],
+  )
+
+  useEffect(() => {
+    setUnauthorizedHandler(handleUnauthorized)
+    return () => setUnauthorizedHandler(null)
+  }, [handleUnauthorized])
+
+  useEffect(() => {
+    function onStorage(event: StorageEvent) {
+      if (event.key !== null && event.key !== TOKEN_STORAGE_KEY) return
+      const nextToken = event.key === null ? null : event.newValue?.trim() || null
+      if (!nextToken) {
+        accountApi.clearSession()
+        setSessionUser(null)
+        setAuthLoading(false)
+        setAuthError('')
+        setLoaded(undefined)
+        go('/login', { replace: true })
+        return
+      }
+      setSessionUser(null)
+      setAuthLoading(true)
+      setAuthError('')
+      setLoaded(undefined)
+      setAuthEpoch(epoch => epoch + 1)
+    }
+
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [go])
+
+  useEffect(() => {
+    if (!accountApi.hasToken()) {
+      setSessionUser(null)
+      setAuthLoading(false)
+      setAuthError('')
       return
     }
-    clearSession()
-  }, [clearSession])
-  const [loaded, setLoaded] = useState<ProjectLoad>()
+    if (sessionUserRef.current) {
+      setAuthLoading(false)
+      return
+    }
+
+    const controller = new AbortController()
+    setAuthLoading(true)
+    setAuthError('')
+
+    void accountApi
+      .me(controller.signal)
+      .then(user => {
+        if (controller.signal.aborted) return
+        setSessionUser(user)
+        setAuthLoading(false)
+        setAuthError('')
+      })
+      .catch(error => {
+        if (controller.signal.aborted) return
+        if (error instanceof ApiError && error.status === 401) return
+        setAuthError(errorMessage(error, 'Не удалось проверить авторизацию.'))
+        setAuthLoading(false)
+      })
+
+    return () => controller.abort()
+  }, [authEpoch])
+
   const projectId = 'projectId' in route ? route.projectId : undefined
-  const accessToken = session?.access_token
-  const accessTokenRef = useRef(accessToken)
-  accessTokenRef.current = accessToken
-  const userId = session?.user.id
+  const userId = sessionUser?.id
   const routeName = route.name
   const authRoute = routeName === 'login' || routeName === 'register'
   const loadKey = JSON.stringify([userId, routeName, projectId])
   const result = loaded?.key === loadKey ? loaded : undefined
-  const profile = session?.user
   const project = result?.projects[0]
-  const redirect = !profile && !authRoute ? (accountApi.hasAccount() ? '/login' : '/register')
-    : profile && (routeName === 'unknown' || routeName === 'login') ? '/projects'
-    : routeName === 'workspace' && project && !project.onboarding_completed ? projectPath(project)
-    : routeName === 'onboarding' && project && project.onboarding_completed ? projectPath(project)
-    : null
 
-  useEffect(() => {
-    function refreshSession() {
-      const current = accountApi.readSession()
-      if (!current && accessToken) clearSession()
-      else {
-        setSession(prev =>
-          prev && current && prev.access_token === current.access_token &&
-          prev.user.id === current.user.id && prev.user.name === current.user.name &&
-          prev.user.email === current.user.email &&
-          avatarUrlOf(prev.user) === avatarUrlOf(current.user)
-            ? prev
-            : current,
-        )
-      }
-    }
-    const timer = window.setInterval(refreshSession, 30_000)
-    window.addEventListener('storage', refreshSession)
-    window.addEventListener('focus', refreshSession)
-    return () => {
-      window.clearInterval(timer)
-      window.removeEventListener('storage', refreshSession)
-      window.removeEventListener('focus', refreshSession)
-    }
-  }, [accessToken, clearSession])
+  const redirect =
+    authLoading || authError
+      ? null
+      : !sessionUser && !authRoute
+        ? '/login'
+        : sessionUser && (routeName === 'unknown' || routeName === 'login')
+          ? '/projects'
+          : routeName === 'workspace' && project && !project.onboarding_completed
+            ? projectPath(project)
+            : routeName === 'onboarding' && project && project.onboarding_completed
+              ? projectPath(project)
+              : null
 
   useEffect(() => {
     if (!userId || (routeName !== 'projects' && !projectId)) return
-    let cancelled = false
-    async function load(id: string) {
-      const requestToken = accessTokenRef.current
+    const controller = new AbortController()
+
+    async function load() {
       try {
         const projects = projectId
-          ? [await projectApi.getProject(id, projectId)]
-          : await projectApi.listProjects(id)
-        if (!cancelled) setLoaded({ key: loadKey, projects, error: '' })
-      } catch (error) {
-        if (cancelled) return
-        if (error instanceof MockApiError && error.status === 401) {
-          handleUnauthorized(requestToken)
-          return
+          ? [await projectApi.getProject(projectId, controller.signal)]
+          : await projectApi.listProjects(controller.signal)
+        if (!controller.signal.aborted) {
+          setLoaded({ key: loadKey, projects, error: '' })
         }
+      } catch (error) {
+        if (controller.signal.aborted) return
+        if (error instanceof ApiError && error.status === 401) return
         setLoaded({
           key: loadKey,
           projects: [],
           error: errorMessage(error, 'Не удалось загрузить проекты.'),
-          notFound: error instanceof MockApiError && error.status === 404,
+          notFound: error instanceof ApiError && error.status === 404,
         })
       }
     }
-    void load(userId)
-    return () => { cancelled = true }
-  }, [handleUnauthorized, userId, routeName, projectId, loadKey])
+
+    void load()
+    return () => controller.abort()
+  }, [userId, routeName, projectId, loadKey])
 
   useEffect(() => {
     const timeouts = new Map<Element, number>()
@@ -129,10 +192,13 @@ export function App() {
 
       window.clearTimeout(timeouts.get(scroller))
       scroller.setAttribute('data-scrolling', '')
-      timeouts.set(scroller, window.setTimeout(() => {
-        scroller.removeAttribute('data-scrolling')
-        timeouts.delete(scroller)
-      }, 650))
+      timeouts.set(
+        scroller,
+        window.setTimeout(() => {
+          scroller.removeAttribute('data-scrolling')
+          timeouts.delete(scroller)
+        }, 650),
+      )
     }
 
     document.addEventListener('scroll', showScrollbar, { capture: true, passive: true })
@@ -164,21 +230,19 @@ export function App() {
   }, [route.name, projectId, result, project])
 
   function completeAuthentication(next: AuthTokenResponse) {
-    setSession(next)
+    setSessionUser(next.user)
+    setAuthLoading(false)
+    setAuthError('')
+    setLoaded(undefined)
     go('/projects', { replace: true })
   }
 
   function handleProfileChange(next: AuthTokenResponse) {
-    setSession(next)
+    setSessionUser(next.user)
   }
 
   function handleAccountDeleted() {
-    try {
-      accountApi.clearSession()
-    } finally {
-      setSession(null)
-      go(accountApi.hasAccount() ? '/login' : '/register', { replace: true })
-    }
+    clearSession()
   }
 
   function openProjects() {
@@ -186,24 +250,78 @@ export function App() {
   }
 
   function projectLink(path: string, label: string, className = 'text-button') {
-    return <a className={className} href={path} onClick={event => {
-      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-      event.preventDefault()
-      go(path)
-    }}>{label}</a>
+    return (
+      <a
+        className={className}
+        href={path}
+        onClick={event => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+          event.preventDefault()
+          go(path)
+        }}
+      >
+        {label}
+      </a>
+    )
   }
 
   if (redirect) return null
   if (route.name === 'login') return <Login onComplete={completeAuthentication} />
-  if (route.name === 'register') return <Registration profile={profile ?? null} onComplete={completeAuthentication} />
-  if (!profile) return null
+  if (route.name === 'register') return <Registration profile={sessionUser} onComplete={completeAuthentication} />
+
+  if (authLoading) {
+    return (
+      <div className="project-page">
+        <SkipLink />
+        <AppHeader />
+        <main className="project-main" id="main-content" tabIndex={-1}>
+          <section className="project-card" aria-label="Загрузка">
+            <p role="status">Проверка сессии…</p>
+          </section>
+        </main>
+      </div>
+    )
+  }
+
+  if (authError && !sessionUser) {
+    return (
+      <div className="project-page">
+        <SkipLink />
+        <AppHeader />
+        <main className="project-main" id="main-content" tabIndex={-1}>
+          <section className="project-card" aria-labelledby="auth-error-title">
+            <h1 id="auth-error-title">Не удалось загрузить профиль</h1>
+            <p className="field-error" role="alert">{authError}</p>
+            <div className="projects-actions">
+              <button
+                type="button"
+                className="primary-button"
+                onClick={() => {
+                  setAuthLoading(true)
+                  setAuthError('')
+                  setAuthEpoch(epoch => epoch + 1)
+                }}
+              >
+                Повторить
+              </button>
+              <button type="button" className="text-button" onClick={clearSession}>
+                Выйти
+              </button>
+            </div>
+          </section>
+        </main>
+      </div>
+    )
+  }
+
+  if (!sessionUser) return null
 
   if (route.name === 'projects' || (projectId && !project)) {
     return (
       <div className="project-page">
         <SkipLink />
         <AppHeader
-          profile={profile}
+          profile={sessionUser}
           onLogout={clearSession}
           onProfileChange={handleProfileChange}
           onAccountDeleted={handleAccountDeleted}
@@ -211,16 +329,23 @@ export function App() {
         <main className="project-main" id="main-content" tabIndex={-1}>
           <section className="project-card" aria-labelledby="projects-title">
             <h1 id="projects-title">Проекты</h1>
-            {!result ? <p role="status">Загрузка…</p> : result.error ? (
+            {!result ? (
+              <p role="status">Загрузка…</p>
+            ) : result.error ? (
               <p className="field-error" role="alert">{result.error}</p>
             ) : (
               <div className="projects-list">
                 {result.projects.map(item => (
-                  <a key={item.id} href={projectPath(item)} className="projects-item" onClick={event => {
-                    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-                    event.preventDefault()
-                    go(projectPath(item))
-                  }}>
+                  <a
+                    key={item.id}
+                    href={projectPath(item)}
+                    className="projects-item"
+                    onClick={event => {
+                      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+                      event.preventDefault()
+                      go(projectPath(item))
+                    }}
+                  >
                     <span className="projects-item-copy">
                       <strong>{item.title}</strong>
                       {item.description.trim() && <small>{item.description}</small>}
@@ -234,7 +359,8 @@ export function App() {
               </div>
             )}
             <div className="projects-actions">
-              {route.name === 'projects' ? projectLink('/projects/new', 'Создать проект', 'primary-button')
+              {route.name === 'projects'
+                ? projectLink('/projects/new', 'Создать проект', 'primary-button')
                 : projectLink('/projects', 'К списку проектов')}
             </div>
           </section>
@@ -244,26 +370,66 @@ export function App() {
   }
 
   if (route.name === 'project-new') {
-    return <ProjectCreation profile={profile} onProjects={openProjects} onLogout={clearSession}
-      onProfileChange={handleProfileChange} onAccountDeleted={handleAccountDeleted}
-      onUnauthorized={() => handleUnauthorized(accessToken)}
-      onBack={openProjects} onComplete={item => go(projectPath(item))} />
+    return (
+      <ProjectCreation
+        profile={sessionUser}
+        onProjects={openProjects}
+        onLogout={clearSession}
+        onProfileChange={handleProfileChange}
+        onAccountDeleted={handleAccountDeleted}
+        onUnauthorized={clearSession}
+        onBack={openProjects}
+        onComplete={item => go(projectPath(item))}
+      />
+    )
   }
 
   if (route.name === 'onboarding' && project) {
-    return <Onboarding key={project.id} profile={profile} project={project} onProjects={openProjects}
-      onLogout={clearSession} onProfileChange={handleProfileChange} onAccountDeleted={handleAccountDeleted}
-      onUnauthorized={() => handleUnauthorized(accessToken)} onBack={openProjects}
-      onComplete={() => go(routePath({ name: 'workspace', projectId: project.id }))} />
+    return (
+      <Onboarding
+        key={project.id}
+        profile={sessionUser}
+        project={project}
+        onProjects={openProjects}
+        onLogout={clearSession}
+        onProfileChange={handleProfileChange}
+        onAccountDeleted={handleAccountDeleted}
+        onUnauthorized={clearSession}
+        onBack={openProjects}
+        onComplete={updatedProject => {
+          setLoaded({
+            key: JSON.stringify([userId, 'workspace', updatedProject.id]),
+            projects: [updatedProject],
+            error: '',
+          })
+          go(routePath({ name: 'workspace', projectId: updatedProject.id }))
+        }}
+      />
+    )
   }
 
   if (route.name === 'workspace' && project) {
-    return <Workspace key={profile.id + ':' + project.id} profile={profile} project={project}
-      onProjects={openProjects} onLogout={clearSession}
-      onProfileChange={handleProfileChange} onAccountDeleted={handleAccountDeleted}
-      onSelectProject={item => go(projectPath(item))}
-      onCreateProject={() => go('/projects/new')}
-      onUnauthorized={() => handleUnauthorized(accessToken)} />
+    return (
+      <Workspace
+        key={`${sessionUser.id}:${project.id}`}
+        profile={sessionUser}
+        project={project}
+        onProjects={openProjects}
+        onLogout={clearSession}
+        onProfileChange={handleProfileChange}
+        onAccountDeleted={handleAccountDeleted}
+        onSelectProject={item => go(projectPath(item))}
+        onCreateProject={() => go('/projects/new')}
+        onUnauthorized={clearSession}
+        onProjectUpdated={updated => {
+          setLoaded(current =>
+            current?.key === loadKey
+              ? { ...current, projects: current.projects.map(p => (p.id === updated.id ? updated : p)) }
+              : current,
+          )
+        }}
+      />
+    )
   }
 
   return null

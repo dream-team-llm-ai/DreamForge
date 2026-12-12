@@ -1,11 +1,18 @@
-import type { WorkspaceOut, WorkspacePutRequest, WorkspaceState as WorkspaceDocument, WorkspaceTab } from '../api/types'
-import { checkVersion, readStored, writeStored } from '../api/mockStorage'
+import { apiRequest } from '../api/client'
+import type {
+  UserPreferencesOut,
+  WorkspaceOut,
+  WorkspacePanel,
+  WorkspacePutRequest,
+  WorkspaceState as WorkspaceDocument,
+  WorkspaceTab,
+} from '../api/types'
 import { initialLayout, isTheoryTab, stageIds, tabLimit, theoryTab, type Layout, type Panel, type StageId, type ToolId } from './panels'
 import { toolIds } from './tools'
 
 export type DialogSelection = Partial<Record<'general' | StageId, string | null>>
 
-type WorkspaceState = {
+export type WorkspaceState = {
   revision: number
   layout: Layout
   split: number
@@ -16,108 +23,111 @@ type WorkspaceState = {
   activeSprintId?: string | null
 }
 
-function key(scope: string) {
-  return `dreamforge.workspace.v1:${scope}`
-}
-
-function restoreLayout(saved: Layout): Layout {
-  if (!Array.isArray(saved?.panels)) return initialLayout
-  const panels: Panel[] = []
-  const seen = new Set<ToolId>()
-  for (const panel of saved.panels) {
-    if (!panel || (panel.id !== 'left' && panel.id !== 'right') ||
-      panels.some(other => other.id === panel.id) || !Array.isArray(panel.tabs)) continue
-    const tabs = panel.tabs.filter(tab => {
-      if (!toolIds.includes(tab) || seen.has(tab) || seen.size >= tabLimit) return false
-      seen.add(tab)
-      return true
-    })
-    panels.push({ id: panel.id, tabs, active: panel.active && tabs.includes(panel.active) ? panel.active : tabs[0] ?? null })
-  }
-  const theory: Layout['theory'] = {}
-  const theoryScroll: Layout['theoryScroll'] = {}
-  for (const tab of seen) {
-    if (!isTheoryTab(tab)) continue
-    const section = saved.theory?.[tab]
-    if (section && stageIds.includes(section)) theory[tab] = section
-    const position = saved.theoryScroll?.[tab]
-    if (typeof position === 'number' && Number.isFinite(position) && position >= 0) theoryScroll[tab] = position
-  }
-  return {
-    panels: panels.length ? panels : [{ id: 'left', tabs: [], active: null }],
-    focused: panels.some(panel => panel.id === saved.focused) ? saved.focused : panels[0]?.id ?? 'left',
-    maximized: panels.length === 2 && panels.some(panel => panel.id === saved.maximized) ? saved.maximized : null,
-    visited: Array.isArray(saved.visited) ? stageIds.filter(stage => saved.visited.includes(stage)) : [],
-    theory,
-    theoryScroll,
-    trainerStage: saved.trainerStage && stageIds.includes(saved.trainerStage) ? saved.trainerStage : undefined,
-  }
-}
-
-export function readWorkspace(scope: string): WorkspaceState {
-  const defaults: WorkspaceState = { revision: 0, layout: initialLayout, split: 62, projectExpanded: true, historyOpen: false, activeDialogs: {} }
-  try {
-    const stored = readStored<WorkspaceState | StoredWorkspace | null>(key(scope), null)
-    if (!stored) return defaults
-    const saved = 'state' in stored ? restoreWorkspace(stored) : stored
-    const activeDialogs: DialogSelection = {}
-    for (const scope of ['general', ...stageIds] as const) {
-      const dialog = saved.activeDialogs?.[scope]
-      if (typeof dialog === 'string' || dialog === null) activeDialogs[scope] = dialog
-    }
-    return {
-      revision: typeof saved.revision === 'number' ? saved.revision : 0,
-      layout: restoreLayout(saved.layout),
-      split: typeof saved.split === 'number' && saved.split >= 25 && saved.split <= 75 ? saved.split : defaults.split,
-      collapsed: typeof saved.collapsed === 'boolean' ? saved.collapsed : undefined,
-      projectExpanded: saved.projectExpanded !== false,
-      historyOpen: saved.historyOpen === true,
-      activeDialogs,
-      activeSprintId: typeof saved.activeSprintId === 'string' || saved.activeSprintId === null
-        ? saved.activeSprintId : undefined,
-    }
-  } catch {
-    return defaults
-  }
-}
-
 type WorkspaceView = Omit<WorkspaceState, 'revision'>
-type LocalView = Pick<WorkspaceView, 'projectExpanded' | 'historyOpen' | 'activeDialogs' | 'activeSprintId'> & {
-  trainerStage?: StageId
-}
-type StoredWorkspace = WorkspaceOut & { view?: LocalView }
 
+const MAX_SEEN_TOOLS = 32
 const moduleKeys: Partial<Record<StageId, string>> = { research: 'research_plan', stories: 'story_map', sprints: 'sprint' }
 
-function moduleKey(stage: StageId) {
+function moduleKey(stage: StageId): string {
   return moduleKeys[stage] ?? stage
-}
-
-export function workspaceDocument(value: WorkspaceView, activeDialog: string | null): WorkspaceDocument {
-  const { layout } = value
-  const theory_positions: WorkspaceDocument['theory_positions'] = {}
-  const panels = layout.panels.map((panel, index) => ({
-    id: panel.id,
-    width_ratio: layout.panels.length === 1 ? 1 : (index === 0 ? value.split : 100 - value.split) / 100,
-    active_tab_id: panel.active,
-    tabs: panel.tabs.map((tool): WorkspaceTab => {
-      if (tool === 'trainer' || tool === 'overview') return { id: tool, kind: tool, module_key: null }
-      if (!isTheoryTab(tool)) return { id: tool, kind: 'tool', module_key: moduleKey(tool) }
-      const section = layout.theory[tool] ?? tool.slice('theory-'.length) as StageId
-      theory_positions[tool] = { section_id: moduleKey(section), scroll_y: Math.max(0, Math.min(1_000_000, Math.round(layout.theoryScroll[tool] ?? 0))) }
-      return { id: tool, kind: 'theory', module_key: moduleKey(tool.slice('theory-'.length) as StageId) }
-    }),
-  }))
-  return {
-    panels, active_panel_id: layout.focused, maximized_panel_id: layout.maximized,
-    sidebar_collapsed: Boolean(value.collapsed), active_dialog_id: activeDialog,
-    theory_positions, trainer_seen_tools: layout.visited.map(moduleKey),
-  }
 }
 
 const stageByModuleKey = Object.fromEntries(
   stageIds.map(stage => [moduleKey(stage), stage] as const),
 ) as Record<string, StageId>
+
+/** Монотонно объединяет списки посещённых инструментов без дубликатов с ограничением длины. */
+export function mergeMonotonicTools(
+  existing: readonly string[],
+  incoming: readonly string[],
+): string[] {
+  const seen = new Set<string>()
+  const merged: string[] = []
+  for (const raw of [...existing, ...incoming]) {
+    if (typeof raw !== 'string') continue
+    const trimmed = raw.trim()
+    if (!trimmed || trimmed.length > 64 || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    merged.push(trimmed)
+    if (merged.length >= MAX_SEEN_TOOLS) break
+  }
+  return merged
+}
+
+/** Собирает строго валидный DTO WorkspaceState по OpenAPI (<= 10 вкладок, уникальные ключи). */
+export function workspaceDocument(
+  value: WorkspaceView,
+  activeDialogId: string | null,
+  knownTrainerSeen: readonly string[] = [],
+): WorkspaceDocument {
+  const { layout } = value
+  const theory_positions: WorkspaceDocument['theory_positions'] = {}
+  const seenTabIds = new Set<string>()
+  const seenNonTrainer = new Set<string>()
+  let totalTabs = 0
+
+  const panels: WorkspacePanel[] = layout.panels.slice(0, 2).map((panel, index) => {
+    const tabs: WorkspaceTab[] = []
+    for (const tool of panel.tabs) {
+      if (totalTabs >= tabLimit) break
+      if (seenTabIds.has(tool)) continue
+
+      let tabDto: WorkspaceTab
+      if (tool === 'trainer' || tool === 'overview') {
+        tabDto = { id: tool, kind: tool, module_key: null }
+      } else if (!isTheoryTab(tool)) {
+        tabDto = { id: tool, kind: 'tool', module_key: moduleKey(tool) }
+      } else {
+        const baseStage = tool.slice('theory-'.length) as StageId
+        const section = layout.theory[tool] ?? baseStage
+        if (Object.keys(theory_positions).length < 20) {
+          theory_positions[tool] = {
+            section_id: moduleKey(section),
+            scroll_y: Math.max(0, Math.min(1_000_000, Math.round(layout.theoryScroll[tool] ?? 0))),
+          }
+        }
+        tabDto = { id: tool, kind: 'theory', module_key: moduleKey(baseStage) }
+      }
+
+      if (tabDto.kind !== 'trainer') {
+        const dedupKey = `${tabDto.kind}:${tabDto.module_key ?? ''}`
+        if (seenNonTrainer.has(dedupKey)) continue
+        seenNonTrainer.add(dedupKey)
+      }
+
+      seenTabIds.add(tool)
+      totalTabs += 1
+      tabs.push(tabDto)
+    }
+
+    const active_tab_id = panel.active && tabs.some(t => t.id === panel.active) ? panel.active : null
+    const clampedRatio = layout.panels.length === 1
+      ? 1
+      : Math.max(0.1, Math.min(1, (index === 0 ? value.split : 100 - value.split) / 100))
+
+    return {
+      id: panel.id,
+      width_ratio: clampedRatio,
+      active_tab_id,
+      tabs,
+    }
+  })
+
+  const panelIds = new Set(panels.map(p => p.id))
+  const normalizedDialogId = activeDialogId && activeDialogId.trim()
+    ? activeDialogId.trim().slice(0, 64)
+    : null
+
+  return {
+    panels,
+    active_panel_id: panelIds.has(layout.focused) ? layout.focused : panels[0]?.id ?? null,
+    maximized_panel_id: layout.maximized && panelIds.has(layout.maximized) ? layout.maximized : null,
+    sidebar_collapsed: Boolean(value.collapsed),
+    active_dialog_id: normalizedDialogId,
+    theory_positions,
+    trainer_seen_tools: mergeMonotonicTools(knownTrainerSeen, layout.visited.map(moduleKey)),
+  }
+}
 
 function resolveTabTool(tab: WorkspaceTab): ToolId | null {
   if (tab.kind === 'trainer' || tab.kind === 'overview') return tab.kind
@@ -133,28 +143,67 @@ function resolveTabTool(tab: WorkspaceTab): ToolId | null {
   return toolIds.find(id => id === tab.id) ?? null
 }
 
-function restoreWorkspace(saved: StoredWorkspace): WorkspaceState {
-  const { state, view } = saved
-  const trainerStage = view?.trainerStage
+/** Восстанавливает клиентское состояние workspace из ответа сервера и предпочтений пользователя. */
+export function restoreWorkspace(
+  saved: WorkspaceOut,
+  theorySeenTools: readonly string[],
+): WorkspaceState {
+  const { state } = saved
+  const visited = stageIds.filter(stage => (state.trainer_seen_tools ?? []).includes(moduleKey(stage)))
+  const theorySeen = stageIds.filter(stage => theorySeenTools.includes(moduleKey(stage)))
+  const activeDialogs: DialogSelection = state.active_dialog_id ? { general: state.active_dialog_id } : {}
+
+  if (saved.revision === 0 && (!Array.isArray(state.panels) || state.panels.length === 0)) {
+    return {
+      revision: 0,
+      layout: {
+        ...initialLayout,
+        panels: initialLayout.panels.map(panel => ({ ...panel, tabs: [...panel.tabs] })),
+        visited,
+        theorySeen,
+        theory: {},
+        theoryScroll: {},
+      },
+      split: 62,
+      collapsed: Boolean(state.sidebar_collapsed),
+      projectExpanded: true,
+      historyOpen: false,
+      activeDialogs,
+    }
+  }
+
   const rawPanels = Array.isArray(state.panels) ? state.panels.slice(0, 2) : []
   const panelSlotById = new Map<string, 'left' | 'right'>()
+  const seenTools = new Set<ToolId>()
+
   const panels: Panel[] = rawPanels.map((panel, index) => {
     const slotId: 'left' | 'right' = index === 0 ? 'left' : 'right'
     panelSlotById.set(panel.id, slotId)
-    const tabs = Array.isArray(panel.tabs)
-      ? panel.tabs.map(resolveTabTool).filter((id): id is ToolId => Boolean(id))
-      : []
+
+    const tabs: ToolId[] = []
+    if (Array.isArray(panel.tabs)) {
+      for (const rawTab of panel.tabs) {
+        if (seenTools.size >= tabLimit) break
+        const tool = resolveTabTool(rawTab)
+        if (!tool || seenTools.has(tool)) continue
+        seenTools.add(tool)
+        tabs.push(tool)
+      }
+    }
+
     const activeTabObj = Array.isArray(panel.tabs)
       ? panel.tabs.find(tab => tab.id === panel.active_tab_id)
       : undefined
     const resolvedActive = (activeTabObj ? resolveTabTool(activeTabObj) : null)
       ?? (panel.active_tab_id ? toolIds.find(id => id === panel.active_tab_id) ?? null : null)
+
     return {
       id: slotId,
       tabs,
       active: resolvedActive && tabs.includes(resolvedActive) ? resolvedActive : tabs[0] ?? null,
     }
   })
+
   const theory: Layout['theory'] = {}
   const theoryScroll: Layout['theoryScroll'] = {}
   for (const [id, position] of Object.entries(state.theory_positions ?? {})) {
@@ -168,33 +217,61 @@ function restoreWorkspace(saved: StoredWorkspace): WorkspaceState {
     theory[tool] = stageFromSection ?? (tool.slice('theory-'.length) as StageId)
     theoryScroll[tool] = position.scroll_y
   }
+
+  const normalizedPanels = panels.length ? panels : [{ id: 'left' as const, tabs: [], active: null }]
   const focused = state.active_panel_id ? panelSlotById.get(state.active_panel_id) ?? 'left' : 'left'
-  const maximized = state.maximized_panel_id ? panelSlotById.get(state.maximized_panel_id) ?? null : null
+  const maximized = normalizedPanels.length === 2 && state.maximized_panel_id
+    ? panelSlotById.get(state.maximized_panel_id) ?? null
+    : null
+  const rawSplit = rawPanels.length > 1 ? rawPanels[0].width_ratio * 100 : 62
+  const split = Number.isFinite(rawSplit) ? Math.max(25, Math.min(75, rawSplit)) : 62
+
   return {
     revision: saved.revision,
     layout: {
-      panels, focused, maximized,
-      visited: stageIds.filter(stage => (state.trainer_seen_tools ?? []).includes(moduleKey(stage))),
-      theory, theoryScroll, trainerStage,
+      panels: normalizedPanels,
+      focused,
+      maximized,
+      visited,
+      theorySeen,
+      theory,
+      theoryScroll,
     },
-    split: panels.length > 1 ? rawPanels[0].width_ratio * 100 : 62,
+    split,
     collapsed: state.sidebar_collapsed,
-    projectExpanded: view?.projectExpanded ?? true,
-    historyOpen: view?.historyOpen ?? false,
-    activeDialogs: view?.activeDialogs ?? { [trainerStage ?? 'general']: state.active_dialog_id },
-    activeSprintId: view?.activeSprintId,
+    projectExpanded: true,
+    historyOpen: false,
+    activeDialogs,
   }
 }
 
-export async function saveWorkspace(
-  userId: string, projectId: string, { expected_revision, schema_version = 1, state }: WorkspacePutRequest,
-  view: LocalView,
+/** Загружает серверное состояние рабочего пространства проекта. */
+export function loadWorkspace(projectId: string, signal?: AbortSignal): Promise<WorkspaceOut> {
+  return apiRequest<WorkspaceOut>(`/projects/${projectId}/workspace`, { signal })
+}
+
+/** Сохраняет рабочее пространство проекта с оптимистичной блокировкой по revision. */
+export function saveWorkspace(
+  projectId: string,
+  payload: WorkspacePutRequest,
 ): Promise<WorkspaceOut> {
-  const storageKey = key(userId + ':' + projectId)
-  const stored = readStored<Partial<WorkspaceOut> | null>(storageKey, null)
-  const revision = stored?.revision ?? 0
-  checkVersion(expected_revision, revision, 'WORKSPACE_VERSION_CONFLICT')
-  const saved = { project_id: projectId, schema_version, state, revision: revision + 1, updated_at: new Date().toISOString() }
-  writeStored(storageKey, { ...saved, view })
-  return saved
+  return apiRequest<WorkspaceOut>(`/projects/${projectId}/workspace`, {
+    method: 'PUT',
+    body: payload,
+  })
+}
+
+/** Загружает глобальные предпочтения пользователя (просмотренные разделы теории). */
+export function loadUserPreferences(signal?: AbortSignal): Promise<UserPreferencesOut> {
+  return apiRequest<UserPreferencesOut>('/users/me/preferences', { signal })
+}
+
+/** Сохраняет глобальные предпочтения пользователя (список просмотренной теории). */
+export function saveUserPreferences(theorySeen: readonly StageId[]): Promise<UserPreferencesOut> {
+  return apiRequest<UserPreferencesOut>('/users/me/preferences', {
+    method: 'PUT',
+    body: {
+      theory_seen_tools: mergeMonotonicTools([], theorySeen.map(moduleKey)),
+    },
+  })
 }

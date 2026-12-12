@@ -1,9 +1,8 @@
 import { useState, type FormEvent } from 'react'
-import type { Profile } from './api/mockAccount'
-import { onboardingApi, type OnboardingDraft } from './api/mockOnboarding'
-import { projectApi } from './api/mockProject'
-import { MockApiError } from './api/mockStorage'
-import type { AuthTokenResponse, ProjectOut } from './api/types'
+import type { Profile } from './api/account'
+import { ApiError, errorMessage } from './api/client'
+import { projectApi } from './api/projects'
+import type { AuthTokenResponse, OnboardingOut, ProjectOut } from './api/types'
 import { AppHeader, BackButton, PrimaryButton, SkipLink } from './ui'
 
 const steps = [
@@ -30,67 +29,84 @@ const steps = [
   },
 ] as const
 
-export function Onboarding({ profile, project, onBack, onComplete, onProjects, onLogout, onProfileChange, onAccountDeleted, onUnauthorized }: {
+export function Onboarding({
+  profile,
+  project,
+  onBack,
+  onComplete,
+  onProjects,
+  onLogout,
+  onProfileChange,
+  onAccountDeleted,
+  onUnauthorized,
+}: {
   profile: Profile
   project: ProjectOut
   onBack: () => void
-  onComplete: () => void
+  onComplete: (project: ProjectOut) => void
   onProjects?: () => void
   onLogout?: () => void
   onProfileChange?: (next: AuthTokenResponse) => void
   onAccountDeleted?: () => void
   onUnauthorized?: () => void
 }) {
-  const [draft, setDraft] = useState(() => onboardingApi.readDraft(project.id))
+  const [stepIndex, setStepIndex] = useState<0 | 1 | 2>(0)
+  const [answers, setAnswers] = useState<OnboardingOut>(() => ({
+    idea_summary: project.onboarding.idea_summary,
+    needs_idea_help: project.onboarding.needs_idea_help,
+    team_info: project.onboarding.team_info,
+    experience_level: project.onboarding.experience_level,
+  }))
   const [saving, setSaving] = useState(false)
   const [ideaError, setIdeaError] = useState(false)
-  const [storageError, setStorageError] = useState(false)
-  const step = steps[draft.step]
-
-  async function save(next: OnboardingDraft) {
-    setDraft(next)
-    try {
-      await onboardingApi.saveDraft(project.id, next)
-      setStorageError(false)
-      return true
-    } catch {
-      setStorageError(true)
-      return false
-    }
-  }
+  const [submitError, setSubmitError] = useState('')
+  const step = steps[stepIndex]
 
   async function next(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (saving) return
-    if (draft.step === 0 && !draft.needs_idea_help && !draft.idea_summary.trim()) {
+    setSubmitError('')
+
+    if (stepIndex === 0 && !answers.needs_idea_help && !answers.idea_summary.trim()) {
       setIdeaError(true)
+      document.getElementById('onboarding-answer')?.focus()
+      return
+    }
+
+    if (stepIndex < 2) {
+      setStepIndex(stepIndex === 0 ? 1 : 2)
+      return
+    }
+
+    if (answers.experience_level.length > 1000) {
+      setSubmitError('Уровень опыта не должен превышать 1000 символов.')
       document.getElementById('onboarding-answer')?.focus()
       return
     }
 
     setSaving(true)
     try {
-      if (draft.step < 2) {
-        await save({ ...draft, step: draft.step === 0 ? 1 : 2 })
-        return
-      }
-      const { step: currentStep, completed, ...answers } = draft
-      await projectApi.completeOnboarding(profile.id, project.id, answers)
-      onComplete()
+      const updatedProject = await projectApi.completeOnboarding(project.id, answers)
+      onComplete(updatedProject)
     } catch (error) {
-      if (error instanceof MockApiError && error.status === 401) (onUnauthorized ?? onLogout)?.()
-      else setStorageError(true)
+      if (error instanceof ApiError && error.status === 401) {
+        ;(onUnauthorized ?? onLogout)?.()
+      } else {
+        setSubmitError(errorMessage(error, 'Не удалось сохранить ответы онбординга. Попробуйте ещё раз.'))
+      }
     } finally {
       setSaving(false)
     }
   }
 
-  async function back() {
+  function back() {
+    if (saving) return
     setIdeaError(false)
-    if (draft.step === 0) {
-      if (await save(draft)) onBack()
+    setSubmitError('')
+    if (stepIndex === 0) {
+      onBack()
     } else {
-      await save({ ...draft, step: draft.step === 2 ? 1 : 0 })
+      setStepIndex(stepIndex === 2 ? 1 : 0)
     }
   }
 
@@ -107,11 +123,14 @@ export function Onboarding({ profile, project, onBack, onComplete, onProjects, o
       <main className="onboarding-main" id="main-content" tabIndex={-1}>
         <div className="onboarding-layout">
           <div className="onboarding-progress" aria-label="Прогресс онбординга">
-            <p aria-live="polite">Шаг {draft.step + 1} из {steps.length}</p>
+            <p aria-live="polite">Шаг {stepIndex + 1} из {steps.length}</p>
             <ol>
               {steps.map(({ label }, index) => (
-                <li key={label} aria-current={index === draft.step ? 'step' : undefined}
-                  className={index <= draft.step ? 'onboarding-step-reached' : undefined}>
+                <li
+                  key={label}
+                  aria-current={index === stepIndex ? 'step' : undefined}
+                  className={index <= stepIndex ? 'onboarding-step-reached' : undefined}
+                >
                   {label}
                 </li>
               ))}
@@ -121,29 +140,55 @@ export function Onboarding({ profile, project, onBack, onComplete, onProjects, o
             <h1 id="onboarding-title">{step.title}</h1>
             <p className="onboarding-description" id="onboarding-description">{step.description}</p>
             <div className="onboarding-fields">
-              <textarea id="onboarding-answer" aria-labelledby="onboarding-title"
+              <textarea
+                id="onboarding-answer"
+                aria-labelledby="onboarding-title"
                 aria-describedby={ideaError ? 'onboarding-description onboarding-error' : 'onboarding-description'}
-                aria-invalid={ideaError} disabled={saving} maxLength={[2000, 500, 1000][draft.step]} placeholder={step.placeholder} value={draft[step.field]}
+                aria-invalid={ideaError}
+                disabled={saving}
+                maxLength={[2000, 500, 1000][stepIndex]}
+                placeholder={step.placeholder}
+                value={answers[step.field]}
                 onChange={event => {
                   setIdeaError(false)
-                  save({ ...draft, [step.field]: event.target.value, completed: false })
-                }} />
-              {draft.step === 0 && (
+                  setSubmitError('')
+                  const value = event.target.value
+                  setAnswers(current => ({ ...current, [step.field]: value }))
+                }}
+              />
+              {stepIndex === 0 && (
                 <label className="onboarding-checkbox">
-                  <input type="checkbox" disabled={saving} checked={draft.needs_idea_help} onChange={event => {
-                    setIdeaError(false)
-                    save({ ...draft, needs_idea_help: event.target.checked, completed: false })
-                  }} />
+                  <input
+                    type="checkbox"
+                    disabled={saving}
+                    checked={answers.needs_idea_help}
+                    onChange={event => {
+                      setIdeaError(false)
+                      setSubmitError('')
+                      const checked = event.target.checked
+                      setAnswers(current => ({ ...current, needs_idea_help: checked }))
+                    }}
+                  />
                   У меня пока нет идеи, нужна помощь с её поиском
                 </label>
               )}
-              {ideaError && <p className="field-error" id="onboarding-error" role="alert">Опишите идею или отметьте, что нужна помощь.</p>}
+              {ideaError && (
+                <p className="field-error" id="onboarding-error" role="alert">
+                  Опишите идею или отметьте, что нужна помощь.
+                </p>
+              )}
             </div>
             <div className="onboarding-actions">
               <BackButton onClick={back} />
-              <PrimaryButton type="submit" disabled={saving}>{draft.step === 2 ? 'Завершить' : 'Далее'}</PrimaryButton>
+              <PrimaryButton type="submit" disabled={saving} aria-busy={saving}>
+                {saving ? 'Сохраняем…' : stepIndex === 2 ? 'Завершить' : 'Далее'}
+              </PrimaryButton>
             </div>
-            {storageError && <p className="onboarding-notice field-error" role="alert">Не удалось сохранить ответы в этом браузере.</p>}
+            {submitError && (
+              <p className="onboarding-notice field-error" role="alert">
+                {submitError}
+              </p>
+            )}
           </form>
         </div>
       </main>

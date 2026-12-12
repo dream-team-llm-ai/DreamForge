@@ -2,9 +2,9 @@ import { useState, type FormEvent } from 'react'
 import routeIcon from '../project-route.svg'
 import workspaceIcon from '../project-workspace.svg'
 import trainerIcon from '../project-trainer.svg'
-import type { Profile } from './api/mockAccount'
-import { projectApi, projectDescriptionLimit } from './api/mockProject'
-import { errorMessage, MockApiError } from './api/mockStorage'
+import type { Profile } from './api/account'
+import { projectApi, projectDescriptionLimit } from './api/projects'
+import { ApiError, errorMessage } from './api/client'
 import type { AuthTokenResponse, ProjectOut } from './api/types'
 import { AppHeader, BackButton, Field, PrimaryButton, SkipLink } from './ui'
 
@@ -57,10 +57,10 @@ export function ProjectCreation({
 
     setSaving(true)
     try {
-      onComplete(await projectApi.createProject(profile.id, { title: project.name, description: project.description }))
+      onComplete(await projectApi.createProject({ title: project.name, description: project.description }))
     } catch (error) {
-      if (error instanceof MockApiError && error.status === 401) (onUnauthorized ?? onLogout)?.()
-      else setNotice(errorMessage(error, 'Не удалось сохранить проект в этом браузере.'))
+      if (error instanceof ApiError && error.status === 401) (onUnauthorized ?? onLogout)?.()
+      else setNotice(errorMessage(error, 'Не удалось создать проект. Попробуйте ещё раз.'))
     } finally {
       setSaving(false)
     }

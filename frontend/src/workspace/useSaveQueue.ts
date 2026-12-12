@@ -1,8 +1,10 @@
-import { useRef, useState } from 'react'
-import { errorMessage, MockApiError } from '../api/mockStorage'
+import { useEffect, useRef, useState } from 'react'
+import { ApiError, errorMessage } from '../api/client'
 
 export function useSaveQueue(onUnauthorized?: () => void) {
   const pending = useRef(new Map<string, Promise<unknown>>())
+  const onUnauthorizedRef = useRef(onUnauthorized)
+  onUnauthorizedRef.current = onUnauthorized
 
   return function enqueue<T>(key: string, save: () => Promise<T>): Promise<T> {
     const previous = pending.current.get(key) ?? Promise.resolve()
@@ -13,19 +15,31 @@ export function useSaveQueue(onUnauthorized?: () => void) {
     }
     void result.then(release, error => {
       release()
-      if (error instanceof MockApiError && error.status === 401) onUnauthorized?.()
+      if (error instanceof ApiError && error.status === 401) onUnauthorizedRef.current?.()
     })
     return result
   }
 }
 
-export function useVersionedEditor<View, Saved>(
-  load: () => Saved, toView: (saved: Saved) => View,
-  persist: (confirmed: Saved, next: View) => Promise<Saved>,
-  onUnauthorized?: () => void,
-  mergeOnConflict?: (latestSaved: Saved, localView: View, previousConfirmed: Saved) => View,
-) {
-  const [initial] = useState(load)
+export interface VersionedEditorOptions<View, Saved> {
+  initial: Saved
+  load: (signal?: AbortSignal) => Promise<Saved>
+  toView: (saved: Saved, previous?: View) => View
+  persist: (confirmed: Saved, next: View) => Promise<Saved>
+  debounceMs?: number
+  onUnauthorized?: () => void
+  mergeOnConflict?: (latestSaved: Saved, localView: View, previousConfirmed: Saved) => View
+}
+
+export function useVersionedEditor<View, Saved>({
+  initial,
+  load,
+  toView,
+  persist,
+  debounceMs = 450,
+  onUnauthorized,
+  mergeOnConflict,
+}: VersionedEditorOptions<View, Saved>) {
   const confirmed = useRef(initial)
   const [value, setValue] = useState(() => toView(initial))
   const valueRef = useRef(value)
@@ -36,7 +50,77 @@ export function useVersionedEditor<View, Saved>(
   const reloadEpoch = useRef(0)
   const unsaved = useRef<number | null>(null)
   const applyingExternalCount = useRef(0)
+  const debounceTimer = useRef<number | null>(null)
+
+  const loadRef = useRef(load)
+  loadRef.current = load
+  const toViewRef = useRef(toView)
+  toViewRef.current = toView
+  const persistRef = useRef(persist)
+  persistRef.current = persist
+  const mergeOnConflictRef = useRef(mergeOnConflict)
+  mergeOnConflictRef.current = mergeOnConflict
+
   const enqueue = useSaveQueue(onUnauthorized)
+
+  function clearTimer() {
+    if (debounceTimer.current !== null) {
+      window.clearTimeout(debounceTimer.current)
+      debounceTimer.current = null
+    }
+  }
+
+  useEffect(() => clearTimer, [])
+
+  async function runSave(
+    id: number,
+    next: View | ((saved: Saved) => View),
+    refreshConfirmed: boolean,
+    silentError: boolean,
+  ): Promise<void> {
+    const isFunctional = typeof next === 'function'
+    await enqueue('editor', async () => {
+      try {
+        if (id <= reloadEpoch.current) return
+        if (isFunctional && unsaved.current !== null && unsaved.current < id) {
+          throw new ApiError(409, 'DRAFT_STALE', 'Сначала сохраните изменения, оставшиеся в редакторе.')
+        }
+        let candidate = next
+        let baseConfirmed = confirmed.current
+        if (refreshConfirmed && !isFunctional) {
+          const fresh = await loadRef.current()
+          if (id <= reloadEpoch.current) return
+          if (mergeOnConflictRef.current) {
+            candidate = mergeOnConflictRef.current(fresh, valueRef.current, confirmed.current)
+          }
+          baseConfirmed = fresh
+        }
+        const proposed = isFunctional
+          ? (candidate as (saved: Saved) => View)(baseConfirmed)
+          : (candidate as View)
+        const saved = await persistRef.current(baseConfirmed, proposed)
+        if (id <= reloadEpoch.current) return
+        confirmed.current = saved
+        if (isFunctional || unsaved.current === id) unsaved.current = null
+        if (id === latest.current || isFunctional) {
+          latest.current = Math.max(latest.current, id)
+          const synced = toViewRef.current(saved, valueRef.current)
+          valueRef.current = synced
+          setValue(synced)
+          setConflict(false)
+          setError('')
+        }
+      } catch (err) {
+        if (!silentError && id > reloadEpoch.current && (id === latest.current || isFunctional)) {
+          const isConflict =
+            err instanceof ApiError && (err.status === 409 || err.code.endsWith('_VERSION_CONFLICT'))
+          if (isConflict && !isFunctional) setConflict(true)
+          setError(errorMessage(err, 'Не удалось сохранить изменения. Введённые данные сохранены в редакторе.'))
+        }
+        throw err
+      }
+    })
+  }
 
   async function save(
     next: View | ((saved: Saved) => View),
@@ -44,6 +128,7 @@ export function useVersionedEditor<View, Saved>(
     refreshConfirmed = false,
     silentError = false,
   ): Promise<void> {
+    clearTimer()
     const id = ++latest.current
     const isFunctional = typeof next === 'function'
     if (optimistic && !isFunctional) {
@@ -53,69 +138,87 @@ export function useVersionedEditor<View, Saved>(
     }
     if (isFunctional) applyingExternalCount.current += 1
     try {
-      await enqueue('editor', async () => {
-        try {
-          if (id <= reloadEpoch.current) return
-          if (isFunctional && unsaved.current !== null && unsaved.current < id) {
-            throw new MockApiError(409, 'DRAFT_STALE', 'Сначала сохраните изменения, оставшиеся в редакторе.')
-          }
-          let candidate = next
-          let baseConfirmed = confirmed.current
-          if (refreshConfirmed && !isFunctional) {
-            const fresh = load()
-            if (mergeOnConflict) candidate = mergeOnConflict(fresh, valueRef.current, confirmed.current)
-            baseConfirmed = fresh
-          }
-          const proposed = isFunctional ? (candidate as (saved: Saved) => View)(baseConfirmed) : candidate as View
-          const saved = await persist(baseConfirmed, proposed)
-          if (id <= reloadEpoch.current) return
-          confirmed.current = saved
-          if (isFunctional || unsaved.current === id) unsaved.current = null
-          if (id === latest.current || isFunctional) {
-            latest.current = Math.max(latest.current, id)
-            const synced = toView(saved)
-            valueRef.current = synced
-            setValue(synced)
-            setConflict(false)
-            setError('')
-          }
-        } catch (err) {
-          if (!silentError && id > reloadEpoch.current && (id === latest.current || isFunctional)) {
-            const isConflict = err instanceof MockApiError && (err.status === 409 || err.code.endsWith('_VERSION_CONFLICT'))
-            if (isConflict && !isFunctional) setConflict(true)
-            setError(errorMessage(err, 'Не удалось сохранить изменения. Введённые данные сохранены в редакторе.'))
-          }
-          throw err
-        }
-      })
+      await runSave(id, next, refreshConfirmed, silentError)
     } finally {
       if (isFunctional) applyingExternalCount.current = Math.max(0, applyingExternalCount.current - 1)
     }
   }
 
-  function reloadFromLatest() {
-    const fresh = load()
+  function change(next: View) {
+    if (applyingExternalCount.current > 0) return
+    clearTimer()
+    const id = ++latest.current
+    unsaved.current = id
+    valueRef.current = next
+    setValue(next)
+    if (debounceMs <= 0) {
+      void runSave(id, next, false, false).catch(() => undefined)
+      return
+    }
+    debounceTimer.current = window.setTimeout(() => {
+      debounceTimer.current = null
+      void runSave(id, valueRef.current, false, false).catch(() => undefined)
+    }, debounceMs)
+  }
+
+  async function flush(): Promise<void> {
+    if (debounceTimer.current !== null) {
+      clearTimer()
+      await runSave(latest.current, valueRef.current, false, false)
+      return
+    }
+    await enqueue('editor', async () => undefined)
+  }
+
+  function syncFromServer(saved: Saved) {
+    if (unsaved.current !== null) {
+      confirmed.current = saved
+      return
+    }
+    clearTimer()
     latest.current += 1
     reloadEpoch.current = latest.current
-    confirmed.current = fresh
-    unsaved.current = null
-    const synced = toView(fresh)
+    confirmed.current = saved
+    const synced = toViewRef.current(saved, valueRef.current)
     valueRef.current = synced
     setValue(synced)
     setConflict(false)
     setError('')
   }
 
-  async function overwriteConflict() {
+  async function reloadFromLatest(): Promise<void> {
+    try {
+      const fresh = await loadRef.current()
+      clearTimer()
+      latest.current += 1
+      reloadEpoch.current = latest.current
+      confirmed.current = fresh
+      unsaved.current = null
+      const synced = toViewRef.current(fresh, valueRef.current)
+      valueRef.current = synced
+      setValue(synced)
+      setConflict(false)
+      setError('')
+    } catch (err) {
+      setError(errorMessage(err, 'Не удалось загрузить данные с сервера.'))
+    }
+  }
+
+  async function overwriteConflict(): Promise<void> {
     setConflict(false)
     await save(valueRef.current, true, true)
   }
 
   return {
-    value, confirmed, error, conflict, save, reloadFromLatest, overwriteConflict,
-    change: (next: View) => {
-      if (applyingExternalCount.current > 0) return
-      void save(next).catch(() => undefined)
-    },
+    value,
+    confirmed,
+    error,
+    conflict,
+    save,
+    change,
+    flush,
+    syncFromServer,
+    reloadFromLatest,
+    overwriteConflict,
   }
 }

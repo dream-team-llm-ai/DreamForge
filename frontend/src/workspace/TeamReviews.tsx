@@ -1,4 +1,4 @@
-import { errorMessage } from '../api/mockStorage'
+import { errorMessage } from '../api/client'
 import { useRef, useState, type FormEvent } from 'react'
 import {
   MAX_REVIEW_LINE_LENGTH,
@@ -8,7 +8,7 @@ import {
   TEAM_REVIEW_KIND_LABELS,
   createTeamReviewDraft,
   type ReviewStringSectionKey,
-} from '../api/mockTeamReviews'
+} from '../api/teamReviews'
 import type {
   ProjectMemberOut,
   ReviewImprovementItem,
