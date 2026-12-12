@@ -1,3 +1,5 @@
+import { checkVersion, MockApiError, readStored, writeStored } from './mockStorage'
+import type { TeamReviewCreate, TeamReviewUpdate } from './types'
 import type {
   ReviewImprovementItem,
   TeamReviewItemsData,
@@ -42,8 +44,8 @@ function isStrictIsoDate(value: unknown): value is string {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === trimmed
 }
 
-function reviewsKey(email: string) {
-  return `dreamforge.teamReviews.v1:${email.trim().toLowerCase()}`
+function reviewsKey(projectId: string) {
+  return `dreamforge.teamReviews.v1:${projectId}`
 }
 
 export function emptyReviewItems(): TeamReviewItemsData {
@@ -75,85 +77,6 @@ export function createTeamReviewDraft(
     created_at: now,
     updated_at: now,
   }
-}
-
-function demoReviews(): TeamReviewOut[] {
-  return [
-    {
-      id: 'rev-daily-1',
-      project_id: 'demo-project',
-      sprint_id: 'sprint-1',
-      kind: 'daily',
-      review_date: '2026-12-10',
-      author_user_id: 'user-anna',
-      version: 1,
-      summary: 'Синхронизировали парсер банковской выписки и макет экрана загрузки.',
-      items: {
-        completed: ['Разобраны форматы выписок Т-Банка и Сбера для регулярных списаний'],
-        planned: ['Доделать нормализацию категорий подписок до вечера'],
-        blockers: ['Нужен ещё один тестовый обезличенный CSV без персональных данных'],
-        demonstrated: [],
-        feedback: [],
-        improvements: [],
-      },
-      created_at: '2026-12-10T09:15:00Z',
-      updated_at: '2026-12-10T09:15:00Z',
-    },
-    {
-      id: 'rev-demo-1',
-      project_id: 'demo-project',
-      sprint_id: 'sprint-1',
-      kind: 'demo',
-      review_date: '2026-12-11',
-      author_user_id: 'user-mikhail',
-      version: 1,
-      summary: 'Показали команде сквозной разбор тестовой выписки и список найденных автосписаний.',
-      items: {
-        completed: ['Импорт CSV и выделение повторяющихся платежей с периодом 28–31 день'],
-        planned: [],
-        blockers: [],
-        demonstrated: [
-          'Список найденных подписок с суммой за месяц и ближайшей датой списания',
-        ],
-        feedback: ['Пользователи просят сразу подсвечивать подписки, по которым давно не было активности'],
-        improvements: [
-          {
-            action: 'Добавить блок пояснения о локальной обработке выписки перед кнопкой загрузки',
-            owner_user_id: 'user-elena',
-            due_date: '2026-12-13',
-          },
-        ],
-      },
-      created_at: '2026-12-11T17:00:00Z',
-      updated_at: '2026-12-11T17:00:00Z',
-    },
-    {
-      id: 'rev-retro-1',
-      project_id: 'demo-project',
-      sprint_id: 'sprint-1',
-      kind: 'retro',
-      review_date: '2026-12-11',
-      author_user_id: 'user-anna',
-      version: 1,
-      summary: 'Ядро парсера закрыли вовремя, но контрактный тест интеграции отложили на последний день.',
-      items: {
-        completed: ['Стабильный формат ответа по найденным подпискам без лишних полей'],
-        planned: [],
-        blockers: ['Позднее согласование граничных случаев по датам списаний в феврале'],
-        demonstrated: [],
-        feedback: ['Короткие 15-минутные синки утром помогли быстрее снимать вопросы по API'],
-        improvements: [
-          {
-            action: 'Фиксировать тестовые фикстуры и граничные кейсы до начала вёрстки экрана',
-            owner_user_id: 'user-ivan',
-            due_date: '2026-12-14',
-          },
-        ],
-      },
-      created_at: '2026-12-11T18:10:00Z',
-      updated_at: '2026-12-11T18:10:00Z',
-    },
-  ]
 }
 
 function isValidStringList(value: unknown): value is string[] {
@@ -228,17 +151,37 @@ export function isValidTeamReview(value: unknown): value is TeamReviewOut {
 }
 
 export const teamReviewsApi = {
-  read(email: string): TeamReviewOut[] {
-    try {
-      const raw = JSON.parse(localStorage.getItem(reviewsKey(email)) ?? 'null')
-      if (!Array.isArray(raw)) return demoReviews()
-      return raw.filter(isValidTeamReview)
-    } catch {
-      return demoReviews()
-    }
+  read(projectId: string): TeamReviewOut[] {
+    const raw = readStored<unknown>(reviewsKey(projectId), [])
+    return Array.isArray(raw) ? raw.filter(isValidTeamReview).map(review => ({ ...review, project_id: projectId })) : []
   },
 
-  save(email: string, reviews: readonly TeamReviewOut[]): void {
-    localStorage.setItem(reviewsKey(email), JSON.stringify(reviews))
+  async create(projectId: string, authorId: string, payload: TeamReviewCreate): Promise<TeamReviewOut> {
+    const base = createTeamReviewDraft(payload.kind, payload.sprint_id ?? null)
+    const saved: TeamReviewOut = {
+      ...base, project_id: projectId, author_user_id: authorId, version: 1,
+      review_date: payload.review_date ?? base.review_date, summary: payload.summary ?? '',
+      items: { ...base.items, ...payload.items },
+    }
+    if (!isValidTeamReview(saved)) throw new MockApiError(422, 'VALIDATION_ERROR', 'Проверьте поля и дату встречи.')
+    writeStored(reviewsKey(projectId), [saved, ...teamReviewsApi.read(projectId)])
+    return saved
+  },
+
+  async update(projectId: string, reviewId: string, { expected_version, ...patch }: TeamReviewUpdate): Promise<TeamReviewOut> {
+    const reviews = teamReviewsApi.read(projectId)
+    const review = reviews.find(item => item.id === reviewId)
+    if (!review) throw new MockApiError(404, 'NOT_FOUND', 'Встреча не найдена.')
+    checkVersion(expected_version, review.version, 'REVIEW_VERSION_CONFLICT')
+    const saved: TeamReviewOut = {
+      ...review,
+      ...patch,
+      review_date: patch.review_date ?? review.review_date,
+      version: review.version + 1,
+      updated_at: new Date().toISOString(),
+    }
+    if (!isValidTeamReview(saved)) throw new MockApiError(422, 'VALIDATION_ERROR', 'Проверьте поля и дату встречи.')
+    writeStored(reviewsKey(projectId), reviews.map(item => item.id === reviewId ? saved : item))
+    return saved
   },
 }

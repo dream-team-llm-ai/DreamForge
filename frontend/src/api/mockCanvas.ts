@@ -1,16 +1,5 @@
+import { artifactApi } from './mockArtifact'
 import type { CanvasBlockKey, CanvasData, CanvasItem } from './types'
-
-function stringifyLikePython(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null'
-  if (Array.isArray(value)) return `[${value.map(stringifyLikePython).join(', ')}]`
-  const entries = Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined)
-  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}: ${stringifyLikePython(v)}`).join(', ')}}`
-}
-
-/** Возвращает размер UTF-8 JSON с пробелами ", " и ": " как у Python json.dumps(..., ensure_ascii=False). */
-export function pythonJsonByteLength(value: unknown): number {
-  return new TextEncoder().encode(stringifyLikePython(value)).length
-}
 
 export const CANVAS_BLOCK_KEYS: readonly CanvasBlockKey[] = [
   'problem',
@@ -104,37 +93,4 @@ export function validateCanvasUniqueIds(data: CanvasData): boolean {
   return true
 }
 
-function normalizeCanvas(value: unknown): CanvasData | null {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
-  const record = value as Record<string, unknown>
-  const normalized = createEmptyCanvas()
-  for (const blockKey of CANVAS_BLOCK_KEYS) {
-    const raw = record[blockKey]
-    if (!Array.isArray(raw)) return null
-    normalized[blockKey] = raw
-      .filter(isCanvasItem)
-      .map((item) => ({ id: item.id, text: item.text }))
-  }
-  return validateCanvasUniqueIds(normalized) ? normalized : null
-}
-
-function storageKey(email: string): string {
-  return `dreamforge.canvas.v1:${email.trim().toLowerCase()}`
-}
-
-export const canvasApi = {
-  read(email: string): CanvasData {
-    try {
-      const raw = JSON.parse(localStorage.getItem(storageKey(email)) ?? 'null') as unknown
-      const normalized = normalizeCanvas(raw)
-      if (normalized) return normalized
-    } catch {
-      // Возвращаем демо-состояние, если localStorage недоступен или повреждён.
-    }
-    return createDemoCanvas()
-  },
-
-  save(email: string, value: CanvasData): void {
-    localStorage.setItem(storageKey(email), JSON.stringify(value))
-  },
-}
+export const canvasApi = artifactApi('canvas')

@@ -1,3 +1,5 @@
+import { checkVersion, MockApiError, readStored, writeStored, saveVersionedRows } from './mockStorage'
+import type { BacklogItemCreate, BacklogItemUpdate, BacklogListResponse, BacklogReorderRequest } from './types'
 import type {
   AgentBriefOut,
   BacklogExecutor,
@@ -32,44 +34,6 @@ export const BACKLOG_EXECUTOR_LABELS: Record<BacklogExecutor, string> = {
   human: 'Человек',
   agent: 'ИИ-агент',
 }
-
-export const mockDemoMembers: ProjectMemberOut[] = [
-  {
-    user_id: 'user-anna',
-    name: 'Анна Петрова',
-    email: 'anna@dreamforge.local',
-    role: 'owner',
-    joined_at: '2026-12-01T09:00:00Z',
-  },
-  {
-    user_id: 'user-mikhail',
-    name: 'Михаил Соколов',
-    email: 'mikhail@dreamforge.local',
-    role: 'member',
-    joined_at: '2026-12-01T09:05:00Z',
-  },
-  {
-    user_id: 'user-ivan',
-    name: 'Иван Волков',
-    email: 'ivan@dreamforge.local',
-    role: 'member',
-    joined_at: '2026-12-01T09:10:00Z',
-  },
-  {
-    user_id: 'user-elena',
-    name: 'Елена Козлова',
-    email: 'elena@dreamforge.local',
-    role: 'member',
-    joined_at: '2026-12-01T09:15:00Z',
-  },
-  {
-    user_id: 'user-dmitry',
-    name: 'Дмитрий Орлов',
-    email: 'dmitry@dreamforge.local',
-    role: 'member',
-    joined_at: '2026-12-01T09:20:00Z',
-  },
-]
 
 export interface BacklogFilters {
   search: string
@@ -178,79 +142,8 @@ export function buildAgentBrief(
   }
 }
 
-function demoBacklogItems(): BacklogItemOut[] {
-  const now = '2026-12-10T10:00:00Z'
-  return [
-    {
-      id: 'bl-1',
-      project_id: 'demo-project',
-      title: 'Импорт банковской выписки CSV и поиск подписок',
-      item_type: 'story',
-      priority: 'high',
-      status: 'in_progress',
-      epic: 'Подписки',
-      assignee_user_id: 'user-anna',
-      executor: 'human',
-      executor_reason: 'Требует проверки пользовательского сценария и edge-cases форматов выписок',
-      estimate_hours: 6,
-      story_points: 3,
-      acceptance_criteria: [
-        'Поддержка выгрузок Сбера и Т-Банка в UTF-8 и Windows-1251',
-        'Автоматическое выделение повторяющихся списаний за 3 месяца',
-      ],
-      position: 0,
-      version: 1,
-      created_at: now,
-      updated_at: now,
-    },
-    {
-      id: 'bl-2',
-      project_id: 'demo-project',
-      title: 'Классификатор регулярных платежей и нормализация мерчантов',
-      item_type: 'task',
-      priority: 'high',
-      status: 'todo',
-      epic: 'ИИ-аналитика',
-      assignee_user_id: 'user-mikhail',
-      executor: 'agent',
-      executor_reason: 'Детерминированные правила сопоставления + шаблонные тесты подходят для ИИ-агента',
-      estimate_hours: 4,
-      story_points: 2,
-      acceptance_criteria: [
-        'Маппинг не менее 20 популярных сервисов по шаблонам описания',
-        'Покрытие unit-тестами граничных случаев валют и дат',
-      ],
-      position: 1,
-      version: 1,
-      created_at: now,
-      updated_at: now,
-    },
-    {
-      id: 'bl-3',
-      project_id: 'demo-project',
-      title: 'Напоминание за 3 дня до списания подписки',
-      item_type: 'improvement',
-      priority: 'medium',
-      status: 'todo',
-      epic: 'Уведомления',
-      assignee_user_id: 'user-elena',
-      executor: 'human',
-      executor_reason: 'Нужна настройка расписания уведомлений в интерфейсе пользователя',
-      estimate_hours: 3,
-      story_points: 2,
-      acceptance_criteria: [
-        'Пользователь может включить или отключить уведомление на карточке подписки',
-      ],
-      position: 2,
-      version: 1,
-      created_at: now,
-      updated_at: now,
-    },
-  ]
-}
-
-function storageKey(email: string) {
-  return `dreamforge.backlog.v1:${email.trim().toLowerCase()}`
+function storageKey(projectId: string) {
+  return `dreamforge.backlog.v1:${projectId}`
 }
 
 function hasOwnEnumKey(dict: Record<string, string>, value: unknown): value is string {
@@ -286,18 +179,77 @@ export function isValidBacklogItem(value: unknown): value is BacklogItemOut {
   )
 }
 
+function storeItems(projectId: string, version: number, items: BacklogItemOut[]): BacklogListResponse {
+  const saved = { backlog_version: version + 1, items }
+  writeStored(storageKey(projectId), saved)
+  return saved
+}
+
+function missingItem(): MockApiError {
+  return new MockApiError(404, 'NOT_FOUND', 'Задача бэклога не найдена.')
+}
+
 export const backlogApi = {
-  read(email: string): BacklogItemOut[] {
-    try {
-      const saved = JSON.parse(localStorage.getItem(storageKey(email)) ?? 'null') as unknown
-      if (Array.isArray(saved) && saved.every(isValidBacklogItem)) return saved
-    } catch {
-      // Демо-режим остаётся рабочим без localStorage.
+  read(projectId: string): BacklogListResponse {
+    const raw = readStored<BacklogListResponse | BacklogItemOut[]>(storageKey(projectId), [])
+    const items = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.items) ? raw.items : [])
+    const version = !Array.isArray(raw) && raw && typeof raw.backlog_version === 'number' && Number.isFinite(raw.backlog_version)
+      ? raw.backlog_version : 0
+    return {
+      backlog_version: version,
+      items: items.filter(isValidBacklogItem).map(item => ({ ...item, project_id: projectId })),
     }
-    return demoBacklogItems()
   },
 
-  save(email: string, items: BacklogItemOut[]) {
-    localStorage.setItem(storageKey(email), JSON.stringify(items))
+  async create(projectId: string, data: BacklogItemCreate): Promise<BacklogItemOut> {
+    const current = backlogApi.read(projectId)
+    const now = new Date().toISOString()
+    const saved: BacklogItemOut = {
+      id: crypto.randomUUID(), project_id: projectId, title: data.title,
+      item_type: data.item_type ?? 'story', priority: data.priority ?? 'medium', status: data.status ?? 'todo',
+      epic: data.epic ?? '', assignee_user_id: data.assignee_user_id ?? null, executor: data.executor ?? 'human',
+      executor_reason: data.executor_reason ?? '', estimate_hours: data.estimate_hours ?? null,
+      story_points: data.story_points ?? null, acceptance_criteria: data.acceptance_criteria ?? [],
+      position: current.items.length, version: 1, created_at: now, updated_at: now,
+    }
+    storeItems(projectId, current.backlog_version, [...current.items, saved])
+    return saved
+  },
+
+  async update(projectId: string, id: string, { expected_version, ...data }: BacklogItemUpdate): Promise<BacklogItemOut> {
+    const current = backlogApi.read(projectId)
+    const item = current.items.find(row => row.id === id)
+    if (!item) throw missingItem()
+    checkVersion(expected_version, item.version, 'BACKLOG_VERSION_CONFLICT')
+    const saved = { ...item, ...data, version: item.version + 1, updated_at: new Date().toISOString() }
+    storeItems(projectId, current.backlog_version, current.items.map(row => row.id === id ? saved : row))
+    return saved
+  },
+
+  async remove(projectId: string, id: string): Promise<void> {
+    const current = backlogApi.read(projectId)
+    if (!current.items.some(row => row.id === id)) throw missingItem()
+    const items = current.items.filter(row => row.id !== id).map((row, position) => ({ ...row, position }))
+    storeItems(projectId, current.backlog_version, items)
+  },
+
+  async reorder(projectId: string, request: BacklogReorderRequest): Promise<BacklogListResponse> {
+    const { items, backlog_version } = backlogApi.read(projectId)
+    checkVersion(request.backlog_version, backlog_version, 'BACKLOG_VERSION_CONFLICT')
+    const without = items.filter(row => row.id !== request.item_id)
+    const after = without.findIndex(row => row.id === request.after_item_id)
+    if (without.length === items.length || (request.after_item_id && after < 0)) throw missingItem()
+    return storeItems(projectId, backlog_version, reorderBacklogItems(items, request.item_id, after + 1))
+  },
+
+  async save(projectId: string, { backlog_version, items }: BacklogListResponse): Promise<BacklogListResponse> {
+    const current = backlogApi.read(projectId)
+    checkVersion(backlog_version, current.backlog_version, 'BACKLOG_VERSION_CONFLICT')
+    const saved = {
+      backlog_version: current.backlog_version + 1,
+      items: saveVersionedRows(projectId, current.items, items, 'BACKLOG_VERSION_CONFLICT'),
+    }
+    writeStored(storageKey(projectId), saved)
+    return saved
   },
 }

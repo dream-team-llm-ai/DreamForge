@@ -37,6 +37,7 @@ export type ErrorCode =
   | 'LLM_BUSY'
   | 'LLM_BUDGET_EXCEEDED'
   | 'LLM_REFUSED'
+  | 'LLM_CONTEXT_TOO_LARGE'
   | 'SOURCE_NOT_IN_PROJECT'
   | 'LLM_TIMEOUT'
   | 'LLM_PROVIDER_ERROR'
@@ -719,7 +720,7 @@ export interface DraftOut {
   target_label: string | null
   summary: string
   patch: JsonObject
-  base_revisions: Record<string, number | string | null>
+  base_revisions: Record<string, number | string | Record<string, number> | null>
   cited_source_ids: string[]
 }
 

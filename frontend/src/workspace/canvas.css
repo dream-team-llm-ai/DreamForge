@@ -224,6 +224,11 @@
     grid-row: auto;
     min-height: 180px;
   }
+
+  .canvas-top-grid .canvas-block--customer-segments {
+    grid-column: 1 / -1;
+    min-height: 150px;
+  }
 }
 
 @container (max-width: 480px) {

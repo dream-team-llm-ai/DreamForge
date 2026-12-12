@@ -1,0 +1,524 @@
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react'
+import eyeIcon from '../registration-eye.svg'
+import { accountApi, accountCapabilities, type Profile } from './api/mockAccount'
+import { errorMessage } from './api/mockStorage'
+import type { AuthTokenResponse } from './api/types'
+import { fileToAvatarDataUrl } from './avatarCrop'
+import { Field } from './ui'
+
+type SettingsTabId = 'profile' | 'password' | 'danger'
+
+export function AccountAvatar({
+  name,
+  email,
+  avatarUrl,
+  size = 'sm',
+}: {
+  name: string
+  email: string
+  avatarUrl?: string | null
+  size?: 'sm' | 'md' | 'lg'
+}) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
+  const showImage = Boolean(avatarUrl && failedUrl !== avatarUrl)
+  const initial = (Array.from(name.trim())[0] ?? Array.from(email.trim())[0] ?? 'П').toLocaleUpperCase('ru')
+
+  return (
+    <span className={`account-avatar account-avatar--${size}`} aria-hidden="true">
+      {showImage ? (
+        <img src={avatarUrl ?? undefined} alt="" onError={() => setFailedUrl(avatarUrl ?? null)} />
+      ) : (
+        initial
+      )}
+    </span>
+  )
+}
+
+function ModalPasswordField({
+  id,
+  label,
+  value,
+  onChange,
+  autoComplete,
+  disabled,
+  error,
+}: {
+  id: string
+  label: string
+  value: string
+  onChange: (value: string) => void
+  autoComplete: string
+  disabled?: boolean
+  error?: string
+}) {
+  const [visible, setVisible] = useState(false)
+  return (
+    <Field
+      id={id}
+      name={id}
+      label={label}
+      type={visible ? 'text' : 'password'}
+      autoComplete={autoComplete}
+      required
+      disabled={disabled}
+      value={value}
+      error={error}
+      onChange={event => onChange(event.target.value)}
+      action={
+        <button
+          className={visible ? 'field-action field-action--password-visible' : 'field-action'}
+          type="button"
+          disabled={disabled}
+          aria-label={visible ? 'Скрыть пароль' : 'Показать пароль'}
+          onClick={() => setVisible(current => !current)}
+        >
+          <img src={eyeIcon} alt="" aria-hidden="true" />
+        </button>
+      }
+    />
+  )
+}
+
+function AccountSettingsContent({
+  profile,
+  onClose,
+  onBusyChange,
+  onProfileChange,
+  onAccountDeleted,
+}: {
+  profile: Profile
+  onClose: () => void
+  onBusyChange: (busy: boolean) => void
+  onProfileChange?: (next: AuthTokenResponse) => void
+  onAccountDeleted?: () => void
+}) {
+  const tabs: Array<{ id: SettingsTabId; label: string }> = []
+  if (accountCapabilities.editProfile || accountCapabilities.editAvatar) {
+    tabs.push({ id: 'profile', label: 'Профиль' })
+  }
+  if (accountCapabilities.changePassword) {
+    tabs.push({ id: 'password', label: 'Пароль' })
+  }
+  if (accountCapabilities.deleteAccount) {
+    tabs.push({ id: 'danger', label: 'Удаление аккаунта' })
+  }
+
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(tabs[0]?.id ?? 'profile')
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const [name, setName] = useState(profile.name)
+  const [avatarDraft, setAvatarDraft] = useState<string | null>(profile.avatar_url ?? null)
+  const [avatarBusy, setAvatarBusy] = useState(false)
+  const [profileBusy, setProfileBusy] = useState(false)
+  const [profileError, setProfileError] = useState('')
+  const [profileNotice, setProfileNotice] = useState('')
+
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [passwordBusy, setPasswordBusy] = useState(false)
+  const [passwordError, setPasswordError] = useState('')
+  const [passwordNotice, setPasswordNotice] = useState('')
+
+  const [deletePassword, setDeletePassword] = useState('')
+  const [confirmed, setConfirmed] = useState(false)
+  const [deleteBusy, setDeleteBusy] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
+
+  const anyBusy = avatarBusy || profileBusy || passwordBusy || deleteBusy
+
+  useEffect(() => {
+    onBusyChange(anyBusy)
+    return () => onBusyChange(false)
+  }, [anyBusy, onBusyChange])
+
+  if (tabs.length === 0) return null
+
+  function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const currentIndex = tabs.findIndex(tab => tab.id === activeTab)
+    if (currentIndex === -1) return
+    let nextIndex = -1
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % tabs.length
+    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + tabs.length) % tabs.length
+    else if (event.key === 'Home') nextIndex = 0
+    else if (event.key === 'End') nextIndex = tabs.length - 1
+    if (nextIndex === -1) return
+    event.preventDefault()
+    setActiveTab(tabs[nextIndex].id)
+    tabRefs.current[nextIndex]?.focus()
+  }
+
+  async function handleAvatarSelect(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file || anyBusy) return
+    setAvatarBusy(true)
+    setProfileError('')
+    setProfileNotice('')
+    try {
+      const dataUrl = await fileToAvatarDataUrl(file)
+      setAvatarDraft(dataUrl)
+    } catch (error) {
+      setProfileError(error instanceof Error ? error.message : 'Не удалось загрузить изображение.')
+    } finally {
+      setAvatarBusy(false)
+    }
+  }
+
+  async function handleProfileSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (anyBusy) return
+    const trimmed = name.trim()
+    if (accountCapabilities.editProfile && (trimmed.length < 1 || trimmed.length > 200)) {
+      setProfileError('Имя должно содержать от 1 до 200 символов.')
+      return
+    }
+    setProfileBusy(true)
+    setProfileError('')
+    setProfileNotice('')
+    try {
+      const updated = await accountApi.updateProfile(profile.id, {
+        ...(accountCapabilities.editProfile ? { name: trimmed } : {}),
+        ...(accountCapabilities.editAvatar ? { avatar_url: avatarDraft } : {}),
+      })
+      setName(updated.user.name)
+      onProfileChange?.(updated)
+      setProfileNotice('Профиль обновлён.')
+    } catch (error) {
+      setProfileError(errorMessage(error, 'Не удалось сохранить профиль.'))
+    } finally {
+      setProfileBusy(false)
+    }
+  }
+
+  async function handlePasswordSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (anyBusy) return
+    if (!currentPassword) {
+      setPasswordError('Введите текущий пароль.')
+      return
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      setPasswordError('Новый пароль должен содержать от 8 до 128 символов.')
+      return
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError('Новые пароли не совпадают.')
+      return
+    }
+    setPasswordBusy(true)
+    setPasswordError('')
+    setPasswordNotice('')
+    try {
+      const updated = await accountApi.changePassword(profile.id, {
+        current_password: currentPassword,
+        new_password: newPassword,
+      })
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmPassword('')
+      onProfileChange?.(updated)
+      setPasswordNotice('Пароль обновлён.')
+    } catch (error) {
+      setPasswordError(errorMessage(error, 'Не удалось изменить пароль.'))
+    } finally {
+      setPasswordBusy(false)
+    }
+  }
+
+  async function handleDeleteSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (anyBusy || !confirmed || !deletePassword) return
+    setDeleteBusy(true)
+    setDeleteError('')
+    try {
+      await accountApi.deleteAccount(profile.id, { current_password: deletePassword })
+      onClose()
+      onAccountDeleted?.()
+    } catch (error) {
+      setDeleteError(errorMessage(error, 'Не удалось удалить аккаунт.'))
+    } finally {
+      setDeleteBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <header className="account-settings-header">
+        <h2 id="account-settings-title">Настройки аккаунта</h2>
+        <button
+          type="button"
+          className="account-settings-close"
+          aria-label="Закрыть настройки аккаунта"
+          disabled={anyBusy}
+          onClick={onClose}
+        >
+          ✕
+        </button>
+      </header>
+
+      <div className="account-settings-tabs" role="tablist" aria-label="Разделы настроек" onKeyDown={handleTabKeyDown}>
+        {tabs.map((tab, index) => {
+          const selected = tab.id === activeTab
+          return (
+            <button
+              key={tab.id}
+              ref={node => { tabRefs.current[index] = node }}
+              id={`account-tab-${tab.id}`}
+              type="button"
+              role="tab"
+              className={selected ? 'account-settings-tab account-settings-tab--active' : 'account-settings-tab'}
+              aria-selected={selected}
+              aria-controls={`account-panel-${tab.id}`}
+              tabIndex={selected ? 0 : -1}
+              onClick={() => setActiveTab(tab.id)}
+            >
+              {tab.label}
+            </button>
+          )
+        })}
+      </div>
+
+      <div className="account-settings-body">
+        {activeTab === 'profile' && (
+          <div id="account-panel-profile" role="tabpanel" aria-labelledby="account-tab-profile">
+            <form className="account-settings-form" onSubmit={handleProfileSubmit} noValidate>
+              {accountCapabilities.editAvatar && (
+                <div className="account-avatar-editor">
+                  <AccountAvatar name={name || profile.name} email={profile.email} avatarUrl={avatarDraft} size="lg" />
+                  <div className="account-avatar-controls">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      className="account-file-input"
+                      accept="image/png,image/jpeg,image/webp"
+                      aria-label="Загрузить изображение аватара"
+                      disabled={anyBusy}
+                      onChange={handleAvatarSelect}
+                    />
+                    <div className="account-avatar-actions">
+                      <button
+                        type="button"
+                        className="account-btn account-btn--secondary"
+                        disabled={anyBusy}
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        {avatarBusy ? 'Обработка…' : 'Выбрать фото'}
+                      </button>
+                      <button
+                        type="button"
+                        className="account-btn account-btn--ghost"
+                        disabled={anyBusy || !avatarDraft}
+                        onClick={() => {
+                          setAvatarDraft(null)
+                          setProfileError('')
+                          setProfileNotice('')
+                        }}
+                      >
+                        Убрать фото
+                      </button>
+                    </div>
+                    <p className="account-settings-hint">PNG, JPEG или WebP до 5 МБ (обрезка 128×128).</p>
+                  </div>
+                </div>
+              )}
+
+              {accountCapabilities.editProfile && (
+                <Field
+                  id="account-profile-name"
+                  name="name"
+                  label="Имя"
+                  type="text"
+                  maxLength={200}
+                  required
+                  disabled={anyBusy}
+                  value={name}
+                  onChange={event => {
+                    setName(event.target.value)
+                    setProfileError('')
+                    setProfileNotice('')
+                  }}
+                />
+              )}
+
+              <div className="account-settings-meta">
+                <span>Электронная почта</span>
+                <strong>{profile.email}</strong>
+              </div>
+
+              {profileError && <p className="field-error" role="alert">{profileError}</p>}
+              {profileNotice && <p className="account-settings-notice" role="status">{profileNotice}</p>}
+
+              <div className="account-settings-footer">
+                <button type="submit" className="account-btn account-btn--primary" disabled={anyBusy}>
+                  {profileBusy ? 'Сохранение…' : 'Сохранить'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {activeTab === 'password' && (
+          <div id="account-panel-password" role="tabpanel" aria-labelledby="account-tab-password">
+            <form className="account-settings-form" onSubmit={handlePasswordSubmit} noValidate>
+              <ModalPasswordField
+                id="account-current-password"
+                label="Текущий пароль"
+                value={currentPassword}
+                autoComplete="current-password"
+                disabled={anyBusy}
+                onChange={value => {
+                  setCurrentPassword(value)
+                  setPasswordError('')
+                  setPasswordNotice('')
+                }}
+              />
+              <ModalPasswordField
+                id="account-new-password"
+                label="Новый пароль"
+                value={newPassword}
+                autoComplete="new-password"
+                disabled={anyBusy}
+                onChange={value => {
+                  setNewPassword(value)
+                  setPasswordError('')
+                  setPasswordNotice('')
+                }}
+              />
+              <ModalPasswordField
+                id="account-confirm-password"
+                label="Подтвердите новый пароль"
+                value={confirmPassword}
+                autoComplete="new-password"
+                disabled={anyBusy}
+                onChange={value => {
+                  setConfirmPassword(value)
+                  setPasswordError('')
+                  setPasswordNotice('')
+                }}
+              />
+
+              {passwordError && <p className="field-error" role="alert">{passwordError}</p>}
+              {passwordNotice && <p className="account-settings-notice" role="status">{passwordNotice}</p>}
+
+              <div className="account-settings-footer">
+                <button type="submit" className="account-btn account-btn--primary" disabled={anyBusy}>
+                  {passwordBusy ? 'Обновление…' : 'Изменить пароль'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {activeTab === 'danger' && (
+          <div id="account-panel-danger" role="tabpanel" aria-labelledby="account-tab-danger">
+            <form className="account-settings-form" onSubmit={handleDeleteSubmit} noValidate>
+              <div className="account-danger-box">
+                <strong>Необратимое удаление аккаунта</strong>
+                <p>
+                  Личные проекты, где вы являетесь единственным участником, будут удалены безвозвратно вместе со всеми
+                  материалами. В общих проектах с командой права владельца перейдут другому участнику.
+                </p>
+              </div>
+
+              <ModalPasswordField
+                id="account-delete-password"
+                label="Текущий пароль"
+                value={deletePassword}
+                autoComplete="current-password"
+                disabled={anyBusy}
+                onChange={value => {
+                  setDeletePassword(value)
+                  setDeleteError('')
+                }}
+              />
+
+              <label className="onboarding-checkbox account-confirm-checkbox">
+                <input
+                  type="checkbox"
+                  checked={confirmed}
+                  disabled={anyBusy}
+                  onChange={event => {
+                    setConfirmed(event.target.checked)
+                    setDeleteError('')
+                  }}
+                />
+                <span>Я понимаю, что это действие необратимо</span>
+              </label>
+
+              {deleteError && <p className="field-error" role="alert">{deleteError}</p>}
+
+              <div className="account-settings-footer">
+                <button
+                  type="submit"
+                  className="account-btn account-btn--danger"
+                  disabled={anyBusy || !confirmed || !deletePassword}
+                >
+                  {deleteBusy ? 'Удаление…' : 'Удалить аккаунт'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
+export interface AccountSettingsModalProps {
+  open: boolean
+  profile: Profile
+  onClose: () => void
+  onProfileChange?: (next: AuthTokenResponse) => void
+  onAccountDeleted?: () => void
+}
+
+export function AccountSettingsModal({
+  open,
+  profile,
+  onClose,
+  onProfileChange,
+  onAccountDeleted,
+}: AccountSettingsModalProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const busyRef = useRef(false)
+  const handleBusyChange = useRef((busy: boolean) => {
+    busyRef.current = busy
+  }).current
+
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (!dialog) return
+    if (open && !dialog.open) {
+      dialog.showModal()
+    } else if (!open && dialog.open) {
+      dialog.close()
+    }
+  }, [open])
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="account-settings-dialog"
+      aria-labelledby="account-settings-title"
+      onCancel={event => {
+        event.preventDefault()
+        if (!busyRef.current) onClose()
+      }}
+      onClick={event => {
+        if (event.target === dialogRef.current && !busyRef.current) onClose()
+      }}
+    >
+      {open && (
+        <AccountSettingsContent
+          profile={profile}
+          onClose={onClose}
+          onBusyChange={handleBusyChange}
+          onProfileChange={onProfileChange}
+          onAccountDeleted={onAccountDeleted}
+        />
+      )}
+    </dialog>
+  )
+}

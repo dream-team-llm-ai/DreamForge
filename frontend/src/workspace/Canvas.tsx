@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { pythonJsonByteLength } from '../api/mockCanvas'
+import { pythonJsonByteLength } from '../api/mockStorage'
+import { normalizeCanvas } from '../api/normalizers'
 import type { CanvasBlockKey, CanvasData, CanvasItem } from '../api/types'
 import { IconButton } from './Icon'
 import './artifact.css'
@@ -76,11 +77,13 @@ const BOTTOM_BLOCKS: readonly CanvasBlockSpec[] = [
   },
 ] as const
 
-export function Canvas({ value, onChange, error }: {
+export function Canvas({ value: data, onChange, error }: {
   value: CanvasData
   onChange: (next: CanvasData) => void
-  error?: boolean
+  error?: string
 }) {
+  const value = Array.isArray(data.problem) && [...TOP_BLOCKS, ...BOTTOM_BLOCKS].every(block => Array.isArray(data[block.key]))
+    ? data : normalizeCanvas({ ...data })
   const [focusItemId, setFocusItemId] = useState<string | null>(null)
   const [limitError, setLimitError] = useState('')
   const itemRefs = useRef<Record<string, HTMLTextAreaElement | null>>({})
@@ -177,7 +180,7 @@ export function Canvas({ value, onChange, error }: {
       <div className="canvas-top-grid">{TOP_BLOCKS.map(renderBlock)}</div>
       <div className="canvas-bottom-grid">{BOTTOM_BLOCKS.map(renderBlock)}</div>
       {limitError && <p className="field-error" role="alert">{limitError}</p>}
-      {error && <p className="field-error" role="alert">Не удалось сохранить Lean Canvas в этом браузере.</p>}
+      {error && <p className="field-error" role="alert">{error}</p>}
     </div>
   )
 }

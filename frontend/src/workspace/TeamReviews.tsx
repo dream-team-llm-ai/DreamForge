@@ -1,4 +1,5 @@
-import { useState, type FormEvent } from 'react'
+import { errorMessage } from '../api/mockStorage'
+import { useRef, useState, type FormEvent } from 'react'
 import {
   MAX_REVIEW_LINE_LENGTH,
   MAX_REVIEW_LIST_ITEMS,
@@ -49,22 +50,19 @@ export function TeamReviews({
   sprints: SprintDetailOut[]
   activeSprintId: string | null
   members: ProjectMemberOut[]
-  onChange: (next: TeamReviewOut[]) => void
-  error?: boolean
+  onChange: (next: TeamReviewOut, optimistic?: boolean) => Promise<TeamReviewOut>
+  error?: string
 }) {
   const [kindFilter, setKindFilter] = useState<TeamReviewKind | 'all'>('all')
   const [sprintScope, setSprintScope] = useState<'active' | 'all'>('all')
   const [selectedId, setSelectedId] = useState<string | null>(() => reviews[0]?.id ?? null)
   const [showAllSections, setShowAllSections] = useState(false)
-  const [sectionDrafts, setSectionDrafts] = useState<Partial<Record<ReviewStringSectionKey, string>>>({})
+  const [sectionByReview, setSectionByReview] = useState<Record<string, Partial<Record<ReviewStringSectionKey, string>>>>({})
   const [itemEditDrafts, setItemEditDrafts] = useState<Record<string, string>>({})
-  const [improvementDraft, setImprovementDraft] = useState<ReviewImprovementItem>({
-    action: '',
-    owner_user_id: null,
-    due_date: null,
-  })
-  const [formError, setFormError] = useState('')
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [improvementByReview, setImprovementByReview] = useState<Record<string, ReviewImprovementItem>>({})
+  const [errors, setErrors] = useState<Record<string, string>>({})
+  const inFlight = useRef(new Set<string>())
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set())
 
   const visibleReviews = reviews.filter(review => {
     if (kindFilter !== 'all' && review.kind !== kindFilter) return false
@@ -75,36 +73,77 @@ export function TeamReviews({
   const currentReview =
     visibleReviews.find(item => item.id === selectedId) ?? visibleReviews[0] ?? null
 
-  function resetDraftBuffers() {
-    setSectionDrafts({})
-    setItemEditDrafts({})
-    setImprovementDraft({ action: '', owner_user_id: null, due_date: null })
-    setFormError('')
-    setConfirmDeleteId(null)
+  const reviewId = currentReview?.id ?? ''
+  const sectionDrafts = sectionByReview[reviewId] ?? {}
+  const emptyImprovement = { action: '', owner_user_id: null, due_date: null }
+  const improvementDraft = improvementByReview[reviewId] ?? emptyImprovement
+  const formError = errors[reviewId]
+  const createError = errors.create
+  const busy = pending.has(reviewId)
+  function setSectionDrafts(update: (prev: typeof sectionDrafts) => typeof sectionDrafts) {
+    setSectionByReview(current => ({ ...current, [reviewId]: update(current[reviewId] ?? {}) }))
   }
 
-  function updateCurrent(updater: (review: TeamReviewOut) => TeamReviewOut) {
-    if (!currentReview) return
-    const now = new Date().toISOString()
-    onChange(
-      reviews.map(review =>
-        review.id === currentReview.id ? { ...updater(review), updated_at: now } : review,
-      ),
-    )
+  function setImprovementDraft(update: (prev: ReviewImprovementItem) => ReviewImprovementItem) {
+    setImprovementByReview(current => ({ ...current, [reviewId]: update(current[reviewId] ?? emptyImprovement) }))
   }
 
-  function handleCreate(kind: TeamReviewKind = kindFilter === 'all' ? 'daily' : kindFilter) {
-    const created = createTeamReviewDraft(
-      kind,
-      activeSprintId ?? sprints[0]?.id ?? null,
-    )
-    onChange([created, ...reviews])
-    setSelectedId(created.id)
+  function shiftIndexedDrafts(prefix: string, deletedIndex: number) {
+    setItemEditDrafts(prev => {
+      const next: Record<string, string> = {}
+      for (const [key, value] of Object.entries(prev)) {
+        if (!key.startsWith(prefix)) {
+          next[key] = value
+          continue
+        }
+        const index = Number(key.slice(prefix.length))
+        if (!Number.isInteger(index) || index === deletedIndex) continue
+        next[index > deletedIndex ? prefix + (index - 1) : key] = value
+      }
+      return next
+    })
+  }
+
+  function setFormError(message: string) {
+    setErrors(current => ({ ...current, [reviewId]: message }))
+  }
+
+  async function submitReview(key: string, next: TeamReviewOut): Promise<TeamReviewOut | undefined> {
+    if (inFlight.current.has(key)) return
+    inFlight.current.add(key)
+    setPending(new Set(inFlight.current))
+    try {
+      return await onChange(next)
+    } catch (error) {
+      setErrors(current => ({ ...current, [key]: errorMessage(error, 'Не удалось сохранить встречу.') }))
+    } finally {
+      inFlight.current.delete(key)
+      setPending(new Set(inFlight.current))
+    }
+  }
+
+  async function updateCurrent(updater: (review: TeamReviewOut) => TeamReviewOut, optimistic = true) {
+    if (!currentReview || inFlight.current.has(reviewId)) return false
+    const next = updater(currentReview)
+    if (!optimistic) return Boolean(await submitReview(reviewId, next))
+    try {
+      await onChange(next, true)
+      return true
+    } catch (error) {
+      setFormError(errorMessage(error, 'Не удалось сохранить встречу.'))
+      return false
+    }
+  }
+
+  async function handleCreate(kind: TeamReviewKind = kindFilter === 'all' ? 'daily' : kindFilter) {
+    setErrors(current => ({ ...current, create: '' }))
+    const saved = await submitReview('create', createTeamReviewDraft(kind, activeSprintId ?? null))
+    if (!saved) return
+    setSelectedId(saved.id)
     setKindFilter('all')
-    resetDraftBuffers()
   }
 
-  function handleAddLine(section: ReviewStringSectionKey) {
+  async function handleAddLine(section: ReviewStringSectionKey) {
     if (!currentReview) return
     const raw = (sectionDrafts[section] ?? '').trim()
     if (!raw) {
@@ -116,35 +155,30 @@ export function TeamReviews({
       return
     }
     setFormError('')
-    updateCurrent(review => ({
+    const saved = await updateCurrent(review => ({
       ...review,
       items: {
         ...review.items,
         [section]: [...review.items[section], raw.slice(0, MAX_REVIEW_LINE_LENGTH)],
       },
-    }))
-    setSectionDrafts(prev => ({ ...prev, [section]: '' }))
+    }), false)
+    if (saved) setSectionDrafts(prev => (prev[section] ?? '').trim() === raw ? { ...prev, [section]: '' } : prev)
   }
 
-  function handleCommitLineEdit(section: ReviewStringSectionKey, index: number, fallback: string) {
+  async function handleCommitLineEdit(section: ReviewStringSectionKey, index: number, fallback: string) {
     const key = `${currentReview?.id ?? ''}:${section}:${index}`
     if (!(key in itemEditDrafts)) return
     const raw = itemEditDrafts[key].trim()
-    setItemEditDrafts(prev => {
-      const next = { ...prev }
-      delete next[key]
-      return next
-    })
     if (!raw) {
       setFormError('Пункт встречи не должен быть пустым (удалите строку или введите текст).')
       return
     }
     if (raw === fallback) {
-      setFormError('')
+      clearEdit(key, itemEditDrafts[key])
       return
     }
     setFormError('')
-    updateCurrent(review => ({
+    const saved = await updateCurrent(review => ({
       ...review,
       items: {
         ...review.items,
@@ -152,10 +186,11 @@ export function TeamReviews({
           idx === index ? raw.slice(0, MAX_REVIEW_LINE_LENGTH) : line,
         ),
       },
-    }))
+    }), false)
+    if (saved) clearEdit(key, itemEditDrafts[key])
   }
 
-  function handleAddImprovement(event: FormEvent<HTMLFormElement>) {
+  async function handleAddImprovement(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!currentReview) return
     const action = improvementDraft.action.trim()
@@ -168,7 +203,7 @@ export function TeamReviews({
       return
     }
     setFormError('')
-    updateCurrent(review => ({
+    const saved = await updateCurrent(review => ({
       ...review,
       items: {
         ...review.items,
@@ -181,26 +216,24 @@ export function TeamReviews({
           },
         ],
       },
-    }))
-    setImprovementDraft({ action: '', owner_user_id: null, due_date: null })
+    }), false)
+    if (saved) setImprovementDraft(prev => prev === improvementDraft ? emptyImprovement : prev)
   }
 
-  function handleCommitImprovementAction(index: number, fallback: string) {
+  async function handleCommitImprovementAction(index: number, fallback: string) {
     const key = `${currentReview?.id ?? ''}:imp:${index}`
     if (!(key in itemEditDrafts)) return
     const raw = itemEditDrafts[key].trim()
-    setItemEditDrafts(prev => {
-      const next = { ...prev }
-      delete next[key]
-      return next
-    })
     if (!raw) {
       setFormError('Описание улучшения не должно быть пустым.')
       return
     }
-    if (raw === fallback) return
+    if (raw === fallback) {
+      clearEdit(key, itemEditDrafts[key])
+      return
+    }
     setFormError('')
-    updateCurrent(review => ({
+    const saved = await updateCurrent(review => ({
       ...review,
       items: {
         ...review.items,
@@ -208,7 +241,17 @@ export function TeamReviews({
           idx === index ? { ...row, action: raw.slice(0, MAX_REVIEW_LINE_LENGTH) } : row,
         ),
       },
-    }))
+    }), false)
+    if (saved) clearEdit(key, itemEditDrafts[key])
+  }
+
+  function clearEdit(key: string, value: string) {
+    setItemEditDrafts(current => {
+      if (current[key] !== value) return current
+      const next = { ...current }
+      delete next[key]
+      return next
+    })
   }
 
   const visibleSections = currentReview
@@ -266,11 +309,12 @@ export function TeamReviews({
           )}
         </div>
 
-        <button type="button" className="sprints-primary-btn" onClick={() => handleCreate()}>
+        <button type="button" className="sprints-primary-btn" disabled={pending.has('create')} onClick={() => handleCreate()}>
           + Новая встреча
         </button>
       </div>
 
+      {createError && <p className="field-error" role="alert">{createError}</p>}
       {visibleReviews.length === 0 || !currentReview ? (
         <div className="team-reviews-empty">
           <p>
@@ -284,6 +328,7 @@ export function TeamReviews({
                 key={kind}
                 type="button"
                 className="sprints-secondary-btn"
+                disabled={pending.has('create')}
                 onClick={() => handleCreate(kind)}
               >
                 + {TEAM_REVIEW_KIND_LABELS[kind]}
@@ -306,7 +351,6 @@ export function TeamReviews({
                 }
                 onClick={() => {
                   setSelectedId(review.id)
-                  resetDraftBuffers()
                 }}
               >
                 <div className="team-reviews-item-top">
@@ -331,6 +375,7 @@ export function TeamReviews({
                 Формат встречи
                 <select
                   className="sprints-select"
+                  disabled={busy}
                   value={currentReview.kind}
                   onChange={event =>
                     updateCurrent(review => ({
@@ -351,6 +396,7 @@ export function TeamReviews({
                 Спринт
                 <select
                   className="sprints-select"
+                  disabled={busy}
                   value={currentReview.sprint_id ?? ''}
                   onChange={event =>
                     updateCurrent(review => ({
@@ -373,6 +419,7 @@ export function TeamReviews({
                 <input
                   type="date"
                   className="sprints-input"
+                  disabled={busy}
                   value={currentReview.review_date}
                   onChange={event => {
                     const nextDate = event.target.value
@@ -382,40 +429,6 @@ export function TeamReviews({
                 />
               </label>
 
-              <div className="team-reviews-delete-cell">
-                {confirmDeleteId === currentReview.id ? (
-                  <div className="story-map-confirm-inline" role="alert">
-                    <span>Удалить?</span>
-                    <button
-                      type="button"
-                      className="sprints-ghost-btn"
-                      onClick={() => {
-                        const remaining = reviews.filter(item => item.id !== currentReview.id)
-                        onChange(remaining)
-                        setSelectedId(remaining[0]?.id ?? null)
-                        resetDraftBuffers()
-                      }}
-                    >
-                      Да
-                    </button>
-                    <button
-                      type="button"
-                      className="sprints-ghost-btn"
-                      onClick={() => setConfirmDeleteId(null)}
-                    >
-                      Нет
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    className="sprints-ghost-btn"
-                    onClick={() => setConfirmDeleteId(currentReview.id)}
-                  >
-                    Удалить встречу
-                  </button>
-                )}
-              </div>
             </div>
 
             <label className="sprints-field">
@@ -425,7 +438,8 @@ export function TeamReviews({
                 maxLength={MAX_REVIEW_SUMMARY_LENGTH}
                 className="sprints-textarea"
                 placeholder="Главный результат синка, демо или ретроспективы…"
-                value={currentReview.summary}
+                disabled={busy}
+                  value={currentReview.summary}
                 onChange={event =>
                   updateCurrent(review => ({ ...review, summary: event.target.value }))
                 }
@@ -485,9 +499,12 @@ export function TeamReviews({
                               <button
                                 type="button"
                                 className="sprints-remove-btn"
+                                disabled={busy}
                                 aria-label={`Удалить пункт из «${REVIEW_SECTION_LABELS[section]}»`}
-                                onClick={() =>
-                                  updateCurrent(review => ({
+                                onClick={() => {
+                                  if (busy || inFlight.current.has(reviewId)) return
+                                  shiftIndexedDrafts(`${reviewId}:${section}:`, index)
+                                  void updateCurrent(review => ({
                                     ...review,
                                     items: {
                                       ...review.items,
@@ -496,7 +513,7 @@ export function TeamReviews({
                                       ),
                                     },
                                   }))
-                                }
+                                }}
                               >
                                 ✕
                               </button>
@@ -527,7 +544,7 @@ export function TeamReviews({
                       <button
                         type="button"
                         className="sprints-secondary-btn"
-                        disabled={lines.length >= MAX_REVIEW_LIST_ITEMS}
+                        disabled={busy || lines.length >= MAX_REVIEW_LIST_ITEMS}
                         onClick={() => handleAddLine(section)}
                       >
                         Добавить
@@ -595,7 +612,8 @@ export function TeamReviews({
                           <select
                             className="sprints-select"
                             aria-label={`Ответственный за улучшение ${index + 1}`}
-                            value={row.owner_user_id ?? ''}
+                            disabled={busy}
+                  value={row.owner_user_id ?? ''}
                             onChange={event =>
                               updateCurrent(review => ({
                                 ...review,
@@ -621,7 +639,8 @@ export function TeamReviews({
                             type="date"
                             className="sprints-input"
                             aria-label={`Срок улучшения ${index + 1}`}
-                            value={row.due_date ?? ''}
+                            disabled={busy}
+                  value={row.due_date ?? ''}
                             onChange={event =>
                               updateCurrent(review => ({
                                 ...review,
@@ -639,9 +658,12 @@ export function TeamReviews({
                           <button
                             type="button"
                             className="sprints-remove-btn"
+                            disabled={busy}
                             aria-label={`Удалить улучшение ${index + 1}`}
-                            onClick={() =>
-                              updateCurrent(review => ({
+                            onClick={() => {
+                              if (busy || inFlight.current.has(reviewId)) return
+                              shiftIndexedDrafts(`${reviewId}:imp:`, index)
+                              void updateCurrent(review => ({
                                 ...review,
                                 items: {
                                   ...review.items,
@@ -650,7 +672,7 @@ export function TeamReviews({
                                   ),
                                 },
                               }))
-                            }
+                            }}
                           >
                             ✕
                           </button>
@@ -707,7 +729,7 @@ export function TeamReviews({
                     className="sprints-secondary-btn"
                     aria-label="Добавить улучшение"
                     title="Добавить улучшение"
-                    disabled={currentReview.items.improvements.length >= MAX_REVIEW_LIST_ITEMS}
+                    disabled={busy || currentReview.items.improvements.length >= MAX_REVIEW_LIST_ITEMS}
                   >
                     +
                   </button>
@@ -720,7 +742,7 @@ export function TeamReviews({
 
       {error && (
         <p className="field-error" role="alert">
-          Не удалось сохранить встречи команды в этом браузере.
+          {error}
         </p>
       )}
     </div>

@@ -36,3 +36,12 @@
 - Изменены контракты/решения: `contracts/openapi.json` и `backend/` не менялись.
 - Нужно от других: не требуется.
 - Дальше: подключение `frontend/src` к локальному `/api/v1` (`workspaceStorage.ts`, `Trainer.tsx`, HTTP-клиент >= `75 с` без silent `localStorage` fallback), оформление `docs/decisions/0003-frontend-stack.md` и 12-шаговый E2E.
+
+## 2026-12-12 — dev/frontend — Agent: antigravity (оператор: @denis)
+- Сделано:
+  - Закрыты все замечания аудитов Opus 5.5 и Gemini 4 Neon High (`0 P0–P3`), вынесены [useSaveQueue.ts](../../frontend/src/workspace/useSaveQueue.ts), [mockArtifact.ts](../../frontend/src/api/mockArtifact.ts), [mockStorage.ts](../../frontend/src/api/mockStorage.ts), [normalizers.ts](../../frontend/src/api/normalizers.ts) и автотесты [mock-audit.test.mjs](../../frontend/tests/mock-audit.test.mjs) (`12/12` pass).
+  - Реализованы переключатель проектов в сайдбаре ([ProjectSwitcher.tsx](../../frontend/src/workspace/ProjectSwitcher.tsx), без сворачивания дерева инструментов), меню профиля в шапке и модалка настроек аккаунта ([AccountMenu.tsx](../../frontend/src/AccountMenu.tsx), [AccountSettingsModal.tsx](../../frontend/src/AccountSettingsModal.tsx), [avatarCrop.ts](../../frontend/src/avatarCrop.ts), обновление `mockAccount.ts`/`mockMembers.ts`/`mockProject.ts` с кропом аватара, сменой пароля без размонтирования рабочего пространства и удалением аккаунта с передачей `owner`), а также живой прогресс фаз и `needs_review` в [ProjectOverview.tsx](../../frontend/src/workspace/ProjectOverview.tsx) ([mockOverview.ts](../../frontend/src/api/mockOverview.ts) 1-в-1 с `backend/app/schemas/`).
+  - Пройдены `npm run build` (`tsc --noEmit && vite build`), `node --test frontend/tests/mock-audit.test.mjs` (`12/12`), `.\scripts\check-scope.ps1` (`OK`) и живой `/browser` E2E на `1920×1080`, `1440×900`, `1280×732` и `390×844` (`0` ошибок консоли и `pageerror`).
+- Изменены контракты/решения: `contracts/openapi.json` и `backend/` не менялись. Для профиля/настроек аккаунта на моках добавлен локальный флаг `accountCapabilities` в `mockAccount.ts`.
+- Нужно от других: не требуется.
+- Дальше: заморозка мок-версии в ветке `maint/frontend-mocks`, затем подключение `dev/frontend` к локальному `/api/v1` (Шаг 2.4), оформление `docs/decisions/0003-frontend-stack.md` и 12-шаговый E2E.

@@ -1,4 +1,5 @@
-import { isValidBacklogItem, mockDemoMembers } from './mockBacklog'
+import { checkVersion, MockApiError, readStored, writeStored, saveVersionedRows } from './mockStorage'
+import { isValidBacklogItem } from './mockBacklog'
 import type {
   CapacityUnit,
   ProjectMemberOut,
@@ -48,7 +49,7 @@ export function computeSprintCapacity(params: {
   } else if (capacity_unit === 'hours') {
     effectiveLimit = available_hours
   } else {
-    throw new Error("Для capacity_unit='sp' требуется явный capacity_limit")
+    throw new MockApiError(422, 'VALIDATION_ERROR', "Для capacity_unit='sp' требуется явный capacity_limit")
   }
 
   let plannedRaw = 0
@@ -94,6 +95,7 @@ export function canStartSprint(
 export function createSprintDraft(
   number: number,
   members: readonly ProjectMemberOut[],
+  projectId: string,
 ): SprintDetailOut {
   const now = new Date().toISOString()
   const team_availability: TeamAvailability = {
@@ -110,7 +112,7 @@ export function createSprintDraft(
 
   return {
     id: crypto.randomUUID(),
-    project_id: 'demo-project',
+    project_id: projectId,
     number,
     title: `Спринт ${number}`,
     status: 'draft',
@@ -122,7 +124,7 @@ export function createSprintDraft(
     capacity_limit: capacity_summary.capacity_limit,
     implementation_plan: [],
     definition_of_done: '',
-    version: 1,
+    version: 0,
     capacity_summary,
     created_at: now,
     updated_at: now,
@@ -130,49 +132,8 @@ export function createSprintDraft(
   }
 }
 
-function demoSprints(): SprintDetailOut[] {
-  const now = '2026-12-10T10:00:00Z'
-  const team_availability: TeamAvailability = {
-    members: mockDemoMembers.map((member, index) => ({
-      user_id: member.user_id,
-      hours: index < 2 ? 16 : 12,
-    })),
-    reserve_hours: 8,
-    notes: '',
-  }
-  const capacity_summary = computeSprintCapacity({
-    capacity_unit: 'hours',
-    capacity_limit: null,
-    team_availability,
-    items: [],
-  })
-
-  return [
-    {
-      id: 'sprint-1',
-      project_id: 'demo-project',
-      number: 1,
-      title: 'Спринт 1',
-      status: 'draft',
-      goal: '',
-      start_date: null,
-      end_date: null,
-      team_availability,
-      capacity_unit: 'hours',
-      capacity_limit: capacity_summary.capacity_limit,
-      implementation_plan: [],
-      definition_of_done: '',
-      version: 1,
-      capacity_summary,
-      created_at: now,
-      updated_at: now,
-      items: [],
-    },
-  ]
-}
-
-function storageKey(email: string) {
-  return `dreamforge.sprints.v1:${email.trim().toLowerCase()}`
+function storageKey(projectId: string) {
+  return `dreamforge.sprints.v1:${projectId}`
 }
 
 function isValidPlanItem(value: unknown): boolean {
@@ -239,27 +200,26 @@ function isValidSprint(value: unknown): value is SprintDetailOut {
 }
 
 export const sprintsApi = {
-  read(email: string): SprintDetailOut[] {
-    try {
-      const saved = JSON.parse(localStorage.getItem(storageKey(email)) ?? 'null') as unknown
-      if (Array.isArray(saved) && saved.every(isValidSprint)) {
-        return saved.map(sprint => ({
-          ...sprint,
-          capacity_summary: computeSprintCapacity({
-            capacity_unit: sprint.capacity_unit,
-            capacity_limit: sprint.capacity_limit ?? null,
-            team_availability: sprint.team_availability,
-            items: sprint.items,
-          }),
-        }))
-      }
-    } catch {
-      // Демо-режим остаётся рабочим без localStorage.
-    }
-    return demoSprints()
+  read(projectId: string): SprintDetailOut[] {
+    const saved = readStored<unknown>(storageKey(projectId), [])
+    if (!Array.isArray(saved)) return []
+    return saved.filter(isValidSprint).map(sprint => ({ ...sprint, project_id: projectId }))
   },
 
-  save(email: string, sprints: SprintDetailOut[]) {
-    localStorage.setItem(storageKey(email), JSON.stringify(sprints))
+  async save(projectId: string, base: Array<{ id: string; expected_version: number }>,
+    sprints: SprintDetailOut[]): Promise<SprintDetailOut[]> {
+    const current = sprintsApi.read(projectId)
+    if (current.length !== base.length) {
+      throw new MockApiError(409, 'SPRINT_VERSION_CONFLICT', 'Список спринтов изменился. Обновите страницу.')
+    }
+    const versions = new Map(base.map(row => [row.id, row.expected_version]))
+    for (const row of current) checkVersion(versions.get(row.id) ?? 0, row.version, 'SPRINT_VERSION_CONFLICT')
+    const proposed = sprints.map(row => ({ ...row, version: versions.get(row.id) ?? 0 }))
+    if (proposed.filter(row => row.status === 'active').length > 1) {
+      throw new MockApiError(409, 'ACTIVE_SPRINT_EXISTS', 'В проекте уже есть активный спринт.')
+    }
+    const saved = saveVersionedRows(projectId, current, proposed, 'SPRINT_VERSION_CONFLICT')
+    writeStored(storageKey(projectId), saved)
+    return saved
   },
 }

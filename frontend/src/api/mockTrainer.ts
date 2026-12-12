@@ -1,3 +1,5 @@
+import { MockApiError, checkVersion, readStored, writeStored } from './mockStorage'
+import type { SendMessageRequest } from './types'
 import type { StageId } from '../workspace/panels'
 import type { CriterionId, SmarterProposal } from './mockSmarter'
 import { smarterCriteria, smarterSuggestion } from './mockSmarter'
@@ -6,14 +8,20 @@ import { researchSuggestion } from './mockResearch'
 import type {
   AgentStepOut,
   BacklogDraftPatch,
+  CanvasData,
   DialogModule,
   DraftOut,
   EvidenceQuote,
   MaterialOut,
+  ResearchAnalysisData,
+  ResearchPlanData,
   SprintDraftPatch,
+  StoryMapData,
   TeamReviewDraftPatch,
   TrainerMode,
 } from './types'
+
+type DialogStore = { revision: number; dialogs: Dialog[]; appliedDrafts?: string[] }
 
 export type Message = {
   id: string
@@ -22,6 +30,7 @@ export type Message = {
   mode?: TrainerMode
   text: string
   attachment?: string
+  material_ids?: string[]
   questions?: string[]
   quick_replies?: string[]
   cited_source_ids?: string[]
@@ -127,8 +136,8 @@ export function stagePrompt(modeOrScope?: TrainerMode | StageId) {
   return modeGreetings[mode]
 }
 
-function dialogKey(email: string) {
-  return `dreamforge.dialogs.v1:${email.trim().toLowerCase()}`
+function dialogKey(projectId: string) {
+  return `dreamforge.dialogs.v1:${projectId}`
 }
 
 function isLegacySmarterProposal(value: unknown): value is SmarterProposal {
@@ -148,7 +157,34 @@ function isLegacyResearchProposal(value: unknown): value is Hypothesis {
   )
 }
 
-function normalizeLegacyMessage(raw: unknown, index: number): Message | null {
+function isValidQuote(value: unknown): value is EvidenceQuote {
+  if (!value || typeof value !== 'object') return false
+  const rec = value as Record<string, unknown>
+  return typeof rec.source_id === 'string' && typeof rec.quote === 'string'
+}
+
+function isValidAgentStep(value: unknown): value is AgentStepOut {
+  if (!value || typeof value !== 'object') return false
+  const rec = value as Record<string, unknown>
+  return typeof rec.type === 'string' && typeof rec.seq === 'number'
+}
+
+function isValidDraft(value: unknown): value is DraftOut {
+  if (!value || typeof value !== 'object') return false
+  const rec = value as Record<string, unknown>
+  return (
+    typeof rec.id === 'string' && rec.id.length > 0 &&
+    typeof rec.status === 'string' &&
+    typeof rec.artifact_type === 'string' &&
+    typeof rec.target_kind === 'string' &&
+    typeof rec.summary === 'string' &&
+    Boolean(rec.patch) && typeof rec.patch === 'object' && !Array.isArray(rec.patch)
+  )
+}
+
+function normalizeLegacyMessage(
+  raw: unknown, index: number, dialogId = 'legacy', appliedDrafts: readonly string[] = [],
+): Message | null {
   if (!raw || typeof raw !== 'object') return null
   const record = raw as Record<string, unknown>
   if ((record.role !== 'user' && record.role !== 'trainer') || typeof record.text !== 'string') {
@@ -161,6 +197,8 @@ function normalizeLegacyMessage(raw: unknown, index: number): Message | null {
     mode: typeof record.mode === 'string' ? (record.mode as TrainerMode) : undefined,
     text: record.text,
     attachment: typeof record.attachment === 'string' ? record.attachment : undefined,
+    material_ids: Array.isArray(record.material_ids)
+      ? record.material_ids.filter((id): id is string => typeof id === 'string') : undefined,
     questions: Array.isArray(record.questions)
       ? record.questions.filter((q): q is string => typeof q === 'string').slice(0, 3)
       : undefined,
@@ -171,12 +209,16 @@ function normalizeLegacyMessage(raw: unknown, index: number): Message | null {
       ? record.cited_source_ids.filter((id): id is string => typeof id === 'string')
       : undefined,
     evidence_quotes: Array.isArray(record.evidence_quotes)
-      ? (record.evidence_quotes as EvidenceQuote[])
+      ? record.evidence_quotes.filter(isValidQuote)
       : undefined,
     agent_steps: Array.isArray(record.agent_steps)
-      ? (record.agent_steps as AgentStepOut[])
+      ? record.agent_steps.filter(isValidAgentStep)
       : undefined,
-    draft: (record.draft as DraftOut | null | undefined) ?? undefined,
+    draft: isValidDraft(record.draft)
+      ? record.draft.status === 'applying'
+        ? { ...record.draft, status: appliedDrafts.includes(record.draft.id) ? 'applied' : 'pending' }
+        : record.draft
+      : undefined,
     applied_rationale:
       typeof record.applied_rationale === 'string' ? record.applied_rationale : null,
   }
@@ -189,7 +231,7 @@ function normalizeLegacyMessage(raw: unknown, index: number): Message | null {
     const meta = criterion ?? smarterCriteria.find(item => item.id === (record.proposal as SmarterProposal).criterion)
     const prop = record.proposal as SmarterProposal
     base.draft = {
-      id: `legacy-smarter-${index}`,
+      id: `legacy-smarter-${dialogId}-${index}`,
       status: 'pending',
       artifact_type: 'smarter',
       target_kind: 'artifact',
@@ -206,7 +248,7 @@ function normalizeLegacyMessage(raw: unknown, index: number): Message | null {
   if (!base.draft && isLegacyResearchProposal(record.researchProposal)) {
     const prop = record.researchProposal as Hypothesis
     base.draft = {
-      id: `legacy-research-${index}`,
+      id: `legacy-research-${dialogId}-${index}`,
       status: 'pending',
       artifact_type: 'research_plan',
       target_kind: 'artifact',
@@ -218,10 +260,10 @@ function normalizeLegacyMessage(raw: unknown, index: number): Message | null {
       patch: {
         hypotheses: [
           {
-            id: prop.id,
             statement: prop.text,
             verification_method: prop.method,
             success_criterion: prop.criterion,
+            status: 'unverified',
           },
         ],
       },
@@ -232,7 +274,22 @@ function normalizeLegacyMessage(raw: unknown, index: number): Message | null {
   return base
 }
 
-function buildResearchHypothesisDraft(): DraftOut {
+function buildResearchHypothesisDraft(
+  existingHypotheses: readonly ResearchPlanData['hypotheses'][number][] = [],
+  sourceCodes: readonly string[] = [],
+): DraftOut {
+  const nextItem: ResearchPlanData['hypotheses'][number] = {
+    statement: researchSuggestion.text,
+    verification_method: researchSuggestion.method,
+    success_criterion: researchSuggestion.criterion,
+    status: 'unverified',
+  }
+  const targetIndex = existingHypotheses.findIndex(item => item.statement === researchSuggestion.text)
+  const replaceIndex = targetIndex >= 0 ? targetIndex : existingHypotheses.length > 1 ? 1 : -1
+  const hypotheses = existingHypotheses.map((item, idx) =>
+    idx === replaceIndex ? { ...item, ...nextItem, status: item.status ?? 'unverified' } : item,
+  )
+  if (replaceIndex < 0) hypotheses.push(nextItem)
   return {
     id: `draft-research-${crypto.randomUUID().slice(0, 8)}`,
     status: 'pending',
@@ -242,22 +299,19 @@ function buildResearchHypothesisDraft(): DraftOut {
     scope: 'field',
     target_field: 'hypotheses',
     target_label: 'Гипотеза 2 — проверяемый критерий',
-    summary: 'Уточнение второй гипотезы с опорой на интервью R02',
-    patch: {
-      hypothesis_id: researchSuggestion.id,
-      statement: researchSuggestion.text,
-      verification_method: researchSuggestion.method,
-      success_criterion: researchSuggestion.criterion,
-    },
+    summary: sourceCodes.length
+      ? `Уточнение второй гипотезы с опорой на ${sourceCodes.join(', ')}`
+      : 'Уточнение второй гипотезы с проверяемым критерием',
+    patch: { hypotheses } as unknown as DraftOut['patch'],
     base_revisions: { research_plan: 1 },
-    cited_source_ids: ['R02'],
+    cited_source_ids: [...sourceCodes],
   }
 }
 
 function buildSmarterDraft(criterionId: CriterionId, projectName: string): DraftOut {
   const suggestion = smarterSuggestion(criterionId, projectName)
   const meta = smarterCriteria.find(item => item.id === criterionId)
-  const backendField = criterionId === 'timeBound' ? 'time_bound' : criterionId
+  const backendField = criterionId
   return {
     id: `draft-smarter-${crypto.randomUUID().slice(0, 8)}`,
     status: 'pending',
@@ -274,7 +328,7 @@ function buildSmarterDraft(criterionId: CriterionId, projectName: string): Draft
   }
 }
 
-function buildBacklogDraft(): DraftOut {
+function buildBacklogDraft(sourceCodes: readonly string[] = []): DraftOut {
   const patch: BacklogDraftPatch = {
     operation: 'upsert_items',
     base_item_versions: {},
@@ -325,10 +379,12 @@ function buildBacklogDraft(): DraftOut {
     scope: 'full',
     target_field: null,
     target_label: 'Бэклог продукта (2 задачи)',
-    summary: 'Добавить задачи MVP по итогам анализа R02 и критерия точности',
+    summary: sourceCodes.length
+      ? `Добавить задачи MVP по итогам анализа ${sourceCodes.join(', ')} и критерия точности`
+      : 'Добавить задачи MVP и критерии точности парсинга',
     patch: patch as unknown as DraftOut['patch'],
     base_revisions: { backlog_version: 1 },
-    cited_source_ids: ['M01', 'R02'],
+    cited_source_ids: [...sourceCodes],
   }
 }
 
@@ -339,28 +395,24 @@ function buildSprintDraft(): DraftOut {
     start_date: '2026-12-10',
     end_date: '2026-12-17',
     team_availability: {
-      members: [
-        { user_id: 'user-anna', hours: 16 },
-        { user_id: 'user-mikhail', hours: 16 },
-        { user_id: 'user-ivan', hours: 12 },
-      ],
-      reserve_hours: 8,
-      notes: 'Учтён учебный резерв перед зачётной неделей',
+      members: [],
+      reserve_hours: 0,
+      notes: '',
     },
     capacity_unit: 'hours',
-    capacity_limit: 36,
+    capacity_limit: null,
     backlog_item_ids: [],
     implementation_plan: [
       {
         action: 'Реализовать модуль поиска регулярных списаний (ИИ-агент)',
         executor: 'agent',
-        assignee_user_id: 'user-mikhail',
+        assignee_user_id: null,
         deadline: '2026-12-13',
       },
       {
         action: 'Собрать экран загрузки с пояснением о приватности',
         executor: 'human',
-        assignee_user_id: 'user-elena',
+        assignee_user_id: null,
         deadline: '2026-12-15',
       },
     ],
@@ -374,7 +426,7 @@ function buildSprintDraft(): DraftOut {
     target_id: 'sprint-1',
     scope: 'full',
     target_field: null,
-    target_label: 'План спринта 1 (36 ч)',
+    target_label: 'План спринта',
     summary: 'Цель, доступность команды и план работы с ИИ-агентом',
     patch: patch as unknown as DraftOut['patch'],
     base_revisions: { sprint: 1 },
@@ -382,10 +434,10 @@ function buildSprintDraft(): DraftOut {
   }
 }
 
-function buildTeamReviewDraft(): DraftOut {
+function buildTeamReviewDraft(sprintId: string | null): DraftOut {
   const patch: TeamReviewDraftPatch = {
     kind: 'retro',
-    sprint_id: 'sprint-1',
+    sprint_id: sprintId,
     review_date: '2026-12-12',
     summary: 'Итоги первой итерации: парсер и UX приватности согласованы, нужно ускорить ревью тестов.',
     items: {
@@ -397,7 +449,7 @@ function buildTeamReviewDraft(): DraftOut {
       improvements: [
         {
           action: 'Фиксировать тестовые примеры вместе с описанием задачи до старта разработки',
-          owner_user_id: 'user-ivan',
+          owner_user_id: null,
           due_date: '2026-12-15',
         },
       ],
@@ -419,119 +471,20 @@ function buildTeamReviewDraft(): DraftOut {
   }
 }
 
+function readDialogStore(projectId: string): DialogStore {
+  const stored = readStored<Dialog[] | DialogStore>(dialogKey(projectId), [])
+  if (Array.isArray(stored)) return { revision: 0, dialogs: stored, appliedDrafts: [] }
+  const dialogs = stored && Array.isArray(stored.dialogs) ? stored.dialogs : []
+  const revision = stored && typeof stored.revision === 'number' && Number.isFinite(stored.revision) ? stored.revision : 0
+  const appliedDrafts = stored && Array.isArray(stored.appliedDrafts)
+    ? stored.appliedDrafts.filter((id): id is string => typeof id === 'string') : []
+  return { revision, dialogs, appliedDrafts }
+}
+
 export const trainerApi = {
-  researchDemo(): Dialog {
-    return {
-      id: 'demo-research',
-      title: 'Проверка гипотез',
-      scope: 'research',
-      module_type: 'research_plan',
-      messages: [
-        {
-          id: 'demo-research-u1',
-          role: 'user',
-          author_name: 'Анна Петрова',
-          mode: 'research_plan',
-          text: 'Проверь мои гипотезы для сервиса поиска подписок с учётом материалов.',
-        },
-        {
-          id: 'demo-research-a1',
-          role: 'trainer',
-          mode: 'research_plan',
-          text: 'Первую гипотезу можно проверить опросом. Во второй стоит измерять заявленную готовность загружать выписку и опираться на барьер приватности из интервью R02:',
-          agent_steps: [
-            {
-              type: 'tool_call',
-              seq: 1,
-              label_ru: 'Чтение материалов исследования',
-              tool_name: 'get_materials',
-              status: 'ok',
-              source_codes: ['R02'],
-              duration_ms: 42,
-            },
-            {
-              type: 'tool_call',
-              seq: 2,
-              label_ru: 'Проверка схемы и цитат черновика',
-              tool_name: 'validate_draft',
-              status: 'ok',
-              source_codes: ['R02'],
-              duration_ms: 9,
-            },
-          ],
-          cited_source_ids: ['R02'],
-          evidence_quotes: [
-            {
-              source_id: 'R02',
-              quote:
-                'Проще загрузить выписку в PDF или CSV, чем руками вспоминать все сервисы, если данные не уходят третьим лицам',
-            },
-          ],
-          draft: buildResearchHypothesisDraft(),
-          questions: [
-            'Будут ли ответы 50 студентов отражать мнение всей целевой аудитории?',
-            'Как вы сформулируете сообщение о приватности перед загрузкой выписки?',
-          ],
-          quick_replies: ['Помоги выбрать участников', 'Перейти к анализу материалов'],
-        },
-      ],
-    }
-  },
-
-  smarterDemo(projectName: string): Dialog {
-    const subscriptionDemo = /подпис/i.test(projectName)
-    return {
-      id: 'demo-smarter',
-      title: 'Измеримый критерий',
-      scope: 'smarter',
-      module_type: 'smarter',
-      messages: [
-        {
-          id: 'demo-smarter-u1',
-          role: 'user',
-          author_name: 'Анна Петрова',
-          mode: 'smarter',
-          text: subscriptionDemo
-            ? 'Помоги сформулировать измеримый критерий для сервиса поиска подписок.'
-            : `Помоги сформулировать измеримый критерий для проекта «${projectName}».`,
-        },
-        {
-          id: 'demo-smarter-a1',
-          role: 'trainer',
-          mode: 'smarter',
-          text: subscriptionDemo
-            ? 'Предлагаю зафиксировать два измеримых порога: точность распознавания подписок и время обработки выписки.'
-            : 'Предлагаю оценить долю пользователей, которые проходят основной сценарий самостоятельно.',
-          agent_steps: [
-            {
-              type: 'tool_call',
-              seq: 1,
-              label_ru: 'Загрузка карточки SMARTER',
-              tool_name: 'get_artifact',
-              status: 'ok',
-              duration_ms: 18,
-            },
-            {
-              type: 'tool_call',
-              seq: 2,
-              label_ru: 'Проверка черновика',
-              tool_name: 'validate_draft',
-              status: 'ok',
-              duration_ms: 6,
-            },
-          ],
-          draft: buildSmarterDraft('measurable', projectName),
-          questions: ['На скольких тестовых выписках вы проверите точность до защиты?'],
-          quick_replies: ['Уточнить достижимость (A)', 'Проверить связку с Canvas'],
-        },
-      ],
-    }
-  },
-
-  readDialogs(email: string): Dialog[] {
+  readDialogs(projectId: string): Dialog[] {
     try {
-      const saved = JSON.parse(localStorage.getItem(dialogKey(email)) ?? 'null')
-      if (!Array.isArray(saved)) return []
+      const { dialogs: saved, appliedDrafts = [] } = readDialogStore(projectId)
       const normalized: Dialog[] = []
       for (const rawDialog of saved) {
         if (!rawDialog || typeof rawDialog !== 'object') continue
@@ -540,7 +493,7 @@ export const trainerApi = {
           continue
         }
         const messages = rec.messages
-          .map((msg, idx) => normalizeLegacyMessage(msg, idx))
+          .map((msg, idx) => normalizeLegacyMessage(msg, idx, rec.id as string, appliedDrafts))
           .filter((msg): msg is Message => msg !== null)
         normalized.push({
           id: rec.id,
@@ -556,32 +509,130 @@ export const trainerApi = {
     }
   },
 
-  saveDialogs(email: string, dialogs: Dialog[]) {
-    localStorage.setItem(dialogKey(email), JSON.stringify(dialogs))
+  revision(projectId: string): number {
+    return readDialogStore(projectId).revision
   },
 
-  async reply({
-    question,
+  async saveDialogs(projectId: string, expected_revision: number, dialogs: Dialog[]) {
+    const store = readDialogStore(projectId)
+    checkVersion(expected_revision, store.revision, 'WORKSPACE_VERSION_CONFLICT')
+    const saved: DialogStore = { revision: store.revision + 1, dialogs, appliedDrafts: store.appliedDrafts }
+    writeStored(dialogKey(projectId), saved)
+    return saved
+  },
+
+  hasAppliedDraft(projectId: string, draftId: string): boolean {
+    return (readDialogStore(projectId).appliedDrafts ?? []).includes(draftId)
+  },
+
+  async commitDraftResolution(
+    projectId: string, dialogId: string, draftId: string,
+    status: 'applied' | 'dismissed', rationale?: string,
+  ) {
+    const store = readDialogStore(projectId)
+    const current = trainerApi.readDialogs(projectId)
+    const target = current.find(dialog => dialog.id === dialogId)
+    if (!target) throw new MockApiError(404, 'NOT_FOUND', 'Диалог не найден.')
+    const nextDialogs = current.map(dialog => dialog.id === dialogId ? {
+      ...dialog,
+      messages: dialog.messages.map(msg => msg.draft?.id === draftId ? {
+        ...msg, draft: { ...msg.draft, status },
+        applied_rationale: status === 'applied' ? rationale ?? null : msg.applied_rationale,
+      } : msg),
+    } : dialog)
+    const applied = store.appliedDrafts ?? []
+    const appliedDrafts = status === 'applied' && !applied.includes(draftId) ? [...applied, draftId] : applied
+    const saved: DialogStore = { revision: store.revision + 1, dialogs: nextDialogs, appliedDrafts }
+    writeStored(dialogKey(projectId), saved)
+    return saved
+  },
+
+  async reply({ request, projectName, topic, materials, revisions, sprintId, researchPlan, researchAnalysis, canvas, storyMap }: {
+    request: SendMessageRequest
+    projectName: string
+    topic?: Topic
+    materials: MaterialOut[]
+    revisions: DraftOut['base_revisions']
+    sprintId: string | null
+    memberIds?: string[]
+    researchPlan?: ResearchPlanData
+    researchAnalysis?: ResearchAnalysisData
+    canvas?: CanvasData
+    storyMap?: StoryMapData
+  }): Promise<Message> {
+    if (!request.content.trim() || request.content.trim().length > 4000 || (request.material_ids?.length ?? 0) > 20) {
+      throw new MockApiError(422, 'VALIDATION_ERROR', 'Введите от 1 до 4000 символов и прикрепите до 20 материалов.')
+    }
+    const selected = (request.material_ids ?? []).map(code => materials.find(item => item.code === code))
+    if (selected.some(item => !item)) {
+      throw new MockApiError(422, 'SOURCE_NOT_IN_PROJECT', 'Прикреплённый материал не найден в проекте.')
+    }
+    const selectedCriterion = smarterCriteria.find(item => item.id === request.active_field)?.id
+    const reply = await buildMockReply({
+      content: request.content, mode: request.mode, projectName, topic, selectedCriterion,
+      materials: selected.length ? selected.filter((item): item is MaterialOut => Boolean(item)) : materials,
+      materialCodes: request.material_ids ?? [], sprintId, researchPlan, researchAnalysis, canvas, storyMap,
+    })
+    const allowed = new Set((selected.length ? selected : materials).map(item => item?.code))
+    const keep = (codes?: string[]) => codes?.filter(code => allowed.has(code))
+    return {
+      ...reply,
+      cited_source_ids: keep(reply.cited_source_ids),
+      evidence_quotes: reply.evidence_quotes?.filter(quote => allowed.has(quote.source_id)),
+      agent_steps: reply.agent_steps?.map(step => ({ ...step, source_codes: keep(step.source_codes ?? undefined) })),
+      draft: reply.draft ? {
+        ...reply.draft,
+        target_id: reply.draft.target_kind === 'sprint' ? request.target_id ?? null : reply.draft.target_id,
+        base_revisions: revisionsForDraft(reply.draft, revisions),
+        cited_source_ids: keep(reply.draft.cited_source_ids) ?? [],
+      } : reply.draft,
+    }
+  },
+}
+
+function revisionsForDraft(draft: DraftOut, revisions: DraftOut['base_revisions']): DraftOut['base_revisions'] {
+  switch (draft.target_kind) {
+    case 'artifact': return { artifact: revisions[draft.artifact_type] ?? 0 }
+    case 'backlog': return { backlog_version: revisions.backlog_version ?? 0 }
+    case 'sprint': return { backlog_version: revisions.backlog_version ?? 0, sprint: revisions.sprint ?? 0 }
+    case 'team_review': return { team_review: revisions.team_review ?? 0 }
+  }
+}
+
+async function buildMockReply({
+    content,
+    materialCodes,
+    sprintId,
     projectName,
     mode,
     topic,
     selectedCriterion,
     materials = [],
+    researchPlan,
+    researchAnalysis,
+    canvas,
+    storyMap,
   }: {
-    question: Message
+    content: string
+    materialCodes: string[]
+    sprintId: string | null
     projectName: string
     mode: TrainerMode
     topic?: Topic
     selectedCriterion?: CriterionId | null
     materials?: readonly MaterialOut[]
+    researchPlan?: ResearchPlanData
+    researchAnalysis?: ResearchAnalysisData
+    canvas?: CanvasData
+    storyMap?: StoryMapData
   }): Promise<Message> {
-    const text = question.text.toLocaleLowerCase('ru')
+    const text = content.toLocaleLowerCase('ru')
     const id = `msg-${crypto.randomUUID().slice(0, 8)}`
-    const prefixAttachment = question.attachment
-      ? `В деморежиме доступно имя вложения «${question.attachment}». `
-      : ''
+    const prefixAttachment = materialCodes.length ? 'Материалы: ' + materialCodes.join(', ') + '. ' : ''
 
     if (mode === 'research_plan') {
+      const sources = materials.filter(item => item.status === 'conducted').slice(0, 3)
+      const codes = sources.map(item => item.code)
       if (text.includes('участник') || text.includes('выборк')) {
         return {
           id,
@@ -596,7 +647,7 @@ export const trainerApi = {
         id,
         role: 'trainer',
         mode,
-        text: `${prefixAttachment}Уточните, кого вы опрашиваете, что измеряете и какой порог подтвердит гипотезу. Подготовил черновик на основе интервью R02:`,
+        text: `${prefixAttachment}Уточните, кого вы опрашиваете, что измеряете и какой порог подтвердит гипотезу. Подготовил черновик гипотезы.`,
         agent_steps: [
           {
             type: 'tool_call',
@@ -604,7 +655,7 @@ export const trainerApi = {
             label_ru: 'Чтение материалов проекта',
             tool_name: 'get_materials',
             status: 'ok',
-            source_codes: ['R02'],
+            source_codes: codes,
             duration_ms: 28,
           },
           {
@@ -613,19 +664,13 @@ export const trainerApi = {
             label_ru: 'Проверка черновика',
             tool_name: 'validate_draft',
             status: 'ok',
-            source_codes: ['R02'],
+            source_codes: codes,
             duration_ms: 8,
           },
         ],
-        cited_source_ids: ['R02'],
-        evidence_quotes: [
-          {
-            source_id: 'R02',
-            quote:
-              'Проще загрузить выписку в PDF или CSV, чем руками вспоминать все сервисы, если данные не уходят третьим лицам',
-          },
-        ],
-        draft: buildResearchHypothesisDraft(),
+        cited_source_ids: codes,
+        evidence_quotes: sources.map(item => ({ source_id: item.code, quote: item.content.slice(0, 140) })),
+        draft: buildResearchHypothesisDraft(researchPlan?.hypotheses ?? [], codes),
         questions: ['Достаточно ли выборки в 50 студентов для проверки этой гипотезы?'],
         quick_replies: ['Помоги выбрать участников', 'Собери выводы по материалам'],
       }
@@ -637,7 +682,10 @@ export const trainerApi = {
       const quotes: EvidenceQuote[] = conducted
         .slice(0, 2)
         .map(item => ({ source_id: item.code, quote: item.content.slice(0, 140) }))
-      const activeCodes = citedCodes.length ? citedCodes : ['M01', 'R02']
+      if (!citedCodes.length) {
+        return { id, role: 'trainer', mode, text: prefixAttachment + 'Для анализа добавьте проведённые материалы с текстом.' }
+      }
+      const activeCodes = citedCodes
       return {
         id,
         role: 'trainer',
@@ -676,24 +724,13 @@ export const trainerApi = {
           target_label: 'Синтез и анализ исследований',
           summary: `Синтез выводов и вердиктов по источникам ${activeCodes.join(', ')}`,
           patch: {
-            summary:
-              'Проведённые заметки и интервью подтверждают потерю подписок в ленте операций и запрос на приватный разбор выписки.',
-            findings: [
-              {
-                id: 'fnd_01',
-                text: 'Маскировка автосписаний в банковской ленте мешает заметить окончание пробного периода.',
-                cited_source_ids: activeCodes,
-              },
-            ],
-            hypothesis_verdicts: [
-              {
-                hypothesis: 'Студенты готовы предоставить банковскую выписку для поиска подписок.',
-                verdict: 'confirmed',
-                evidence: `Подтверждено в материалах ${activeCodes.join(', ')} при условии прозрачной приватности.`,
-              },
-            ],
-            next_actions: ['Завершить опрос R03 для количественной проверки доли пользователей'],
-          },
+            summary: 'Материалы для анализа: ' + conducted.slice(0, 3).map(item => item.title).join(', '),
+            findings: conducted.slice(0, 3).map((item, index) => ({
+              id: 'fnd_0' + (index + 1), text: item.content.slice(0, 400), cited_source_ids: [item.code],
+            })),
+            hypothesis_verdicts: researchAnalysis?.hypothesis_verdicts ?? [],
+            next_actions: ['Сопоставить наблюдения с гипотезами плана исследования'],
+          } as unknown as DraftOut['patch'],
           base_revisions: { research_analysis: 1 },
           cited_source_ids: activeCodes,
         },
@@ -784,11 +821,30 @@ export const trainerApi = {
     }
 
     if (mode === 'canvas') {
+      const canvasSources = materials.filter(item => item.status === 'conducted').slice(0, 2).map(item => item.code)
+      const existingUvp = canvas?.uvp ?? []
+      if (existingUvp.length >= 50) {
+        return {
+          id,
+          role: 'trainer',
+          mode,
+          text: `${prefixAttachment}В блоке УЦП уже достигнут максимум 50 карточек. Освободите слот или уточните существующие карточки, чтобы добавить новую формулировку.`,
+          cited_source_ids: canvasSources,
+          questions: ['Какую из существующих карточек УЦП стоит объединить или убрать?'],
+          quick_replies: ['Уточни каналы привлечения', 'Перейти к User Story Map'],
+        }
+      }
+      const newCard = {
+        id: `canvas-uvp-${crypto.randomUUID().slice(0, 6)}`,
+        text: 'Все активные подписки и ближайшие списания из PDF/CSV за 60 секунд без доступа к карте',
+      }
       return {
         id,
         role: 'trainer',
         mode,
-        text: `${prefixAttachment}Собрал предложение для блока УЦП (UVP) Lean Canvas с опорой на интервью R02:`,
+        text: canvasSources.length
+          ? `${prefixAttachment}Собрал предложение для блока УЦП (UVP) Lean Canvas с опорой на ${canvasSources.join(', ')}:`
+          : `${prefixAttachment}Собрал предложение для блока УЦП (UVP) Lean Canvas с фокусом на скорость и приватность:`,
         agent_steps: [
           {
             type: 'tool_call',
@@ -799,7 +855,7 @@ export const trainerApi = {
             duration_ms: 16,
           },
         ],
-        cited_source_ids: ['R02'],
+        cited_source_ids: canvasSources,
         draft: {
           id: `draft-canvas-${crypto.randomUUID().slice(0, 8)}`,
           status: 'pending',
@@ -811,15 +867,10 @@ export const trainerApi = {
           target_label: 'Уникальное ценностное предложение',
           summary: 'Дополнить блок УЦП фокусом на скорость и приватность',
           patch: {
-            uvp: [
-              {
-                id: `canvas-uvp-${crypto.randomUUID().slice(0, 6)}`,
-                text: 'Все активные подписки и ближайшие списания из PDF/CSV за 60 секунд без доступа к карте',
-              },
-            ],
-          },
+            uvp: [...existingUvp, newCard],
+          } as unknown as DraftOut['patch'],
           base_revisions: { canvas: 1 },
-          cited_source_ids: ['R02'],
+          cited_source_ids: canvasSources,
         },
         questions: ['Какое нечестное преимущество удержит пользователей от ухода к таблице?'],
         quick_replies: ['Уточни каналы привлечения', 'Перейти к User Story Map'],
@@ -827,6 +878,42 @@ export const trainerApi = {
     }
 
     if (mode === 'story_map') {
+      const existingRoles = storyMap?.roles ?? []
+      const existingNodes = existingRoles.reduce(
+        (sum, role) => sum + 1 + role.goals.reduce((goalSum, goal) => goalSum + 1 + goal.tasks.length, 0),
+        0,
+      )
+      if (existingRoles.length >= 20 || existingNodes + 3 > 500) {
+        return {
+          id,
+          role: 'trainer',
+          mode,
+          text: `${prefixAttachment}Достигнут лимит User Story Map (до 20 ролей и до 500 узлов). Упростите дерево, чтобы добавить новую роль без потери существующих данных.`,
+          questions: ['Какую ветку USM можно объединить перед добавлением нового сценария?'],
+          quick_replies: ['Сформируй задачи в бэклог'],
+        }
+      }
+      const roleUid = crypto.randomUUID().slice(0, 6)
+      const newRole = {
+        id: `usm-role-${roleUid}`,
+        name: 'Студент с регулярными подписками',
+        goals: [
+          {
+            id: `usm-goal-${roleUid}`,
+            title: 'Найти забытые автосписания',
+            tasks: [
+              {
+                id: `usm-task-${roleUid}`,
+                title: 'Загрузить выписку PDF/CSV',
+                short_description: 'Безопасный импорт операций за месяц',
+                description:
+                  'Пользователь выбирает файл выписки, видит пояснение о локальной обработке и запускает поиск подписок.',
+                expected_result: 'Через ≤ 1 мин отображён список найденных подписок.',
+              },
+            ],
+          },
+        ],
+      }
       return {
         id,
         role: 'trainer',
@@ -853,29 +940,8 @@ export const trainerApi = {
           target_label: 'Сценарий «Импорт и контроль выписки»',
           summary: 'Добавить роль «Студент с подписками» и задачу импорта CSV/PDF',
           patch: {
-            roles: [
-              {
-                id: 'usm-role-demo',
-                name: 'Студент с регулярными подписками',
-                goals: [
-                  {
-                    id: 'usm-goal-demo',
-                    title: 'Найти забытые автосписания',
-                    tasks: [
-                      {
-                        id: 'usm-task-demo',
-                        title: 'Загрузить выписку PDF/CSV',
-                        short_description: 'Безопасный импорт операций за месяц',
-                        description:
-                          'Пользователь выбирает файл выписки, видит пояснение о локальной обработке и запускает поиск подписок.',
-                        expected_result: 'Через ≤ 1 мин отображён список найденных подписок.',
-                      },
-                    ],
-                  },
-                ],
-              },
-            ],
-          },
+            roles: [...existingRoles, newRole],
+          } as unknown as DraftOut['patch'],
           base_revisions: { story_map: 1 },
           cited_source_ids: [],
         },
@@ -885,6 +951,7 @@ export const trainerApi = {
     }
 
     if (mode === 'backlog') {
+      const backlogSources = materials.filter(item => item.status === 'conducted').slice(0, 2).map(item => item.code)
       return {
         id,
         role: 'trainer',
@@ -908,19 +975,20 @@ export const trainerApi = {
             duration_ms: 10,
           },
         ],
-        cited_source_ids: ['M01', 'R02'],
-        draft: buildBacklogDraft(),
+        cited_source_ids: backlogSources,
+        draft: buildBacklogDraft(backlogSources),
         questions: ['Готовы ли критерии приёмки парсера к делегированию ИИ-агенту?'],
         quick_replies: ['Спланировать первый спринт', 'Проверить оценки часов'],
       }
     }
 
     if (mode === 'sprint') {
+      const sprintSources = materials.filter(item => item.status === 'conducted').slice(0, 1).map(item => item.code)
       return {
         id,
         role: 'trainer',
         mode,
-        text: `${prefixAttachment}Подготовил сбалансированный черновик спринта с учётом доступности команды и 8 часов резерва:`,
+        text: `${prefixAttachment}Подготовил сбалансированный черновик спринта с учётом доступности команды:`,
         agent_steps: [
           {
             type: 'tool_call',
@@ -939,7 +1007,7 @@ export const trainerApi = {
             duration_ms: 9,
           },
         ],
-        cited_source_ids: ['R02'],
+        cited_source_ids: sprintSources,
         draft: buildSprintDraft(),
         questions: ['Все ли участники подтвердили свои доступные часы на эту неделю?'],
         quick_replies: ['Подготовить повестку Retro'],
@@ -962,7 +1030,7 @@ export const trainerApi = {
             duration_ms: 19,
           },
         ],
-        draft: buildTeamReviewDraft(),
+        draft: buildTeamReviewDraft(sprintId),
         questions: ['Кто возьмёт на контроль проверку улучшений до конца недели?'],
         quick_replies: ['Сформировать заметку Demo', 'Вернуться к спринту'],
       }
@@ -984,5 +1052,4 @@ export const trainerApi = {
       questions: ['Какой этап PDLC разберём первым?'],
       quick_replies: ['Сформулировать ИКР', 'Посмотреть маршрут'],
     }
-  },
 }

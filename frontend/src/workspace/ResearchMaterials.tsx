@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react'
-import { pythonJsonByteLength } from '../api/mockCanvas'
+import { pythonJsonByteLength } from '../api/mockStorage'
 import {
   HYPOTHESIS_VERDICT_LABELS,
   MATERIAL_KIND_LABELS,
@@ -7,11 +7,13 @@ import {
   MAX_ANALYSIS_ITEMS,
   MAX_ARTIFACT_JSON_BYTES,
   MAX_MATERIAL_CONTENT,
-  nextMaterialCode,
 } from '../api/mockResearchMaterials'
+import { errorMessage } from '../api/mockStorage'
 import type { Hypothesis } from '../api/mockResearch'
 import type {
   HypothesisVerdict,
+  MaterialCreate,
+  MaterialUpdate,
   MaterialKind,
   MaterialOut,
   MaterialStatus,
@@ -57,22 +59,49 @@ function toDraft(item: MaterialOut): MaterialDraft {
   }
 }
 
+export function materialPayload(draft: MaterialDraft, original?: MaterialOut): MaterialCreate & MaterialUpdate {
+  const nextTitle = draft.title.trim()
+  const nextPlanRef = draft.plan_action_ref.trim() || null
+  if (!original) {
+    const created: MaterialCreate & MaterialUpdate = {
+      title: nextTitle, kind: draft.kind, status: draft.status,
+      plan_action_ref: nextPlanRef, content: draft.content,
+    }
+    if (draft.status === 'conducted') {
+      created.conducted_at = draft.conducted_at ? draft.conducted_at + 'T12:00:00Z' : new Date().toISOString()
+    }
+    return created
+  }
+
+  const patch: MaterialUpdate = {}
+  if (nextTitle !== original.title) patch.title = nextTitle
+  if (draft.kind !== original.kind) patch.kind = draft.kind
+  if (draft.status !== original.status) patch.status = draft.status
+  if (nextPlanRef !== (original.plan_action_ref ?? null)) patch.plan_action_ref = nextPlanRef
+  if (draft.content !== original.content) patch.content = draft.content
+  if (original.status !== draft.status || (original.conducted_at ?? '').slice(0, 10) !== draft.conducted_at) {
+    patch.conducted_at = draft.status === 'conducted'
+      ? draft.conducted_at ? draft.conducted_at + 'T12:00:00Z' : new Date().toISOString()
+      : null
+  }
+  return patch as MaterialCreate & MaterialUpdate
+}
+
 function nextFindingId(analysis: ResearchAnalysisData): string {
   let maxNumber = 0
   for (const item of analysis.findings) {
-    const match = /^fnd_(\d+)$/.exec(item.id)
+    const match = /^fnd_(\d{1,12})$/.exec(item.id)
     if (match) {
       const num = Number(match[1])
-      if (Number.isFinite(num) && num > maxNumber) maxNumber = num
+      if (Number.isSafeInteger(num) && num > maxNumber) maxNumber = num
     }
   }
-  let candidate = `fnd_${String(maxNumber + 1).padStart(2, '0')}`
   const existing = new Set(analysis.findings.map(item => item.id))
-  while (existing.has(candidate)) {
-    maxNumber += 1
-    candidate = `fnd_${String(maxNumber + 1).padStart(2, '0')}`
+  for (let offset = 1; offset <= 100; offset++) {
+    const candidate = `fnd_${String(maxNumber + offset).padStart(2, '0')}`
+    if (!existing.has(candidate)) return candidate
   }
-  return candidate
+  return `fnd_${crypto.randomUUID().slice(0, 8)}`
 }
 
 function formatDateRu(iso: string | null): string {
@@ -84,19 +113,17 @@ function formatDateRu(iso: string | null): string {
 
 export function ResearchMaterialsView({
   materials,
-  onChange,
-  error,
+  onSave,
 }: {
   materials: MaterialOut[]
-  onChange: (next: MaterialOut[]) => void
-  error?: boolean
+  onSave: (id: string | null, payload: MaterialCreate & MaterialUpdate) => Promise<void>
 }) {
   const [kindFilter, setKindFilter] = useState<MaterialKind | ''>('')
   const [statusFilter, setStatusFilter] = useState<MaterialStatus | ''>('')
   const [draft, setDraft] = useState<MaterialDraft | null>(null)
   const [formError, setFormError] = useState('')
   const [errorField, setErrorField] = useState<'title' | 'content' | null>(null)
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
   const titleInputRef = useRef<HTMLInputElement>(null)
   const contentInputRef = useRef<HTMLTextAreaElement>(null)
 
@@ -106,9 +133,9 @@ export function ResearchMaterialsView({
     return true
   })
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!draft) return
+    if (!draft || saving) return
     const title = draft.title.trim()
     if (!title) {
       setFormError('Укажите название материала.')
@@ -123,51 +150,19 @@ export function ResearchMaterialsView({
       return
     }
 
-    const nowIso = new Date().toISOString()
-    const conductedAt =
-      draft.status === 'conducted'
-        ? draft.conducted_at
-          ? `${draft.conducted_at}T12:00:00Z`
-          : nowIso
-        : null
-    const planRef = draft.plan_action_ref.trim() || null
-
-    if (draft.id) {
-      onChange(
-        materials.map(item =>
-          item.id === draft.id
-            ? {
-                ...item,
-                title,
-                kind: draft.kind,
-                status: draft.status,
-                conducted_at: conductedAt,
-                plan_action_ref: planRef,
-                content: draft.content,
-              }
-            : item,
-        ),
-      )
-    } else {
-      const created: MaterialOut = {
-        id: `mat-${crypto.randomUUID().slice(0, 8)}`,
-        project_id: materials[0]?.project_id ?? 'demo-project',
-        code: nextMaterialCode(materials, draft.kind),
-        title,
-        kind: draft.kind,
-        status: draft.status,
-        conducted_at: conductedAt,
-        plan_action_ref: planRef,
-        created_by: null,
-        content: draft.content,
-        created_at: nowIso,
-      }
-      onChange([...materials, created])
-    }
-
+    const original = materials.find(item => item.id === draft.id)
+    const payload = materialPayload(draft, original)
+    setSaving(true)
     setFormError('')
-    setErrorField(null)
-    setDraft(null)
+    try {
+      await onSave(draft.id, payload)
+      setErrorField(null)
+      setDraft(null)
+    } catch (error) {
+      setFormError(errorMessage(error, 'Не удалось сохранить материал.'))
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
@@ -204,10 +199,11 @@ export function ResearchMaterialsView({
         <button
           type="button"
           className="research-flow-primary"
+          disabled={saving}
           onClick={() => {
             setFormError('')
             setErrorField(null)
-            setConfirmDeleteId(null)
+
             setDraft(emptyMaterialDraft())
           }}
         >
@@ -224,6 +220,7 @@ export function ResearchMaterialsView({
             <IconButton
               icon="close"
               label="Отменить редактирование материала"
+              disabled={saving}
               onClick={() => {
                 setFormError('')
                 setErrorField(null)
@@ -356,6 +353,7 @@ export function ResearchMaterialsView({
             <button
               type="button"
               className="research-flow-ghost"
+              disabled={saving}
               onClick={() => {
                 setFormError('')
                 setErrorField(null)
@@ -364,7 +362,7 @@ export function ResearchMaterialsView({
             >
               Отмена
             </button>
-            <button type="submit" className="research-flow-primary">
+            <button type="submit" disabled={saving} className="research-flow-primary">
               {draft.id ? 'Сохранить материал' : 'Создать материал'}
             </button>
           </div>
@@ -411,58 +409,22 @@ export function ResearchMaterialsView({
               <div className="research-material-actions">
                 <button
                   type="button"
-                  className="research-flow-ghost"
+                  className="research-flow-ghost" disabled={saving}
                   onClick={() => {
                     setFormError('')
                     setErrorField(null)
-                    setConfirmDeleteId(null)
+
                     setDraft(toDraft(item))
                   }}
                 >
                   Редактировать
                 </button>
-                {confirmDeleteId === item.id ? (
-                  <>
-                    <button
-                      type="button"
-                      className="research-flow-ghost research-flow-ghost--danger"
-                      aria-label={`Подтвердить удаление материала ${item.code}`}
-                      onClick={() => {
-                        setConfirmDeleteId(null)
-                        if (draft?.id === item.id) setDraft(null)
-                        onChange(materials.filter(entry => entry.id !== item.id))
-                      }}
-                    >
-                      Да
-                    </button>
-                    <button
-                      type="button"
-                      className="research-flow-ghost"
-                      onClick={() => setConfirmDeleteId(null)}
-                    >
-                      Нет
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    className="research-flow-ghost research-flow-ghost--danger"
-                    onClick={() => setConfirmDeleteId(item.id)}
-                  >
-                    Удалить
-                  </button>
-                )}
               </div>
             </li>
           ))}
         </ul>
       )}
 
-      {error && (
-        <p className="field-error" role="alert">
-          Не удалось сохранить материалы в этом браузере.
-        </p>
-      )}
     </div>
   )
 }
@@ -478,7 +440,7 @@ export function ResearchAnalysisView({
   materials: MaterialOut[]
   planHypotheses: Hypothesis[]
   onChange: (next: ResearchAnalysisData) => void
-  error?: boolean
+  error?: string
 }) {
   const [sizeError, setSizeError] = useState('')
   const availableCodes = materials.map(item => item.code)
@@ -498,6 +460,7 @@ export function ResearchAnalysisView({
       findings: analysis.findings.map(item => {
         if (item.id !== findingId) return item
         const exists = item.cited_source_ids.includes(code)
+        if (!exists && item.cited_source_ids.length >= 20) return item
         return {
           ...item,
           cited_source_ids: exists
@@ -614,10 +577,12 @@ export function ResearchAnalysisView({
                     ) : (
                       allCodes.map(code => {
                         const selected = finding.cited_source_ids.includes(code)
+                        const atSourceLimit = !selected && finding.cited_source_ids.length >= 20
                         return (
                           <button
                             key={code}
                             type="button"
+                            disabled={atSourceLimit}
                             className={
                               selected
                                 ? 'research-source-chip research-source-chip--active'
@@ -626,7 +591,7 @@ export function ResearchAnalysisView({
                             aria-pressed={selected}
                             onClick={() => toggleCitation(finding.id, code)}
                           >
-                            {code}
+                            {code}{!availableCodes.includes(code) && ' (источник не найден)'}
                           </button>
                         )
                       })
@@ -799,7 +764,7 @@ export function ResearchAnalysisView({
       )}
       {error && (
         <p className="field-error" role="alert">
-          Не удалось сохранить анализ исследования в этом браузере.
+          {error}
         </p>
       )}
     </div>

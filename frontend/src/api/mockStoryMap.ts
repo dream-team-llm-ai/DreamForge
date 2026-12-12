@@ -1,3 +1,4 @@
+import { artifactApi } from './mockArtifact'
 import type { StoryMapData, UsmGoal, UsmRole, UsmTask } from './types'
 
 export const MAX_STORY_MAP_NODES = 500
@@ -107,22 +108,5 @@ export function createDemoStoryMap(): StoryMapData {
   }
 }
 
-function storageKey(email: string): string {
-  return `dreamforge.story_map.v1:${email.trim().toLowerCase()}`
-}
 
-export const storyMapApi = {
-  read(email: string): StoryMapData {
-    try {
-      const saved = JSON.parse(localStorage.getItem(storageKey(email)) ?? 'null') as unknown
-      if (isValidStoryMapData(saved)) return saved
-    } catch {
-      // Возвращаем демо-карту, если localStorage недоступен или данные невалидны.
-    }
-    return createDemoStoryMap()
-  },
-
-  save(email: string, value: StoryMapData): void {
-    localStorage.setItem(storageKey(email), JSON.stringify(value))
-  },
-}
+export const storyMapApi = artifactApi('story_map')

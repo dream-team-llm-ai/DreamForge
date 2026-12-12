@@ -162,16 +162,11 @@
 
 .team-reviews-meta-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: end;
   gap: 8px;
 }
 
-.team-reviews-delete-cell {
-  display: flex;
-  align-items: center;
-  height: 36px;
-}
 
 .team-reviews-sections {
   display: grid;
@@ -255,9 +250,6 @@
     grid-template-columns: 1fr;
   }
 
-  .team-reviews-delete-cell {
-    height: auto;
-  }
 
   .team-reviews-add-line {
     flex-direction: column;

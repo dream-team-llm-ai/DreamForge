@@ -245,12 +245,6 @@
   transform: scale(0.97);
 }
 
-.team-owner-lock {
-  flex: none;
-  color: var(--muted);
-  font-size: 11.5px;
-  white-space: nowrap;
-}
 
 .team-limit-notice {
   margin: 0;

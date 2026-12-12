@@ -330,3 +330,22 @@
 .trainer-dismiss:active:enabled {
   transform: scale(0.97);
 }
+
+.trainer-material-select {
+  max-width: min(100%, 136px);
+  flex: 0 1 auto;
+  height: 28px;
+  padding: 0 6px;
+  font: inherit;
+  font-size: 12px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.trainer-character-count {
+  display: block;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

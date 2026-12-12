@@ -1,3 +1,4 @@
+import { errorMessage, MockApiError } from '../api/mockStorage'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   BACKLOG_EXECUTOR_LABELS,
@@ -13,6 +14,9 @@ import {
 import type {
   BacklogExecutor,
   BacklogItemOut,
+  BacklogItemCreate,
+  BacklogItemUpdate,
+  BacklogReorderRequest,
   BacklogItemType,
   BacklogPriority,
   BacklogStatus,
@@ -105,15 +109,23 @@ function parseStoryPoints(raw: string): { ok: true; value: number | null } | { o
 export function Backlog({
   items,
   members,
-  onChange,
+  onCreate,
+  onUpdate,
+  onDelete,
+  onReorder,
+  backlogVersion,
   onSelectItem,
   error,
 }: {
   items: BacklogItemOut[]
   members: ProjectMemberOut[]
-  onChange: (next: BacklogItemOut[]) => void
+  onCreate: (data: BacklogItemCreate) => Promise<BacklogItemOut>
+  onUpdate: (id: string, data: BacklogItemUpdate) => Promise<BacklogItemOut>
+  onDelete: (id: string) => Promise<void>
+  onReorder: (request: BacklogReorderRequest) => Promise<void>
+  backlogVersion: number
   onSelectItem?: (id: string | null) => void
-  error?: boolean
+  error?: string
 }) {
   const [filters, setFilters] = useState<BacklogFilters>(DEFAULT_BACKLOG_FILTERS)
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -121,6 +133,18 @@ export function Backlog({
   const [editingItem, setEditingItem] = useState<BacklogItemOut | 'new' | null>(null)
   const [form, setForm] = useState<BacklogFormState>(() => toFormState())
   const [formError, setFormError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const copyTimerRef = useRef<number | null>(null)
+  const mountedRef = useRef(true)
+  const saveLock = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+    }
+  }, [])
   const [briefItem, setBriefItem] = useState<BacklogItemOut | null>(null)
   const [copiedBrief, setCopiedBrief] = useState(false)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
@@ -179,22 +203,24 @@ export function Backlog({
     setEditingItem(item)
   }
 
-  function handleDelete(id: string) {
+  async function handleDelete(id: string) {
     if (confirmDeleteId !== id) {
       setConfirmDeleteId(id)
       return
     }
-    const next = items
-      .filter(item => item.id !== id)
-      .map((item, position) => (item.position === position ? item : { ...item, position }))
-    onChange(next)
+    try {
+      await onDelete(id)
+    } catch {
+      return
+    }
     setConfirmDeleteId(null)
     if (selectedId === id) selectRow(null)
     if (briefItem?.id === id) setBriefItem(null)
   }
 
-  function handleSaveForm(event: FormEvent) {
+  async function handleSaveForm(event: FormEvent) {
     event.preventDefault()
+    if (!editingItem || saveLock.current) return
     const cleanTitle = form.title.trim()
     if (!cleanTitle) {
       setFormError('Введите название задачи')
@@ -223,56 +249,42 @@ export function Backlog({
       setFormError(`Каждый критерий приёмки не должен превышать ${MAX_BACKLOG_CRITERION_LEN} символов.`)
       return
     }
-    const now = new Date().toISOString()
-
-    if (editingItem === 'new') {
-      const created: BacklogItemOut = {
-        id: crypto.randomUUID(),
-        project_id: items[0]?.project_id ?? 'demo-project',
-        title: cleanTitle,
-        item_type: form.item_type,
-        priority: form.priority,
-        status: form.status,
-        epic: form.epic.trim().slice(0, MAX_BACKLOG_EPIC),
-        assignee_user_id: form.assignee_user_id || null,
-        executor: form.executor,
-        executor_reason: form.executor_reason.trim().slice(0, MAX_BACKLOG_REASON),
-        estimate_hours: hoursParsed.value,
-        story_points: spParsed.value,
-        acceptance_criteria: cleanCriteria,
-        position: items.length,
-        version: 1,
-        created_at: now,
-        updated_at: now,
-      }
-      onChange([...items, created])
-      selectRow(created.id)
-    } else if (editingItem) {
-      const next = items.map(item =>
-        item.id === editingItem.id
-          ? {
-              ...item,
-              title: cleanTitle,
-              item_type: form.item_type,
-              priority: form.priority,
-              status: form.status,
-              epic: form.epic.trim().slice(0, MAX_BACKLOG_EPIC),
-              assignee_user_id: form.assignee_user_id || null,
-              executor: form.executor,
-              executor_reason: form.executor_reason.trim().slice(0, MAX_BACKLOG_REASON),
-              estimate_hours: hoursParsed.value,
-              story_points: spParsed.value,
-              acceptance_criteria: cleanCriteria,
-              version: item.version + 1,
-              updated_at: now,
-            }
-          : item,
-      )
-      onChange(next)
-    }
-
-    setEditingItem(null)
+    saveLock.current = true
+    setSaving(true)
     setFormError('')
+    try {
+      const current = editingItem === 'new' ? null : items.find(item => item.id === editingItem.id)
+      if (editingItem !== 'new' && (!current || current.version !== editingItem.version)) {
+        throw new MockApiError(409, 'BACKLOG_VERSION_CONFLICT', 'Задача изменилась после открытия формы.')
+      }
+      const payload: BacklogItemCreate = {
+        title: cleanTitle, item_type: form.item_type, priority: form.priority, status: form.status,
+        epic: form.epic.trim().slice(0, MAX_BACKLOG_EPIC), assignee_user_id: form.assignee_user_id || null,
+        executor: form.executor, executor_reason: form.executor_reason.trim().slice(0, MAX_BACKLOG_REASON),
+        estimate_hours: hoursParsed.value, story_points: spParsed.value, acceptance_criteria: cleanCriteria,
+      }
+      const saved = current
+        ? await onUpdate(current.id, { ...payload, expected_version: current.version })
+        : await onCreate(payload)
+      selectRow(saved.id)
+      setEditingItem(null)
+    } catch (error) {
+      setFormError(errorMessage(error, 'Не удалось сохранить задачу.'))
+    } finally {
+      saveLock.current = false
+      setSaving(false)
+    }
+  }
+
+  async function moveItem(itemId: string, targetIndex: number) {
+    try {
+      const order = reorderBacklogItems(items, itemId, targetIndex)
+      const index = order.findIndex(item => item.id === itemId)
+      if (index < 0) return
+      await onReorder({ item_id: itemId, after_item_id: order[index - 1]?.id ?? null, backlog_version: backlogVersion })
+    } catch {
+      // Ошибка сохранения отображается рядом с бэклогом.
+    }
   }
 
   function moveRelative(itemId: string, direction: -1 | 1) {
@@ -281,16 +293,24 @@ export function Backlog({
     if (!neighbor) return
     const targetIndex = items.findIndex(item => item.id === neighbor.id)
     if (targetIndex === -1) return
-    onChange(reorderBacklogItems(items, itemId, targetIndex))
+    void moveItem(itemId, targetIndex)
   }
 
   async function handleCopyBrief(markdown: string) {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = null
+    }
     try {
       await navigator.clipboard.writeText(markdown)
+      if (!mountedRef.current) return
       setCopiedBrief(true)
-      window.setTimeout(() => setCopiedBrief(false), 1800)
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null
+        if (mountedRef.current) setCopiedBrief(false)
+      }, 1800)
     } catch {
-      setCopiedBrief(false)
+      if (mountedRef.current) setCopiedBrief(false)
     }
   }
 
@@ -472,7 +492,7 @@ export function Backlog({
                         const sourceId = event.dataTransfer.getData(BACKLOG_TRANSFER)
                         if (!sourceId || sourceId === item.id || targetFullIndex === -1) return
                         event.preventDefault()
-                        onChange(reorderBacklogItems(items, sourceId, targetFullIndex))
+                        void moveItem(sourceId, targetFullIndex)
                         setDraggedId(null)
                       }}
                     >
@@ -608,7 +628,7 @@ export function Backlog({
 
       {error && (
         <p className="field-error" role="alert">
-          Не удалось сохранить бэклог в этом браузере.
+          {error}
         </p>
       )}
 
@@ -618,10 +638,10 @@ export function Backlog({
         aria-labelledby="backlog-modal-title"
         onCancel={event => {
           event.preventDefault()
-          setEditingItem(null)
+          if (!saving) setEditingItem(null)
         }}
         onClick={event => {
-          if (event.target === event.currentTarget) setEditingItem(null)
+          if (!saving && event.target === event.currentTarget) setEditingItem(null)
         }}
       >
         {editingItem !== null && (
@@ -630,7 +650,7 @@ export function Backlog({
               <h2 id="backlog-modal-title">
                 {editingItem === 'new' ? 'Новая задача бэклога' : 'Редактирование задачи'}
               </h2>
-              <IconButton icon="close" label="Закрыть окно" onClick={() => setEditingItem(null)} />
+              <IconButton icon="close" label="Закрыть окно" disabled={saving} onClick={() => setEditingItem(null)} />
             </div>
 
             <div className="backlog-form-grid">
@@ -835,10 +855,10 @@ export function Backlog({
             )}
 
             <div className="backlog-modal-actions">
-              <button type="button" className="backlog-ghost-btn" onClick={() => setEditingItem(null)}>
+              <button type="button" className="backlog-ghost-btn" disabled={saving} onClick={() => setEditingItem(null)}>
                 Отмена
               </button>
-              <button type="submit" className="backlog-primary-btn">
+              <button type="submit" className="backlog-primary-btn" disabled={saving}>
                 {editingItem === 'new' ? 'Создать задачу' : 'Сохранить'}
               </button>
             </div>

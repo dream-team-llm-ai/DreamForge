@@ -18,14 +18,14 @@ const initialDraft: OnboardingDraft = {
   completed: false,
 }
 
-function onboardingKey(email: string) {
-  return `dreamforge.onboarding.v1:${email.trim().toLowerCase()}`
+function onboardingKey(projectId: string) {
+  return `dreamforge.onboarding.v1:${projectId}`
 }
 
 export const onboardingApi = {
-  readDraft(email: string): OnboardingDraft {
+  readDraft(projectId: string): OnboardingDraft {
     try {
-      const saved = JSON.parse(localStorage.getItem(onboardingKey(email)) ?? 'null')
+      const saved = JSON.parse(localStorage.getItem(onboardingKey(projectId)) ?? 'null')
       if (!saved) return { ...initialDraft }
 
       return {
@@ -41,7 +41,8 @@ export const onboardingApi = {
     }
   },
 
-  saveDraft(email: string, draft: OnboardingDraft) {
-    localStorage.setItem(onboardingKey(email), JSON.stringify(draft))
+  async saveDraft(projectId: string, draft: OnboardingDraft) {
+    localStorage.setItem(onboardingKey(projectId), JSON.stringify(draft))
+    return draft
   },
 }

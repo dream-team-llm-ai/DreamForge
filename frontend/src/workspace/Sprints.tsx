@@ -4,7 +4,6 @@ import {
   SPRINT_STATUS_LABELS,
   canStartSprint,
   computeSprintCapacity,
-  createSprintDraft,
 } from '../api/mockSprints'
 import type {
   BacklogExecutor,
@@ -42,6 +41,7 @@ export function Sprints({
   members,
   onSelectSprint,
   onChangeSprints,
+  onCreateSprint,
   error,
   activeTab = 'plan',
   onTabChange,
@@ -55,14 +55,16 @@ export function Sprints({
   members: ProjectMemberOut[]
   onSelectSprint: (id: string) => void
   onChangeSprints: (next: SprintDetailOut[]) => void
-  error?: boolean
+  onCreateSprint: () => Promise<void>
+  error?: string
   activeTab?: SprintsSubtab
   onTabChange?: (tab: SprintsSubtab) => void
   reviews?: TeamReviewOut[]
-  onChangeReviews?: (next: TeamReviewOut[]) => void
-  reviewsError?: boolean
+  onChangeReviews?: (next: TeamReviewOut, optimistic?: boolean) => Promise<TeamReviewOut>
+  reviewsError?: string
 }) {
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [creating, setCreating] = useState(false)
   const [actionError, setActionError] = useState('')
   const [confirmComplete, setConfirmComplete] = useState(false)
   const [draftPlanRow, setDraftPlanRow] = useState<ImplementationPlanItem | null>(null)
@@ -140,17 +142,22 @@ export function Sprints({
     )
   }
 
-  function handleCreateSprint() {
-    const maxNumber = sprints.reduce((max, sprint) => Math.max(max, sprint.number), 0)
-    const created = createSprintDraft(maxNumber + 1, members)
-    onChangeSprints([...sprints, created])
-    onSelectSprint(created.id)
-    setPickerOpen(false)
-    setConfirmComplete(false)
-    setActionError('')
-    setDraftPlanRow(null)
-    setPlanError('')
-    setDraftValues({})
+  async function handleCreateSprint() {
+    if (creating) return
+    setCreating(true)
+    try {
+      await onCreateSprint()
+      setPickerOpen(false)
+      setConfirmComplete(false)
+      setActionError('')
+      setDraftPlanRow(null)
+      setPlanError('')
+      setDraftValues({})
+    } catch {
+      // Ошибка сохранения отображается в разделе спринтов.
+    } finally {
+      setCreating(false)
+    }
   }
 
   if (!currentSprint) {
@@ -160,11 +167,12 @@ export function Sprints({
           <h1>Планирование спринта</h1>
           <div className="sprints-header-controls">
             {subtabsBar}
-            <button type="button" className="sprints-primary-btn" onClick={handleCreateSprint}>
+            <button type="button" className="sprints-primary-btn" disabled={creating} onClick={handleCreateSprint}>
               + Новый спринт
             </button>
           </div>
         </header>
+        {error && <p className="field-error" role="alert">{error}</p>}
         <p className="sprints-empty-tasks">Спринтов пока нет. Создайте первый спринт для планирования.</p>
       </div>
     )
@@ -224,8 +232,6 @@ export function Sprints({
         ...updated,
         capacity_limit: summary.capacity_limit,
         capacity_summary: summary,
-        version: sprint.version + 1,
-        updated_at: new Date().toISOString(),
       }
     })
     if (rejectedReason) {
@@ -444,7 +450,7 @@ export function Sprints({
             {SPRINT_STATUS_LABELS[currentSprint.status]}
           </span>
 
-          <button type="button" className="sprints-secondary-btn" onClick={handleCreateSprint}>
+          <button type="button" className="sprints-secondary-btn" disabled={creating} onClick={handleCreateSprint}>
             + Новый спринт
           </button>
 
@@ -1159,7 +1165,7 @@ export function Sprints({
 
       {error && (
         <p className="field-error" role="alert">
-          Не удалось сохранить спринты в этом браузере.
+          {error}
         </p>
       )}
     </div>

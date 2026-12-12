@@ -2,7 +2,9 @@ import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from 'react
 import brandIcon from '../registration-brand.svg'
 import headerBrandIcon from '../project-brand.svg'
 import backIcon from '../project-back.svg'
+import { AccountMenu } from './AccountMenu'
 import type { Profile } from './api/mockAccount'
+import type { AuthTokenResponse } from './api/types'
 
 function Brand({ compact = false }: { compact?: boolean }) {
   return (
@@ -21,30 +23,35 @@ export function PrimaryButton(props: ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button {...props} className="primary-button" />
 }
 
-function ProfileBadge({ profile }: { profile: Profile }) {
-  return (
-    <div className="project-profile">
-      <span className="project-avatar" aria-hidden="true">{Array.from(profile.name)[0]?.toLocaleUpperCase('ru')}</span>
-      <span className="project-user" title={profile.name}>{profile.name}</span>
-    </div>
-  )
-}
-
-export function AppHeader({ profile, workspace = false, onProjects, onLogout }: {
+export function AppHeader({
+  profile,
+  workspace = false,
+  onProjects,
+  onLogout,
+  onProfileChange,
+  onAccountDeleted,
+}: {
   profile?: Profile
-  workspace?: boolean
+  workspace?: ReactNode
   onProjects?: () => void
   onLogout?: () => void
+  onProfileChange?: (next: AuthTokenResponse) => void
+  onAccountDeleted?: () => void
 }) {
   if (!profile) return <header className="account-header"><Brand /></header>
 
   return (
     <header className={workspace ? 'project-header project-header--workspace' : 'project-header'}>
       {!workspace && <Brand compact />}
+      {typeof workspace !== 'boolean' && workspace}
       <div className="project-header-actions">
-        {onProjects && <button type="button" className="header-action" onClick={onProjects}>Проекты</button>}
-        <ProfileBadge profile={profile} />
-        {onLogout && <button type="button" className="header-action" onClick={onLogout}>Выйти</button>}
+        <AccountMenu
+          profile={profile}
+          onProjects={onProjects}
+          onLogout={onLogout}
+          onProfileChange={onProfileChange}
+          onAccountDeleted={onAccountDeleted}
+        />
       </div>
     </header>
   )

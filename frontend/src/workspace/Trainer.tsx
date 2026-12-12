@@ -13,6 +13,7 @@ import type {
   SprintDraftPatch,
   TeamReviewDraftPatch,
   TrainerMode,
+  MaterialOut,
 } from '../api/types'
 import { PrimaryButton } from '../ui'
 import { Icon, IconButton } from './Icon'
@@ -43,28 +44,34 @@ const ARTIFACT_TYPE_LABELS: Record<DraftArtifactType, string> = {
 type TrainerProps = {
   dialog?: Dialog
   draft: string
-  attachment: string
+  materials: MaterialOut[]
+  materialIds: string[]
+  draftErrors: Record<string, string>
+  applyingDrafts: ReadonlySet<string>
   busy: boolean
   mode: TrainerMode
   onDraft: (value: string) => void
-  onAttachment: (name: string) => void
+  onMaterialIds: (ids: string[]) => void
   onSend: (text: string, topic?: PromptId) => void
-  onApplyDraft: (dialogId: string, draft: DraftOut, rationale?: string) => void
-  onDismissDraft: (dialogId: string, draftId: string) => void
+  onApplyDraft: (dialogId: string, draft: DraftOut, rationale?: string) => Promise<void>
+  onDismissDraft: (dialogId: string, draft: DraftOut) => Promise<void>
 }
 
 function renderPatchSummary(draft: DraftOut) {
   const patch = draft.patch as Record<string, unknown>
 
   if (draft.target_kind === 'backlog' && Array.isArray(patch.items)) {
-    const backlogPatch = patch as unknown as BacklogDraftPatch
+    const validItems = (patch.items as unknown[]).filter(
+      (item): item is BacklogDraftPatch['items'][number] =>
+        Boolean(item) && typeof item === 'object' && typeof (item as { title?: unknown }).title === 'string',
+    )
     return (
       <div className="trainer-proposal-preview">
-        <div>Элементов к добавлению/обновлению: {backlogPatch.items.length}</div>
+        <div>Элементов к добавлению/обновлению: {validItems.length}</div>
         <ul>
-          {backlogPatch.items.slice(0, 5).map((item, idx) => (
+          {validItems.slice(0, 5).map((item, idx) => (
             <li key={idx}>
-              <strong>{item.title}</strong> ({item.item_type ?? 'task'},{' '}
+              <strong>{item.title}</strong> ({item.item_type ?? 'story'},{' '}
               {item.executor === 'agent' ? 'ИИ-агент' : 'Человек'})
             </li>
           ))}
@@ -75,15 +82,19 @@ function renderPatchSummary(draft: DraftOut) {
 
   if (draft.target_kind === 'sprint' && typeof patch.sprint_title === 'string') {
     const sprintPatch = patch as unknown as SprintDraftPatch
+    const members = Array.isArray(sprintPatch.team_availability?.members) ? sprintPatch.team_availability.members : []
+    const rawHours = members.reduce((sum, entry) => sum + (typeof entry.hours === 'number' ? entry.hours : 0), 0)
+    const reserve = typeof sprintPatch.team_availability?.reserve_hours === 'number' ? sprintPatch.team_availability.reserve_hours : 0
+    const availableHours = Math.max(0, Number((rawHours - reserve).toFixed(2)))
+    const displayCapacity = sprintPatch.capacity_limit ?? availableHours
+    const planSteps = Array.isArray(sprintPatch.implementation_plan) ? sprintPatch.implementation_plan.length : 0
     return (
       <div className="trainer-proposal-preview">
         <div>
           <strong>{sprintPatch.sprint_title}</strong> — {sprintPatch.goal || 'без цели'}
         </div>
         <div>
-          Ёмкость: {sprintPatch.capacity_limit ?? sprintPatch.team_availability.reserve_hours}{' '}
-          {sprintPatch.capacity_unit === 'sp' ? 'SP' : 'ч'} · Шагов плана:{' '}
-          {sprintPatch.implementation_plan.length}
+          Ёмкость: {displayCapacity} {sprintPatch.capacity_unit === 'sp' ? 'SP' : 'ч'} · Шагов плана: {planSteps}
         </div>
       </div>
     )
@@ -134,20 +145,22 @@ function ProposalCard({
   dialogId,
   draft,
   appliedRationale,
+  error,
   onApply,
   onDismiss,
 }: {
   dialogId: string
   draft: DraftOut
   appliedRationale?: string | null
-  onApply: (dialogId: string, draft: DraftOut, rationale?: string) => void
-  onDismiss: (dialogId: string, draftId: string) => void
+  error?: string
+  onApply: (dialogId: string, draft: DraftOut, rationale?: string) => Promise<void>
+  onDismiss: (dialogId: string, draft: DraftOut) => Promise<void>
 }) {
   const [rationaleOpen, setRationaleOpen] = useState(false)
   const [rationale, setRationale] = useState('')
   const [copyStatus, setCopyStatus] = useState('')
 
-  const status = draft.status === 'applied' || draft.status === 'dismissed' ? draft.status : 'pending'
+  const status = draft.status
 
   async function copy() {
     try {
@@ -167,9 +180,9 @@ function ProposalCard({
             {draft.target_label ?? ARTIFACT_TYPE_LABELS[draft.artifact_type]}
           </span>
         </div>
-        {status !== 'pending' && (
+        {(status === 'applied' || status === 'dismissed' || status === 'applying') && (
           <span className={`trainer-proposal-state trainer-proposal-state--${status}`}>
-            {status === 'applied' ? 'Применено' : 'Отклонено'}
+            {status === 'applying' ? 'Применяется…' : status === 'applied' ? 'Применено' : 'Отклонено'}
           </span>
         )}
       </div>
@@ -197,24 +210,26 @@ function ProposalCard({
         <PrimaryButton
           type="button"
           disabled={status !== 'pending'}
-          onClick={() => onApply(dialogId, draft, rationale.trim() || undefined)}
+          onClick={() => { void onApply(dialogId, draft, rationale.trim() || undefined) }}
         >
           <Icon name="proposal-apply" />
           {status === 'applied' ? 'Применено' : 'Применить'}
         </PrimaryButton>
 
-        {status === 'pending' && (
+        {(status === 'pending' || status === 'applying') && (
           <>
             <button
               type="button"
               className="trainer-dismiss"
-              onClick={() => onDismiss(dialogId, draft.id)}
+              disabled={status !== 'pending'}
+              onClick={() => { void onDismiss(dialogId, draft) }}
             >
               Отклонить
             </button>
             <button
               type="button"
               className="trainer-copy"
+              disabled={status !== 'pending'}
               onClick={() => setRationaleOpen(open => !open)}
             >
               {rationaleOpen ? 'Скрыть комментарий' : '+ Причина'}
@@ -227,6 +242,7 @@ function ProposalCard({
           Копировать
         </button>
       </div>
+      {error && <p className="field-error" role="alert">{error}</p>}
       {copyStatus && (
         <p className="trainer-copy-status" role="status">
           {copyStatus}
@@ -239,17 +255,21 @@ function ProposalCard({
 export function Trainer({
   dialog,
   draft,
-  attachment,
+  materials,
+  materialIds,
+  draftErrors,
+  applyingDrafts,
   busy,
   mode,
   onDraft,
-  onAttachment,
+  onMaterialIds,
   onSend,
   onApplyDraft,
   onDismissDraft,
 }: TrainerProps) {
   const stage = stagePrompt(mode)
-  const file = useRef<HTMLInputElement>(null)
+  const valid = draft.trim().length > 0 && draft.trim().length <= 4000
+  const availableMaterials = materials.filter(item => !materialIds.includes(item.code))
   const end = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -299,7 +319,7 @@ export function Trainer({
                 )}
 
                 <p className="trainer-message-text">{message.text}</p>
-                {message.attachment && <small>{message.attachment}</small>}
+                {message.material_ids?.length ? <small>{message.material_ids.join(', ')}</small> : message.attachment && <small>{message.attachment}</small>}
 
                 {message.role === 'trainer' &&
                   (Boolean(message.cited_source_ids?.length) ||
@@ -330,7 +350,8 @@ export function Trainer({
                 {message.role === 'trainer' && message.draft && (
                   <ProposalCard
                     dialogId={dialog.id}
-                    draft={message.draft}
+                    draft={applyingDrafts.has(message.draft.id) ? { ...message.draft, status: 'applying' } : message.draft}
+                    error={draftErrors[message.draft.id]}
                     appliedRationale={message.applied_rationale}
                     onApply={onApplyDraft}
                     onDismiss={onDismissDraft}
@@ -419,40 +440,40 @@ export function Trainer({
         className="trainer-form"
         onSubmit={event => {
           event.preventDefault()
-          onSend(draft)
+          if (!busy && valid) onSend(draft)
         }}
       >
-        {attachment && (
-          <div className="trainer-attachment">
-            <span>{attachment}</span>
-            <IconButton icon="close" label="Удалить вложение" onClick={() => onAttachment('')} />
+        {materialIds.map(code => (
+          <div className="trainer-attachment" key={code}>
+            <span>{code} · {materials.find(item => item.code === code)?.title ?? 'Источник не найден'}</span>
+            <IconButton icon="close" label={'Открепить ' + code}
+              onClick={() => onMaterialIds(materialIds.filter(id => id !== code))} />
           </div>
-        )}
+        ))}
+        {materialIds.length === 20 && <small className="trainer-character-count">Можно прикрепить до 20 материалов.</small>}
         <div className="trainer-composer">
-          <input
-            type="file"
-            ref={file}
-            hidden
-            onChange={event => {
-              onAttachment(event.target.files?.[0]?.name ?? '')
-              event.target.value = ''
-            }}
-          />
-          <IconButton icon="attach" label="Прикрепить файл" onClick={() => file.current?.click()} />
-          <input
+          {availableMaterials.length > 0 && materialIds.length < 20 && (
+            <select className="trainer-material-select" aria-label="Прикрепить материал проекта" value=""
+              onChange={event => {
+                if (event.target.value) onMaterialIds([...materialIds, event.target.value])
+              }}>
+              <option value="">Материалы</option>
+              {availableMaterials.map(item => <option key={item.id} value={item.code}>{item.code} · {item.title}</option>)}
+            </select>
+          )}
+          <textarea
             className="trainer-input"
             aria-label="Сообщение"
+            aria-describedby={draft.length >= 3600 ? 'trainer-character-count' : undefined}
+            rows={2}
+            maxLength={4000}
             placeholder="Задай вопрос или попроси помочь…"
             value={draft}
             onChange={event => onDraft(event.target.value)}
           />
-          <IconButton
-            icon="send"
-            label="Отправить сообщение"
-            type="submit"
-            disabled={busy || (!draft.trim() && !attachment)}
-          />
+          <IconButton icon="send" label="Отправить сообщение" type="submit" disabled={busy || !valid} />
         </div>
+        {draft.length >= 3600 && <small id="trainer-character-count" className="trainer-character-count">{draft.length} / 4000</small>}
       </form>
     </div>
   )

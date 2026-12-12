@@ -1,17 +1,21 @@
 import { useState, type FormEvent } from 'react'
 import { AccountLayout, PasswordField, validAccountEmail } from './AccountLayout'
-import { accountApi, type Profile } from './api/mockAccount'
+import { accountApi } from './api/mockAccount'
+import { errorMessage } from './api/mockStorage'
+import type { AuthTokenResponse } from './api/types'
 import { navigate } from './router'
 import { Field, PrimaryButton } from './ui'
 
-export function Login({ onComplete }: { onComplete: (profile: Profile) => void }) {
+export function Login({ onComplete }: { onComplete: (session: AuthTokenResponse) => void }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [submitted, setSubmitted] = useState(false)
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState('')
   const emailError = validAccountEmail(email) ? undefined : 'Введите корректный адрес электронной почты.'
-  const passwordError = password.length >= 8 ? undefined : 'Введите пароль из 8 или более символов.'
+  const passwordError = password.length >= 1 && password.length <= 128
+    ? undefined
+    : 'Введите пароль (до 128 символов).'
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -26,12 +30,9 @@ export function Login({ onComplete }: { onComplete: (profile: Profile) => void }
 
     setSaving(true)
     try {
-      const profile = await accountApi.login(email, password)
-      if (profile) {
-        onComplete(profile)
-      } else {
-        setNotice('Аккаунт с такой почтой не найден в этом браузере.')
-      }
+      onComplete(await accountApi.login({ email, password }))
+    } catch (error) {
+      setNotice(errorMessage(error, 'Не удалось войти. Попробуйте ещё раз.'))
     } finally {
       setSaving(false)
     }
@@ -46,7 +47,7 @@ export function Login({ onComplete }: { onComplete: (profile: Profile) => void }
             setEmail(event.target.value)
             setNotice('')
           }} />
-        <PasswordField autoComplete="current-password" placeholder="Введите пароль" value={password}
+        <PasswordField autoComplete="current-password" placeholder="Введите пароль" maxLength={128} value={password}
           error={submitted ? passwordError : undefined}
           onChange={event => {
             setPassword(event.target.value)

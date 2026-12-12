@@ -1,6 +1,9 @@
 import { useState, type FormEvent } from 'react'
 import type { Profile } from './api/mockAccount'
 import { onboardingApi, type OnboardingDraft } from './api/mockOnboarding'
+import { projectApi } from './api/mockProject'
+import { MockApiError } from './api/mockStorage'
+import type { AuthTokenResponse, ProjectOut } from './api/types'
 import { AppHeader, BackButton, PrimaryButton, SkipLink } from './ui'
 
 const steps = [
@@ -27,22 +30,27 @@ const steps = [
   },
 ] as const
 
-export function Onboarding({ profile, onBack, onComplete, onProjects, onLogout }: {
+export function Onboarding({ profile, project, onBack, onComplete, onProjects, onLogout, onProfileChange, onAccountDeleted, onUnauthorized }: {
   profile: Profile
+  project: ProjectOut
   onBack: () => void
   onComplete: () => void
   onProjects?: () => void
   onLogout?: () => void
+  onProfileChange?: (next: AuthTokenResponse) => void
+  onAccountDeleted?: () => void
+  onUnauthorized?: () => void
 }) {
-  const [draft, setDraft] = useState(() => onboardingApi.readDraft(profile.email))
+  const [draft, setDraft] = useState(() => onboardingApi.readDraft(project.id))
+  const [saving, setSaving] = useState(false)
   const [ideaError, setIdeaError] = useState(false)
   const [storageError, setStorageError] = useState(false)
   const step = steps[draft.step]
 
-  function save(next: OnboardingDraft) {
+  async function save(next: OnboardingDraft) {
     setDraft(next)
     try {
-      onboardingApi.saveDraft(profile.email, next)
+      await onboardingApi.saveDraft(project.id, next)
       setStorageError(false)
       return true
     } catch {
@@ -51,34 +59,51 @@ export function Onboarding({ profile, onBack, onComplete, onProjects, onLogout }
     }
   }
 
-  function next(event: FormEvent<HTMLFormElement>) {
+  async function next(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (saving) return
     if (draft.step === 0 && !draft.needs_idea_help && !draft.idea_summary.trim()) {
       setIdeaError(true)
       document.getElementById('onboarding-answer')?.focus()
       return
     }
 
-    if (draft.step === 2) {
-      if (save({ ...draft, completed: true })) onComplete()
-    } else {
-      save({ ...draft, step: draft.step === 0 ? 1 : 2 })
+    setSaving(true)
+    try {
+      if (draft.step < 2) {
+        await save({ ...draft, step: draft.step === 0 ? 1 : 2 })
+        return
+      }
+      const { step: currentStep, completed, ...answers } = draft
+      await projectApi.completeOnboarding(profile.id, project.id, answers)
+      onComplete()
+    } catch (error) {
+      if (error instanceof MockApiError && error.status === 401) (onUnauthorized ?? onLogout)?.()
+      else setStorageError(true)
+    } finally {
+      setSaving(false)
     }
   }
 
-  function back() {
+  async function back() {
     setIdeaError(false)
     if (draft.step === 0) {
-      if (save(draft)) onBack()
+      if (await save(draft)) onBack()
     } else {
-      save({ ...draft, step: draft.step === 2 ? 1 : 0 })
+      await save({ ...draft, step: draft.step === 2 ? 1 : 0 })
     }
   }
 
   return (
     <div className="project-page">
       <SkipLink />
-      <AppHeader profile={profile} onProjects={onProjects} onLogout={onLogout} />
+      <AppHeader
+        profile={profile}
+        onProjects={onProjects}
+        onLogout={onLogout}
+        onProfileChange={onProfileChange}
+        onAccountDeleted={onAccountDeleted}
+      />
       <main className="onboarding-main" id="main-content" tabIndex={-1}>
         <div className="onboarding-layout">
           <div className="onboarding-progress" aria-label="Прогресс онбординга">
@@ -98,14 +123,14 @@ export function Onboarding({ profile, onBack, onComplete, onProjects, onLogout }
             <div className="onboarding-fields">
               <textarea id="onboarding-answer" aria-labelledby="onboarding-title"
                 aria-describedby={ideaError ? 'onboarding-description onboarding-error' : 'onboarding-description'}
-                aria-invalid={ideaError} placeholder={step.placeholder} value={draft[step.field]}
+                aria-invalid={ideaError} disabled={saving} maxLength={[2000, 500, 1000][draft.step]} placeholder={step.placeholder} value={draft[step.field]}
                 onChange={event => {
                   setIdeaError(false)
                   save({ ...draft, [step.field]: event.target.value, completed: false })
                 }} />
               {draft.step === 0 && (
                 <label className="onboarding-checkbox">
-                  <input type="checkbox" checked={draft.needs_idea_help} onChange={event => {
+                  <input type="checkbox" disabled={saving} checked={draft.needs_idea_help} onChange={event => {
                     setIdeaError(false)
                     save({ ...draft, needs_idea_help: event.target.checked, completed: false })
                   }} />
@@ -116,7 +141,7 @@ export function Onboarding({ profile, onBack, onComplete, onProjects, onLogout }
             </div>
             <div className="onboarding-actions">
               <BackButton onClick={back} />
-              <PrimaryButton type="submit">{draft.step === 2 ? 'Завершить' : 'Далее'}</PrimaryButton>
+              <PrimaryButton type="submit" disabled={saving}>{draft.step === 2 ? 'Завершить' : 'Далее'}</PrimaryButton>
             </div>
             {storageError && <p className="onboarding-notice field-error" role="alert">Не удалось сохранить ответы в этом браузере.</p>}
           </form>

@@ -490,3 +490,8 @@ h1, h2 { text-wrap: balance; }
     scroll-behavior: auto !important;
   }
 }
+
+a.projects-item,
+.projects-actions a.primary-button {
+  text-decoration: none;
+}

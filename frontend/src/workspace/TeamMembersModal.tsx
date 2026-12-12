@@ -3,8 +3,8 @@ import {
   MAX_PROJECT_MEMBERS,
   MEMBER_ROLE_LABELS,
   RECOMMENDED_TEAM_MIN,
-  createMockMember,
 } from '../api/mockMembers'
+import { errorMessage } from '../api/mockStorage'
 import type { ProjectMemberOut } from '../api/types'
 import { IconButton } from './Icon'
 import './teamMembers.css'
@@ -15,21 +15,25 @@ export function TeamMembersModal({
   open,
   projectName,
   members,
-  onChangeMembers,
+  currentUserId,
+  onAddMember,
+  onRemoveMember,
   onClose,
-  error,
 }: {
   open: boolean
   projectName: string
   members: ProjectMemberOut[]
-  onChangeMembers: (next: ProjectMemberOut[]) => void
+  currentUserId: string
+  onAddMember: (email: string) => Promise<void>
+  onRemoveMember: (id: string) => Promise<void>
   onClose: () => void
-  error?: boolean
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const emailInputRef = useRef<HTMLInputElement>(null)
   const [email, setEmail] = useState('')
   const [formError, setFormError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const role = members.find(member => member.user_id === currentUserId)?.role
 
   useEffect(() => {
     const dialog = dialogRef.current
@@ -46,8 +50,9 @@ export function TeamMembersModal({
 
   const atLimit = members.length >= MAX_PROJECT_MEMBERS
 
-  function handleAdd(event: FormEvent<HTMLFormElement>) {
+  async function handleAdd(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (busy || role !== 'owner') return
     if (atLimit) {
       setFormError(`Достигнут лимит команды: максимум ${MAX_PROJECT_MEMBERS} участников.`)
       return
@@ -63,16 +68,29 @@ export function TeamMembersModal({
       emailInputRef.current?.focus()
       return
     }
+    setBusy(true)
     setFormError('')
-    onChangeMembers([...members, createMockMember(normalized)])
-    setEmail('')
+    try {
+      await onAddMember(normalized)
+      setEmail('')
+    } catch (error) {
+      setFormError(errorMessage(error, 'Не удалось добавить участника.'))
+    } finally {
+      setBusy(false)
+    }
   }
 
-  function handleRemove(userId: string) {
-    const target = members.find(member => member.user_id === userId)
-    if (!target || target.role === 'owner') return
+  async function handleRemove(userId: string) {
+    if (busy) return
+    setBusy(true)
     setFormError('')
-    onChangeMembers(members.filter(member => member.user_id !== userId))
+    try {
+      await onRemoveMember(userId)
+    } catch (error) {
+      setFormError(errorMessage(error, 'Не удалось изменить состав команды.'))
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
@@ -107,7 +125,7 @@ export function TeamMembersModal({
           участников. Новые участники получают доступ ко всем артефактам и бэклогу.
         </p>
 
-        <form className="team-add-form" onSubmit={handleAdd} noValidate>
+        {role === 'owner' && <form className="team-add-form" onSubmit={handleAdd} noValidate>
           <input
             ref={emailInputRef}
             name="email"
@@ -119,19 +137,19 @@ export function TeamMembersModal({
             aria-invalid={Boolean(formError)}
             aria-describedby={formError ? 'team-form-error' : undefined}
             placeholder="teammate@urfu.ru"
-            disabled={atLimit}
+            disabled={atLimit || busy}
             value={email}
             onChange={event => {
               setFormError('')
               setEmail(event.target.value)
             }}
           />
-          <button type="submit" className="team-add-btn" disabled={atLimit}>
+          <button type="submit" className="team-add-btn" disabled={atLimit || busy}>
             Добавить
           </button>
-        </form>
+        </form>}
 
-        {atLimit && (
+        {role === 'owner' && atLimit && (
           <p className="team-limit-notice" role="status">
             Достигнут лимит команды: в одном проекте не может быть больше {MAX_PROJECT_MEMBERS}{' '}
             участников.
@@ -163,29 +181,17 @@ export function TeamMembersModal({
               >
                 {MEMBER_ROLE_LABELS[member.role]}
               </span>
-              {member.role === 'member' ? (
-                <button
-                  type="button"
-                  className="team-remove-btn"
-                  aria-label={`Удалить участника ${member.name}`}
-                  onClick={() => handleRemove(member.user_id)}
-                >
-                  Удалить
+              {((role === 'owner' && member.user_id !== currentUserId) ||
+                (role === 'member' && member.user_id === currentUserId)) && (
+                <button type="button" className="team-remove-btn" disabled={busy}
+                  aria-label={role === 'owner' ? 'Удалить участника ' + member.name : undefined}
+                  onClick={() => { void handleRemove(member.user_id) }}>
+                  {role === 'owner' ? 'Удалить' : 'Покинуть проект'}
                 </button>
-              ) : (
-                <span className="team-owner-lock" title="Владелец не может покинуть проект">
-                  Закреплён
-                </span>
               )}
             </li>
           ))}
         </ul>
-
-        {error && (
-          <p className="field-error" role="alert">
-            Не удалось сохранить состав команды в этом браузере.
-          </p>
-        )}
       </div>
     </dialog>
   )

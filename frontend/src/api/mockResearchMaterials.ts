@@ -1,4 +1,7 @@
-import { pythonJsonByteLength } from './mockCanvas'
+import { artifactApi } from './mockArtifact'
+import { MockApiError, readStored, writeStored } from './mockStorage'
+import type { MaterialCreate, MaterialUpdate } from './types'
+import { pythonJsonByteLength } from './mockStorage'
 import type {
   HypothesisVerdict,
   HypothesisVerdictItem,
@@ -35,109 +38,19 @@ function hasOwn<T extends object>(dict: T, key: string): key is Extract<keyof T,
   return Object.prototype.hasOwnProperty.call(dict, key)
 }
 
-function materialsKey(email: string) {
-  return `dreamforge.materials.v1:${email.trim().toLowerCase()}`
+function materialsKey(projectId: string) {
+  return 'dreamforge.materials.v1:' + projectId
 }
 
-function analysisKey(email: string) {
-  return `dreamforge.researchAnalysis.v1:${email.trim().toLowerCase()}`
-}
+type MaterialStore = { sequence: number; items: MaterialOut[] }
 
-export function nextMaterialCode(materials: readonly MaterialOut[], kind: MaterialKind): string {
-  const prefix = kind === 'note' ? 'M' : 'R'
-  let maxNumber = 0
-  for (const item of materials) {
-    const match = /^[MR](\d+)$/i.exec(item.code.trim())
-    if (match) {
-      const parsed = Number(match[1])
-      if (Number.isFinite(parsed) && parsed > maxNumber) {
-        maxNumber = parsed
-      }
-    }
-  }
-  return `${prefix}${String(maxNumber + 1).padStart(2, '0')}`
-}
-
-function demoMaterials(): MaterialOut[] {
-  return [
-    {
-      id: 'mat-m01',
-      project_id: 'demo-project',
-      code: 'M01',
-      title: 'Разбор сценариев учёта подписок в банковских приложениях',
-      kind: 'note',
-      status: 'conducted',
-      conducted_at: '2026-12-06T10:00:00Z',
-      plan_action_ref: 'Проанализировать конкурентов',
-      created_by: 'user-ivan',
-      content:
-        'Студенты редко заходят в раздел автоплатежей банка, потому что списания за сервисы маскируются под обычные покупки в ленте и приходят без напоминания о продлении.',
-      created_at: '2026-12-06T10:30:00Z',
-    },
-    {
-      id: 'mat-r02',
-      project_id: 'demo-project',
-      code: 'R02',
-      title: 'Интервью #1 — студент 2 курса о забытых подписках',
-      kind: 'interview',
-      status: 'conducted',
-      conducted_at: '2026-12-07T15:20:00Z',
-      plan_action_ref: 'Провести 5 интервью',
-      created_by: 'user-anna',
-      content:
-        'Респондент отметил: «За последние три месяца я дважды забывал отключить пробный период и терял по 399 ₽. Проще загрузить выписку в PDF или CSV, чем руками вспоминать все сервисы, если данные не уходят третьим лицам».',
-      created_at: '2026-12-07T16:00:00Z',
-    },
-    {
-      id: 'mat-r03',
-      project_id: 'demo-project',
-      code: 'R03',
-      title: 'Опрос 50 студентов о готовности загружать выписку',
-      kind: 'survey',
-      status: 'planned',
-      conducted_at: null,
-      plan_action_ref: 'Опросить 50 студентов',
-      created_by: 'user-mikhail',
-      content: '',
-      created_at: '2026-12-08T09:00:00Z',
-    },
-  ]
-}
-
-function demoResearchAnalysis(): ResearchAnalysisData {
-  return {
-    summary:
-      'По первым заметкам и интервью студенты регулярно теряют деньги из-за скрытых автопродлений и готовы проверять подписки по выписке при понятном объяснении приватности.',
-    findings: [
-      {
-        id: 'fnd_01',
-        text: 'Регулярные списания теряются в общей ленте операций, поэтому забытый пробный период замечают только после списания.',
-        cited_source_ids: ['M01', 'R02'],
-      },
-      {
-        id: 'fnd_02',
-        text: 'Пользователи согласны на загрузку выписки PDF/CSV при условии локального или прозрачного разбора без передачи данных третьим лицам.',
-        cited_source_ids: ['R02'],
-      },
-    ],
-    hypothesis_verdicts: [
-      {
-        hypothesis:
-          'Не менее 60% опрошенных студентов за последние три месяца хотя бы раз забывали отменить подписку до очередного списания.',
-        verdict: 'inconclusive',
-        evidence: 'Предварительно подтверждено в интервью R02; ожидается количественный опрос R03.',
-      },
-      {
-        hypothesis: 'Студенты готовы предоставить банковскую выписку для поиска подписок.',
-        verdict: 'confirmed',
-        evidence: 'По интервью R02 загрузка PDF/CSV воспринимается проще ручного ввода.',
-      },
-    ],
-    next_actions: [
-      'Завершить опрос R03 в студенческих чатах и сравнить долю забытых подписок',
-      'Добавить на экран загрузки выписки короткое пояснение о приватности данных',
-    ],
-  }
+function readMaterials(projectId: string): MaterialStore {
+  const raw = readStored<MaterialStore | MaterialOut[]>(materialsKey(projectId), [])
+  const rawItems = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.items) ? raw.items : [])
+  const items = rawItems.filter(isValidMaterial).map(item => ({ ...item, project_id: projectId }))
+  const maxCode = items.reduce((max, item) => Math.max(max, Number(/^[MR](\d+)$/.exec(item.code)?.[1] ?? 0)), 0)
+  const storedSeq = !Array.isArray(raw) && raw && typeof raw.sequence === 'number' && Number.isFinite(raw.sequence) ? raw.sequence : 0
+  return { sequence: Math.max(storedSeq, maxCode), items }
 }
 
 export function isValidMaterial(value: unknown): value is MaterialOut {
@@ -220,34 +133,43 @@ export function isValidResearchAnalysis(value: unknown): value is ResearchAnalys
   return pythonJsonByteLength(record) <= MAX_ARTIFACT_JSON_BYTES
 }
 
+function validateMaterial(material: MaterialOut): void {
+  if (!isValidMaterial(material) || material.title.length > 255 || (material.plan_action_ref?.length ?? 0) > 255 || material.content.length > MAX_MATERIAL_CONTENT ||
+      (material.conducted_at !== null && !Number.isFinite(Date.parse(material.conducted_at)))) {
+    throw new MockApiError(422, 'VALIDATION_ERROR', 'Проверьте название, дату и содержимое материала.')
+  }
+}
+
 export const materialsApi = {
-  read(email: string): MaterialOut[] {
-    try {
-      const raw = JSON.parse(localStorage.getItem(materialsKey(email)) ?? 'null')
-      if (!Array.isArray(raw)) return demoMaterials()
-      return raw.filter(isValidMaterial)
-    } catch {
-      return demoMaterials()
-    }
+  read(projectId: string): MaterialOut[] {
+    return readMaterials(projectId).items
   },
 
-  save(email: string, materials: readonly MaterialOut[]): void {
-    localStorage.setItem(materialsKey(email), JSON.stringify(materials))
+  async createMaterial(projectId: string, userId: string, payload: MaterialCreate): Promise<MaterialOut> {
+    const { items, sequence } = readMaterials(projectId)
+    const kind = payload.kind ?? 'note'
+    const nextSequence = sequence + 1
+    const saved: MaterialOut = {
+      id: crypto.randomUUID(), project_id: projectId, created_by: userId,
+      code: (kind === 'note' ? 'M' : 'R') + String(nextSequence).padStart(2, '0'),
+      title: payload.title.trim(), kind, status: payload.status ?? 'conducted', content: payload.content ?? '',
+      conducted_at: payload.conducted_at ?? null, plan_action_ref: payload.plan_action_ref ?? null,
+      created_at: new Date().toISOString(),
+    }
+    validateMaterial(saved)
+    writeStored(materialsKey(projectId), { sequence: nextSequence, items: [...items, saved] })
+    return saved
+  },
+
+  async updateMaterial(projectId: string, id: string, patch: MaterialUpdate): Promise<MaterialOut> {
+    const { items, sequence } = readMaterials(projectId)
+    const material = items.find(item => item.id === id)
+    if (!material) throw new MockApiError(404, 'NOT_FOUND', 'Материал не найден.')
+    const saved = { ...material, ...patch }
+    validateMaterial(saved)
+    writeStored(materialsKey(projectId), { sequence, items: items.map(item => item.id === id ? saved : item) })
+    return saved
   },
 }
 
-export const researchAnalysisApi = {
-  read(email: string): ResearchAnalysisData {
-    try {
-      const raw = JSON.parse(localStorage.getItem(analysisKey(email)) ?? 'null')
-      if (isValidResearchAnalysis(raw)) return raw
-    } catch {
-      // Demo analysis remains editable without local storage.
-    }
-    return demoResearchAnalysis()
-  },
-
-  save(email: string, data: ResearchAnalysisData): void {
-    localStorage.setItem(analysisKey(email), JSON.stringify(data))
-  },
-}
+export const researchAnalysisApi = artifactApi('research_analysis', 'researchAnalysis')

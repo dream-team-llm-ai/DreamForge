@@ -13,6 +13,7 @@
   flex: none;
   align-items: center;
   gap: 14px;
+  min-width: 0;
   padding-bottom: 16px;
   border-bottom: 1px solid var(--border);
 }
@@ -71,6 +72,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
   padding: 10px 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -111,6 +113,7 @@
   flex: none;
   align-items: center;
   gap: 14px;
+  min-width: 0;
   padding: 13px 15px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -137,36 +140,160 @@
   font-weight: 500;
 }
 
-.overview-route { display: grid; flex: none; gap: 10px; margin-top: -2px; }
+.overview-route { display: grid; flex: none; gap: 10px; min-width: 0; margin-top: -2px; }
 .overview-route h2 { font-size: 18px; line-height: 22px; font-weight: 600; }
-.overview-phase { display: grid; gap: 2px; padding: 9px 10px; border: 1px solid var(--border); border-radius: 9px; }
+.overview-phase { display: grid; gap: 2px; min-width: 0; padding: 9px 10px; border: 1px solid var(--border); border-radius: 9px; }
 .overview-phase header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .overview-phase h3 { margin: 0; color: #334155; font-size: 12.5px; line-height: 15px; font-weight: 600; text-transform: uppercase; }
 .overview-progress { display: flex; align-items: center; gap: 8px; color: var(--workspace-muted); font-size: 12px; line-height: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.overview-progress-track { width: 64px; height: 4px; border-radius: 2px; background: var(--border); }
+.overview-progress-track {
+  position: relative;
+  width: 64px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--border);
+}
+
+.overview-progress-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transform-origin: left center;
+  transition: transform 240ms var(--ease-out);
+}
 
 .overview-route-item {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  min-height: 32px;
-  padding: 4px 10px;
+  gap: 6px 10px;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px;
   border: 0;
   border-radius: 5px;
   background: transparent;
   color: var(--workspace-text);
   text-align: left;
+  transition: background-color var(--dur-fast) ease, transform var(--dur-press) var(--ease-out);
 }
 
-.overview-tool-name, .overview-tool-status { display: flex; align-items: center; gap: 10px; }
-.overview-tool-name { font-size: 13.16px; line-height: 16px; font-weight: 500; }
-.overview-tool-status { flex: none; color: var(--muted); font-size: 12.5px; line-height: 15px; }
+.overview-route-item:active {
+  transform: scale(0.99);
+}
+
+.overview-tool-name {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-size: 13.16px;
+  line-height: 16px;
+  font-weight: 500;
+}
+
+.overview-tool-name span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.overview-tool-meta {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 8px;
+  max-width: 100%;
+  margin-left: auto;
+}
+
+.overview-status-badge,
+.overview-review-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 11.5px;
+  line-height: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.overview-status-badge--not_started {
+  background: #f1f5f9;
+  color: var(--muted);
+}
+
+.overview-status-badge--in_progress {
+  background: #eef2ff;
+  color: var(--accent);
+}
+
+.overview-status-badge--done {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.overview-review-badge {
+  border: 1px solid #fde68a;
+  background: #fffbeb;
+  color: #b45309;
+}
+
+.overview-tool-chevron {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 15px;
+}
 
 @container (max-width: 470px) {
   .project-overview { padding: 16px; }
   .overview-header, .overview-recommendation, .overview-team-strip { flex-wrap: wrap; }
   .overview-header button, .overview-recommendation .primary-button { margin-left: auto; }
+  .overview-recommendation .primary-button {
+    max-width: 100%;
+    min-width: 0;
+    height: auto;
+    padding: 7px 12px;
+    line-height: 17px;
+    text-align: center;
+    white-space: normal;
+  }
   .overview-project-copy, .overview-step-copy { flex-basis: calc(100% - 62px); }
   .overview-progress-track { width: 28px; }
+  .overview-route-item { padding: 6px 8px; }
+}
+
+@container (max-width: 340px) {
+  .project-overview { padding: 12px; gap: 12px; }
+  .overview-recommendation, .overview-team-strip { padding: 11px 12px; gap: 10px; }
+  .overview-header { padding: 0 0 12px; gap: 10px; }
+  .overview-header button,
+  .overview-team-strip button,
+  .overview-recommendation .primary-button {
+    width: 100%;
+    margin-left: 0;
+  }
+  .overview-phase header { flex-wrap: wrap; }
+  .overview-tool-meta {
+    justify-content: flex-start;
+    width: 100%;
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overview-progress-fill,
+  .overview-edit,
+  .overview-secondary,
+  .overview-route-item {
+    transition: none;
+  }
 }

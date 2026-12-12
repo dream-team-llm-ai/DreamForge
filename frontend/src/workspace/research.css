@@ -56,8 +56,8 @@
 .research table { width: 100%; table-layout: fixed; border-collapse: collapse; color: #334155; font-size: 12px; line-height: 15px; text-align: left; }
 .research th { height: 30px; background: var(--workspace-strip); font-weight: 500; }
 .research :is(th, td) { padding: 0 10px; }
-.research :is(th, td):nth-child(2) { width: 18%; }
-.research :is(th, td):nth-child(3) { width: 23%; }
+.research :is(th, td):nth-child(2) { width: 22%; }
+.research :is(th, td):nth-child(3) { width: 24%; }
 .research td { position: relative; height: 37px; border-top: 1px solid var(--border); }
 .research td:last-child input { padding-right: 16px; }
 .research-delete-task { position: absolute; top: 5px; right: 1px; }
@@ -68,7 +68,9 @@
 .research-reflection > strong { color: var(--accent); font-size: 12px; }
 @container (max-width: 450px) {
   .artifact.research { padding-inline: 12px; }
-  .research :is(th, td) { padding-inline: 5px; overflow-wrap: anywhere; }
+  .research :is(th, td) { padding-inline: 5px; }
+  .research td { overflow-wrap: anywhere; }
+  .research th { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .research-hypothesis-details:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
 }
 
@@ -174,7 +176,6 @@
 
 .research-flow-ghost:hover:enabled { background: var(--workspace-strip); color: var(--workspace-text); }
 .research-flow-ghost:active:enabled { transform: scale(0.97); }
-.research-flow-ghost--danger:hover:enabled { border-color: #fecaca; background: #fef2f2; color: var(--danger); }
 
 .research-material-form {
   display: grid;

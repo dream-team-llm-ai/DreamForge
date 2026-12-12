@@ -528,11 +528,19 @@ dialog.backlog-dialog[open]::backdrop {
 }
 
 .backlog-modal-header h2 {
+  flex: 1;
+  min-width: 0;
   font-size: 16px;
   line-height: 22px;
   font-weight: 600;
   color: var(--workspace-text);
   overflow-wrap: anywhere;
+}
+
+.backlog-modal-header .backlog-actions {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  gap: 8px;
 }
 
 .backlog-form-grid {

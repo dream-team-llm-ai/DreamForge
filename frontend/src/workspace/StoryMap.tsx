@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { pythonJsonByteLength } from '../api/mockCanvas'
+import { pythonJsonByteLength } from '../api/mockStorage'
 import { MAX_STORY_MAP_NODES, canAddStoryMapNodes, countStoryMapNodes } from '../api/mockStoryMap'
 import type { StoryMapData, UsmGoal, UsmRole, UsmTask } from '../api/types'
 import { Icon, IconButton } from './Icon'
@@ -28,11 +28,12 @@ function firstTaskInRole(role: UsmRole | null): UsmTask | null {
   return null
 }
 
-export function StoryMap({ value, onChange, error }: {
+export function StoryMap({ value: data, onChange, error }: {
   value: StoryMapData
   onChange: (next: StoryMapData) => void
-  error?: boolean
+  error?: string
 }) {
+  const value: StoryMapData = Array.isArray(data.roles) ? data : { roles: [] }
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(value.roles[0]?.id ?? null)
   const [selectedTaskId, setSelectedTaskId] = useState<string>(
     firstTaskInRole(value.roles[0] ?? null)?.id ?? '',
@@ -430,7 +431,7 @@ export function StoryMap({ value, onChange, error }: {
       )}
 
       {limitError && <p className="field-error" role="alert">{limitError}</p>}
-      {error && <p className="field-error" role="alert">Не удалось сохранить User Story Map в этом браузере.</p>}
+      {error && <p className="field-error" role="alert">{error}</p>}
     </div>
   )
 }

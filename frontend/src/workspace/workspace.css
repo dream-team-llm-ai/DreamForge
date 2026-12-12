@@ -336,13 +336,27 @@
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  padding-right: 7px;
+  padding-right: 2px;
   white-space: nowrap;
-  mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
+  text-overflow: ellipsis;
 }
 .workspace-tab .workspace-icon-button { width: 20px; }
 .workspace-toolbar-actions { flex: none; gap: 7px; padding-right: 5.5px; }
 .workspace-panel-content { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
+.workspace-conflict-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid #fecaca;
+  background: #fef2f2;
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 16px;
+}
+.workspace-conflict-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .workspace-placeholder { padding: 22px; color: var(--workspace-muted); }
 .workspace-placeholder h1 { margin-bottom: 8px; color: var(--workspace-text); font-size: 20px; line-height: 28px; }
 
@@ -553,10 +567,11 @@
 .trainer-form { width: min(100%, 680px); flex: none; }
 .trainer-composer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 9.864px;
-  height: 54px;
-  padding-inline: 14.805px;
+  gap: 8px 9.864px;
+  min-height: 54px;
+  padding: 8px 14.805px;
   border: 1px solid var(--workspace-divider);
   border-radius: 10px;
   background: #f8fafc;
@@ -565,7 +580,7 @@
 .trainer-composer .workspace-icon-button:first-of-type { width: 12.6px; }
 .trainer-composer .workspace-icon-button[type="submit"] { width: 30.6px; height: 30.6px; border-radius: 8.226px; background: var(--border); }
 .trainer-composer .workspace-icon-button[type="submit"]:enabled { background: var(--accent-soft); }
-.trainer-input { flex: 1; min-width: 0; border: 0; padding: 0; background: transparent; color: inherit; font-size: 13.158px; line-height: 18.423px; }
+.trainer-input { resize: vertical; font-family: inherit; flex: 1 1 160px; min-width: 0; border: 0; padding: 0; background: transparent; color: inherit; font-size: 13.158px; line-height: 18.423px; }
 .trainer-input::placeholder { color: #8798b0; opacity: 1; }
 .trainer-input:focus-visible { outline: 0; }
 .trainer-composer:focus-within { border-color: var(--accent); }
@@ -612,7 +627,9 @@
 }
 
 @media (max-width: 760px) {
+  .workspace { width: 100%; max-width: 100%; overflow-x: clip; }
   .workspace:not(.workspace--collapsed) { grid-template-columns: minmax(136px, 30vw) minmax(0, 1fr); }
+  .project-header--workspace { padding-inline: 12px; }
   .workspace-panels { flex-direction: column; }
   .workspace-panels[data-resizing="true"] { cursor: row-resize; }
   .workspace-divider { inset: -8px 0 auto; width: auto; height: 8px; cursor: row-resize; }
