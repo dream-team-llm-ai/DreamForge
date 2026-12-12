@@ -108,6 +108,12 @@
   gap: 6px;
 }
 
+.backlog-filter-status {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--workspace-muted);
+}
+
 .backlog-search {
   flex: 1 1 150px;
   max-width: 210px;

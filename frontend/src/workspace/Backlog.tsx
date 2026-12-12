@@ -109,28 +109,42 @@ function parseStoryPoints(raw: string): { ok: true; value: number | null } | { o
 
 export function Backlog({
   items,
+  visibleItems,
   members,
   onCreate,
   onUpdate,
   onDelete,
   onReorder,
   backlogVersion,
+  filters: controlledFilters,
+  onFiltersChange,
+  filterStatus = 'idle',
   onSelectItem,
   onLoadAgentBrief,
   error,
 }: {
   items: BacklogItemOut[]
+  visibleItems?: BacklogItemOut[]
   members: ProjectMemberOut[]
   onCreate: (data: BacklogItemCreate) => Promise<BacklogItemOut>
   onUpdate: (id: string, data: BacklogItemUpdate) => Promise<BacklogItemOut>
   onDelete: (id: string) => Promise<void>
   onReorder: (request: BacklogReorderRequest) => Promise<void>
   backlogVersion: number
+  filters?: BacklogFilters
+  onFiltersChange?: (next: BacklogFilters) => void
+  filterStatus?: 'idle' | 'loading'
   onSelectItem?: (id: string | null) => void
   onLoadAgentBrief?: (itemId: string) => Promise<AgentBriefOut>
   error?: string
 }) {
-  const [filters, setFilters] = useState<BacklogFilters>(DEFAULT_BACKLOG_FILTERS)
+  const [internalFilters, setInternalFilters] = useState<BacklogFilters>(DEFAULT_BACKLOG_FILTERS)
+  const filters = controlledFilters ?? internalFilters
+  function updateFilters(updater: (prev: BacklogFilters) => BacklogFilters) {
+    const next = updater(filters)
+    if (onFiltersChange) onFiltersChange(next)
+    else setInternalFilters(next)
+  }
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [draggedId, setDraggedId] = useState<string | null>(null)
   const [editingItem, setEditingItem] = useState<BacklogItemOut | 'new' | null>(null)
@@ -186,10 +200,10 @@ export function Backlog({
     }
   }, [briefItem])
 
-  const filteredItems = filterBacklogItems(items, filters)
   const hasActiveFilters = Boolean(
     filters.search.trim() || filters.item_type || filters.priority || filters.status || filters.executor,
   )
+  const filteredItems = visibleItems && hasActiveFilters ? visibleItems : filterBacklogItems(items, filters)
 
   const memberNameById = new Map(members.map(member => [member.user_id, member.name]))
 
@@ -385,7 +399,7 @@ export function Backlog({
           aria-label="Поиск по бэклогу"
           placeholder="Поиск по бэклогу"
           value={filters.search}
-          onChange={event => setFilters(prev => ({ ...prev, search: event.target.value }))}
+          onChange={event => updateFilters(prev => ({ ...prev, search: event.target.value }))}
         />
 
         <select
@@ -393,7 +407,7 @@ export function Backlog({
           aria-label="Фильтр по типу"
           value={filters.item_type}
           onChange={event =>
-            setFilters(prev => ({ ...prev, item_type: event.target.value as BacklogItemType | '' }))
+            updateFilters(prev => ({ ...prev, item_type: event.target.value as BacklogItemType | '' }))
           }
         >
           <option value="">Тип</option>
@@ -409,7 +423,7 @@ export function Backlog({
           aria-label="Фильтр по приоритету"
           value={filters.priority}
           onChange={event =>
-            setFilters(prev => ({ ...prev, priority: event.target.value as BacklogPriority | '' }))
+            updateFilters(prev => ({ ...prev, priority: event.target.value as BacklogPriority | '' }))
           }
         >
           <option value="">Приоритет</option>
@@ -425,7 +439,7 @@ export function Backlog({
           aria-label="Фильтр по статусу"
           value={filters.status}
           onChange={event =>
-            setFilters(prev => ({ ...prev, status: event.target.value as BacklogStatus | '' }))
+            updateFilters(prev => ({ ...prev, status: event.target.value as BacklogStatus | '' }))
           }
         >
           <option value="">Статус</option>
@@ -441,7 +455,7 @@ export function Backlog({
           aria-label="Фильтр по исполнителю"
           value={filters.executor}
           onChange={event =>
-            setFilters(prev => ({ ...prev, executor: event.target.value as BacklogExecutor | '' }))
+            updateFilters(prev => ({ ...prev, executor: event.target.value as BacklogExecutor | '' }))
           }
         >
           <option value="">Исполнитель</option>
@@ -456,12 +470,24 @@ export function Backlog({
           <button
             type="button"
             className="backlog-ghost-btn"
-            onClick={() => setFilters(DEFAULT_BACKLOG_FILTERS)}
+            onClick={() => updateFilters(() => DEFAULT_BACKLOG_FILTERS)}
           >
             Сбросить
           </button>
         )}
+
+        {filterStatus === 'loading' && (
+          <span className="backlog-filter-status" role="status">
+            Поиск…
+          </span>
+        )}
       </div>
+
+      {error && (
+        <p className="field-error" role="alert">
+          {error}
+        </p>
+      )}
 
       <div className="backlog-table-wrap">
         {items.length === 0 ? (
@@ -494,7 +520,7 @@ export function Backlog({
             <button
               type="button"
               className="backlog-secondary-btn"
-              onClick={() => setFilters(DEFAULT_BACKLOG_FILTERS)}
+              onClick={() => updateFilters(() => DEFAULT_BACKLOG_FILTERS)}
             >
               Сбросить фильтры
             </button>
@@ -675,12 +701,6 @@ export function Backlog({
           </div>
         )}
       </div>
-
-      {error && (
-        <p className="field-error" role="alert">
-          {error}
-        </p>
-      )}
 
       <dialog
         ref={editDialogRef}

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join, relative } from 'node:path'
 import { after, beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
@@ -933,4 +935,95 @@ test('SSR рендер компонентов и pure-хелперы (ProjectOve
     profile: { ...profileInitial, avatar_url: 'data:image/png;base64,iVBORw0KGgo=' },
   }))
   assert.match(menuAvatarHtml, /<img src="data:image\/png;base64,/)
+})
+
+test('OpenAPI query-фильтры (backlog/materials/team-reviews), formatSprintError и formatMemberError', async () => {
+  clientMod.setAccessToken('jwt-work')
+
+  mockFetch(url => {
+    assert.equal(
+      url,
+      '/api/v1/projects/p1/backlog?q=%D0%BF%D0%B0%D1%80%D1%81%D0%B5%D1%80&type=task&priority=high&status=todo&executor=agent',
+    )
+    return jsonResponse({ backlog_version: 4, items: [] })
+  })
+  const filteredBacklog = await backlogMod.backlogApi.list('p1', {
+    q: ' парсер ',
+    type: 'task',
+    priority: 'high',
+    status: 'todo',
+    executor: 'agent',
+  })
+  assert.equal(filteredBacklog.backlog_version, 4)
+
+  mockFetch(url => {
+    assert.equal(url, '/api/v1/projects/p1/backlog')
+    return jsonResponse({ backlog_version: 4, items: [] })
+  })
+  await backlogMod.backlogApi.list('p1')
+
+  mockFetch(url => {
+    assert.equal(url, '/api/v1/projects/p1/materials?limit=25&offset=50')
+    return jsonResponse([])
+  })
+  await artifactsMod.materialsApi.list('p1', { limit: 25, offset: 50 })
+
+  mockFetch(url => {
+    assert.equal(url, '/api/v1/projects/p1/team-reviews?kind=retro&sprint_id=s1')
+    return jsonResponse([])
+  })
+  await reviewsMod.teamReviewsApi.list('p1', { kind: 'retro', sprint_id: 's1' })
+
+  const capErr = new clientMod.ApiError(409, 'SPRINT_CAPACITY_EXCEEDED', 'Capacity exceeded', {
+    planned_total: 24,
+    capacity_limit: 16,
+  })
+  assert.match(sprintsMod.formatSprintError(capErr, 'fallback'), /24 из 16/)
+
+  const activeErr = new clientMod.ApiError(409, 'ACTIVE_SPRINT_EXISTS', 'Active exists')
+  assert.match(sprintsMod.formatSprintError(activeErr, 'fallback'), /уже есть активный спринт/)
+
+  const verErr = new clientMod.ApiError(409, 'SPRINT_VERSION_CONFLICT', 'Stale')
+  assert.match(sprintsMod.formatSprintError(verErr, 'fallback'), /другим участником/)
+
+  const limit409 = new clientMod.ApiError(409, 'PROJECT_MEMBER_LIMIT_EXCEEDED', 'Too many members')
+  assert.match(membersMod.formatMemberError(limit409, 'fallback'), /не более 7/)
+
+  const limit422 = new clientMod.ApiError(422, 'VALIDATION_ERROR', 'Максимум 7 участников в команде')
+  assert.match(membersMod.formatMemberError(limit422, 'fallback'), /не более 7/)
+
+  const ownerErr = new clientMod.ApiError(409, 'OWNER_CANNOT_LEAVE', 'Owner cannot leave')
+  assert.match(membersMod.formatMemberError(ownerErr, 'fallback'), /Владелец проекта не может покинуть/)
+})
+
+test('гигиена frontend/src: 0 mock*.ts, 0 импортов mock* и localStorage только для JWT в client.ts', () => {
+  const srcRoot = join(root, 'src')
+  const walk = dir => {
+    const out = []
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) out.push(...walk(full))
+      else out.push(full)
+    }
+    return out
+  }
+  const files = walk(srcRoot)
+  const mockFiles = files.filter(file => /(^|[\\/])mock[^\\/]*\.tsx?$/i.test(file))
+  assert.deepEqual(mockFiles, [])
+
+  const codeFiles = files.filter(file => /\.(ts|tsx)$/.test(file))
+  const mockImports = []
+  const storageHits = []
+  for (const file of codeFiles) {
+    const rel = relative(srcRoot, file).replace(/\\/g, '/')
+    const text = readFileSync(file, 'utf8')
+    if (/import\s+[^;]*mock/i.test(text) || /from\s+['"][^'"]*mock/i.test(text) || /\bmock/i.test(text)) {
+      mockImports.push(rel)
+    }
+    if (/\b(?:localStorage|sessionStorage)\b/.test(text)) {
+      storageHits.push(rel)
+    }
+  }
+  assert.deepEqual(mockImports, [])
+  assert.deepEqual(storageHits, ['api/client.ts'])
 })

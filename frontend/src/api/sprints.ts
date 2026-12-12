@@ -1,4 +1,4 @@
-import { ApiError, apiRequest } from './client'
+import { ApiError, apiRequest, errorMessage } from './client'
 import type {
   CapacityUnit,
   ProjectMemberOut,
@@ -195,4 +195,24 @@ export const sprintsApi = {
       method: 'POST',
     })
   },
+}
+
+/** Форматирует ошибки API спринтов (ёмкость, второй активный спринт, конфликт версий). */
+export function formatSprintError(error: unknown, fallback: string): string {
+  if (!(error instanceof ApiError)) return fallback
+  if (error.code === 'SPRINT_CAPACITY_EXCEEDED') {
+    const planned = error.details?.planned_total
+    const limit = error.details?.capacity_limit
+    if (typeof planned === 'number' && typeof limit === 'number') {
+      return `Превышена ёмкость спринта (${planned} из ${limit}). Уменьшите состав задач или увеличьте лимит.`
+    }
+    return error.message || 'Превышена доступная ёмкость спринта. Уменьшите состав задач или скорректируйте лимит.'
+  }
+  if (error.code === 'ACTIVE_SPRINT_EXISTS') {
+    return 'Нельзя запустить спринт: в проекте уже есть активный спринт. Сначала завершите текущий активный спринт.'
+  }
+  if (error.code === 'SPRINT_VERSION_CONFLICT') {
+    return 'Спринт был изменён в другой вкладке или другим участником.'
+  }
+  return errorMessage(error, fallback)
 }

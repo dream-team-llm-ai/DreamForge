@@ -1,0 +1,312 @@
+import { Backlog } from './Backlog'
+import { Canvas } from './Canvas'
+import { ConflictBar } from './ConflictBar'
+import { Icon, IconButton } from './Icon'
+import { Ikr } from './Ikr'
+import { ProjectOverview } from './ProjectOverview'
+import { Research } from './Research'
+import { Smarter } from './Smarter'
+import { Sprints } from './Sprints'
+import { StoryMap } from './StoryMap'
+import { Theory } from './Theory'
+import { TrainerPanel } from './TrainerPanel'
+import { useWorkspaceContext } from './WorkspaceContext'
+import { isTheoryTab, theorySection, theoryTab, type Panel } from './panels'
+import { pickerToolIds, tools } from './tools'
+
+function WorkspacePanelContent({ panel }: { panel: Panel }) {
+  const { state, actions } = useWorkspaceContext()
+
+  switch (panel.active) {
+    case 'trainer':
+      return <TrainerPanel />
+    case 'overview':
+      return (
+        <ProjectOverview
+          project={state.project}
+          members={state.members}
+          overview={state.overview}
+          onOpenTeam={() => actions.setTeamModalOpen(true)}
+          onOpen={tool => actions.openTool(tool, panel.id)}
+          onOpenTrainer={() => actions.openTool('trainer', panel.id)}
+          onSave={actions.updateProject}
+        />
+      )
+    case 'ikr':
+      return (
+        <>
+          <ConflictBar controller={state.ikrEditor} />
+          <Ikr
+            value={state.ikrEditor.value}
+            onChange={state.ikrEditor.change}
+            error={state.ikrEditor.error}
+          />
+        </>
+      )
+    case 'smarter':
+      return (
+        <>
+          <ConflictBar controller={state.smarterEditor} />
+          <Smarter
+            value={state.smarterEditor.value}
+            onChange={state.smarterEditor.change}
+            error={state.smarterEditor.error}
+          />
+        </>
+      )
+    case 'research':
+      return (
+        <>
+          <ConflictBar controller={state.researchEditor} label="План исследования" />
+          <ConflictBar controller={state.analysisEditor} label="Анализ исследований" />
+          <Research
+            plan={state.researchEditor.value}
+            onChange={state.researchEditor.change}
+            error={state.researchEditor.error}
+            activeTab={state.researchTab}
+            onTabChange={actions.setResearchTab}
+            materials={state.materials}
+            onSaveMaterial={actions.saveMaterial}
+            analysis={state.analysisEditor.value}
+            onChangeAnalysis={state.analysisEditor.change}
+            analysisError={state.analysisEditor.error}
+          />
+        </>
+      )
+    case 'canvas':
+      return (
+        <>
+          <ConflictBar controller={state.canvasEditor} />
+          <Canvas
+            value={state.canvasEditor.value}
+            onChange={state.canvasEditor.change}
+            error={state.canvasEditor.error}
+          />
+        </>
+      )
+    case 'stories':
+      return (
+        <>
+          <ConflictBar controller={state.storyMapEditor} />
+          <StoryMap
+            value={state.storyMapEditor.value}
+            onChange={state.storyMapEditor.change}
+            error={state.storyMapEditor.error}
+          />
+        </>
+      )
+    case 'backlog':
+      return (
+        <Backlog
+          items={state.backlog}
+          visibleItems={state.filteredBacklogItems}
+          filters={state.backlogFilters}
+          onFiltersChange={actions.setBacklogFilters}
+          filterStatus={state.backlogFilterStatus}
+          members={state.members}
+          backlogVersion={state.backlogVersion}
+          onCreate={actions.createBacklogItem}
+          onUpdate={actions.updateBacklogItem}
+          onDelete={actions.deleteBacklogItem}
+          onReorder={actions.reorderBacklog}
+          onLoadAgentBrief={actions.loadAgentBrief}
+          error={state.backlogError}
+        />
+      )
+    case 'sprints':
+      return (
+        <>
+          <ConflictBar controller={state.sprintEditor} label="Спринты" />
+          <ConflictBar controller={state.reviewConflictController} label="Встречи команды" />
+          <Sprints
+            sprints={state.sprints}
+            activeSprintId={state.activeSprintId}
+            backlogItems={state.backlog}
+            members={state.members}
+            onSelectSprint={actions.setActiveSprintId}
+            onChangeSprints={state.sprintEditor.change}
+            onCreateSprint={actions.createSprint}
+            onStartSprint={actions.startSprint}
+            onCompleteSprint={actions.completeSprint}
+            error={state.sprintEditor.error}
+            activeTab={state.sprintsTab}
+            onTabChange={actions.setSprintsTab}
+            reviews={state.teamReviews}
+            onChangeReviews={actions.saveTeamReview}
+            reviewsError={state.teamReviewsError}
+          />
+        </>
+      )
+    default: {
+      if (panel.active && isTheoryTab(panel.active)) {
+        return (
+          <Theory
+            key={panel.active}
+            section={theorySection(state.layout, panel.active)}
+            scrollTop={state.layout.theoryScroll[panel.active]}
+            onPosition={(section, scrollTop) => {
+              const tool = panel.active
+              if (tool && isTheoryTab(tool)) {
+                actions.dispatchLayout({ type: 'theory-section', tool, section, scrollTop })
+              }
+            }}
+            onOpenTab={section => actions.openTool(theoryTab(section), panel.id, section)}
+          />
+        )
+      }
+      return (
+        <div className="workspace-placeholder">
+          <button type="button" className="text-button" onClick={() => actions.toggleMenu(panel.id)}>
+            Открыть инструмент
+          </button>
+        </div>
+      )
+    }
+  }
+}
+
+/** Панель рабочего пространства с вкладками (DnD), меню инструментов и контентом активного модуля. */
+export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | undefined }) {
+  const { state, actions, meta } = useWorkspaceContext()
+
+  return (
+    <section
+      className={state.draggedTab ? 'workspace-panel workspace-panel--drop' : 'workspace-panel'}
+      aria-label={panel.id === 'left' ? 'Первая панель' : 'Вторая панель'}
+      onPointerDown={() => actions.dispatchLayout({ type: 'focus', panel: panel.id })}
+      onFocusCapture={() => actions.dispatchLayout({ type: 'focus', panel: panel.id })}
+      onDragOver={actions.allowDrop}
+      onDrop={event => actions.dropTab(event, panel.id)}
+    >
+      <div className="workspace-toolbar">
+        <div className="workspace-tab-strip">
+          <div className="workspace-tabs" role="tablist" aria-label="Вкладки панели">
+            {panel.tabs.map(tool => (
+              <div
+                key={tool}
+                title={meta.tabLabel(tool)}
+                className={[
+                  'workspace-tab',
+                  panel.active === tool ? 'workspace-tab--active' : '',
+                  state.draggedTab === tool ? 'workspace-tab--dragging' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+                draggable
+                onDragStart={event => {
+                  event.dataTransfer.setData(meta.tabTransferType, tool)
+                  event.dataTransfer.effectAllowed = 'move'
+                  actions.setDraggedTab(tool)
+                }}
+                onDragEnd={() => actions.setDraggedTab(null)}
+                onDragOver={actions.allowDrop}
+                onDrop={event => actions.dropTab(event, panel.id, tool)}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  id={`tab-${panel.id}-${tool}`}
+                  aria-selected={panel.active === tool}
+                  aria-controls={`panel-${panel.id}`}
+                  onClick={() => actions.openTool(tool, panel.id)}
+                  aria-keyshortcuts={
+                    other ? (panel.id === 'left' ? 'Alt+ArrowRight' : 'Alt+ArrowLeft') : undefined
+                  }
+                  onKeyDown={event => {
+                    const direction = panel.id === 'left' ? 'ArrowRight' : 'ArrowLeft'
+                    if (other && event.altKey && event.key === direction) {
+                      event.preventDefault()
+                      actions.dispatchLayout({ type: 'move', panel: other.id, tool })
+                    }
+                  }}
+                >
+                  <Icon
+                    name={!isTheoryTab(tool) && tool !== 'trainer' ? `${tool}-tab` : tools[tool].icon}
+                  />
+                  <span>{meta.tabLabel(tool)}</span>
+                </button>
+                <IconButton
+                  icon="close"
+                  label={`Закрыть вкладку «${meta.tabLabel(tool)}»`}
+                  onClick={() => actions.dispatchLayout({ type: 'close-tab', panel: panel.id, tool })}
+                />
+              </div>
+            ))}
+          </div>
+          <div className="workspace-add-tab">
+            <IconButton
+              icon="plus"
+              label="Новая вкладка"
+              aria-haspopup="menu"
+              aria-expanded={state.menu === panel.id}
+              onClick={event => actions.toggleMenu(panel.id, event.currentTarget)}
+            />
+          </div>
+        </div>
+        <div className="workspace-toolbar-actions">
+          {other ? (
+            <>
+              <IconButton
+                icon={state.layout.maximized ? 'minimize' : 'maximize'}
+                label={state.layout.maximized ? 'Восстановить панели' : 'Развернуть панель'}
+                onClick={() => actions.dispatchLayout({ type: 'maximize', panel: panel.id })}
+              />
+              <IconButton
+                icon="panel-close"
+                label="Закрыть панель"
+                onClick={() => {
+                  actions.setMenu(null)
+                  actions.dispatchLayout({ type: 'close-panel', panel: panel.id })
+                }}
+              />
+            </>
+          ) : (
+            <IconButton
+              icon="split"
+              label="Разделить рабочую область"
+              onClick={() => {
+                actions.setMenu(null)
+                actions.dispatchLayout({ type: 'split', panel: panel.id })
+              }}
+            />
+          )}
+        </div>
+      </div>
+      {state.menu === panel.id && (
+        <div
+          ref={meta.menuRef}
+          className="workspace-menu"
+          role="menu"
+          aria-label="Открыть инструмент"
+          style={{ left: `${state.menuPos.left}px`, transformOrigin: `${state.menuPos.originX}px top` }}
+        >
+          {pickerToolIds.map(tool => (
+            <button
+              key={tool}
+              type="button"
+              role="menuitem"
+              onClick={() =>
+                isTheoryTab(tool) ? actions.openTheory(panel.id) : actions.openTool(tool, panel.id)
+              }
+            >
+              <span aria-hidden="true">
+                <Icon name={`picker-${isTheoryTab(tool) ? 'materials' : tool}`} />
+              </span>
+              {isTheoryTab(tool) ? 'Теория' : tools[tool].label}
+            </button>
+          ))}
+        </div>
+      )}
+      <div
+        className="workspace-panel-content"
+        id={`panel-${panel.id}`}
+        inert={Boolean(panel.active && state.applyingModules.has(panel.active))}
+        role={panel.active ? 'tabpanel' : undefined}
+        aria-labelledby={panel.active ? `tab-${panel.id}-${panel.active}` : undefined}
+        onPointerDown={() => actions.setMenu(null)}
+      >
+        <WorkspacePanelContent panel={panel} />
+      </div>
+    </section>
+  )
+}

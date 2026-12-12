@@ -29,6 +29,7 @@ export interface VersionedEditorOptions<View, Saved> {
   debounceMs?: number
   onUnauthorized?: () => void
   mergeOnConflict?: (latestSaved: Saved, localView: View, previousConfirmed: Saved) => View
+  formatError?: (error: unknown, fallback: string) => string
 }
 
 export function useVersionedEditor<View, Saved>({
@@ -39,6 +40,7 @@ export function useVersionedEditor<View, Saved>({
   debounceMs = 450,
   onUnauthorized,
   mergeOnConflict,
+  formatError = errorMessage,
 }: VersionedEditorOptions<View, Saved>) {
   const confirmed = useRef(initial)
   const [value, setValue] = useState(() => toView(initial))
@@ -62,6 +64,8 @@ export function useVersionedEditor<View, Saved>({
   persistRef.current = persist
   const mergeOnConflictRef = useRef(mergeOnConflict)
   mergeOnConflictRef.current = mergeOnConflict
+  const formatErrorRef = useRef(formatError)
+  formatErrorRef.current = formatError
 
   const enqueue = useSaveQueue(onUnauthorized)
 
@@ -127,7 +131,7 @@ export function useVersionedEditor<View, Saved>({
         if (!silentError && id > reloadEpoch.current && (id === latest.current || isFunctional)) {
           const isConflict = err instanceof ApiError && err.code.endsWith('_VERSION_CONFLICT')
           if (isConflict && !isFunctional) setConflict(true)
-          setError(errorMessage(err, 'Не удалось сохранить изменения. Введённые данные сохранены в редакторе.'))
+          setError(formatErrorRef.current(err, 'Не удалось сохранить изменения. Введённые данные сохранены в редакторе.'))
         }
         throw err
       }
