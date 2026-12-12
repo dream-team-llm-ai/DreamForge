@@ -126,3 +126,19 @@
     transform: scale(0.95);
   }
 }
+
+@container (max-width: 460px) {
+  .artifact.smarter { padding: 14px 12px; }
+}
+
+@media (pointer: coarse) {
+  .trainer-proposal .primary-button, .trainer-copy { min-height: 40px; }
+}
+
+@media (max-width: 760px) and (pointer: coarse) {
+  .smarter-criterion .artifact-textarea { font-size: 16px; }
+}
+
+@media (min-width: 1600px) {
+  .artifact.smarter { padding-inline: max(20px, calc((100% - 1160px) / 2)); }
+}

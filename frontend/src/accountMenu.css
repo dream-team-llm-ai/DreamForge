@@ -193,8 +193,8 @@
 /* --- Модальное окно настроек аккаунта --- */
 
 .account-settings-dialog {
-  width: min(520px, calc(100vw - 24px));
-  max-height: calc(100dvh - 24px);
+  width: min(520px, calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+  max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   padding: 0;
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -513,6 +513,16 @@
     flex-direction: column;
     align-items: flex-start;
   }
+}
+
+@media (max-width: 1023px) and (pointer: coarse) {
+  .account-menu-trigger, .account-menu-item, .account-settings-tab, .account-settings-close,
+  .account-btn, .account-settings-dialog :is(input, select, textarea) { min-height: 44px; }
+  .account-settings-close { min-width: 44px; }
+}
+
+@media (max-width: 760px) and (pointer: coarse) {
+  .account-settings-dialog :is(input, select, textarea) { font-size: 16px; min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

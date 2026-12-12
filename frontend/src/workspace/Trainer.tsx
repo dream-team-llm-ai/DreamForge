@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
+import { BACKLOG_TYPE_LABELS } from '../api/backlog'
 import {
   TRAINER_MODE_LABELS,
   stagePrompt,
   starterPrompts,
   type Dialog,
+  type DraftOperation,
 } from '../api/trainer'
 import type {
   BacklogDraftPatch,
@@ -47,7 +49,7 @@ type TrainerProps = {
   materials: MaterialOut[]
   materialIds: string[]
   draftErrors: Record<string, string>
-  applyingDrafts: ReadonlySet<string>
+  draftOperations: ReadonlyMap<string, DraftOperation>
   busy: boolean
   statusNotice?: string
   mode: TrainerMode
@@ -56,6 +58,41 @@ type TrainerProps = {
   onSend: (text: string, topic?: PromptId) => void
   onApplyDraft: (dialogId: string, draft: DraftOut, rationale?: string) => Promise<void>
   onDismissDraft: (dialogId: string, draft: DraftOut) => Promise<void>
+}
+
+const PATCH_FIELD_LABELS: Record<string, string> = {
+  level_1_self_service: 'Уровень 1 (система сама решает задачу)',
+  level_2_no_system: 'Уровень 2 (результат без системы)',
+  level_3_no_need: 'Уровень 3 (функция не нужна)',
+  funnel_levels: 'Уровни воронки ИКР',
+  goals: 'Цели исследования',
+  research_questions: 'Исследовательские вопросы',
+  hypotheses: 'Гипотезы',
+  target_audience: 'Целевая аудитория',
+  methods: 'Методы исследования',
+  action_plan: 'План действий',
+  expected_results: 'Ожидаемые результаты',
+  summary: 'Итог',
+  findings: 'Ключевые выводы',
+  hypothesis_verdicts: 'Вердикты по гипотезам',
+  next_actions: 'Следующие шаги',
+  specific: 'S — Конкретность',
+  measurable: 'M — Измеримость',
+  achievable: 'A — Достижимость',
+  relevant: 'R — Значимость',
+  time_bound: 'T — Сроки',
+  evaluate: 'E — Оценка',
+  reevaluate: 'R — Пересмотр',
+  problem: 'Проблемы',
+  solution: 'Решения',
+  key_metrics: 'Ключевые метрики',
+  uvp: 'Уникальная ценность',
+  unfair_advantage: 'Скрытое преимущество',
+  channels: 'Каналы',
+  customer_segments: 'Сегменты клиентов',
+  cost_structure: 'Структура затрат',
+  revenue_streams: 'Источники доходов',
+  roles: 'Роли и задачи карты',
 }
 
 function renderPatchSummary(draft: DraftOut) {
@@ -72,7 +109,8 @@ function renderPatchSummary(draft: DraftOut) {
         <ul>
           {validItems.slice(0, 5).map((item, idx) => (
             <li key={idx}>
-              <strong>{item.title}</strong> ({item.item_type ?? 'story'},{' '}
+              <strong>{item.title}</strong> (
+              {BACKLOG_TYPE_LABELS[item.item_type ?? 'story']},{' '}
               {item.executor === 'agent' ? 'ИИ-агент' : 'Человек'})
             </li>
           ))}
@@ -117,9 +155,10 @@ function renderPatchSummary(draft: DraftOut) {
   const lines = Object.entries(patch)
     .filter(([, value]) => value !== undefined && value !== null)
     .map(([key, value]) => {
-      if (typeof value === 'string') return `${key}: ${value}`
-      if (Array.isArray(value)) return `${key}: ${value.length} эл.`
-      return `${key}: обновлено`
+      const label = PATCH_FIELD_LABELS[key] ?? key
+      if (typeof value === 'string') return `${label}: ${value}`
+      if (Array.isArray(value)) return `${label}: ${value.length} эл.`
+      return `${label}: обновлено`
     })
 
   if (!lines.length) return null
@@ -142,9 +181,17 @@ function buildCopyPayload(draft: DraftOut): string {
   return `${header}\n\n${patchLines}`
 }
 
+const PROPOSAL_STATUS_LABELS: ReadonlyMap<string, string> = new Map([
+  ['applied', 'Применено'],
+  ['applying', 'Применяется…'],
+  ['dismissed', 'Отклонено'],
+  ['dismissing', 'Отклоняется…'],
+])
+
 function ProposalCard({
   dialogId,
   draft,
+  operation,
   appliedRationale,
   error,
   onApply,
@@ -152,6 +199,7 @@ function ProposalCard({
 }: {
   dialogId: string
   draft: DraftOut
+  operation?: DraftOperation
   appliedRationale?: string | null
   error?: string
   onApply: (dialogId: string, draft: DraftOut, rationale?: string) => Promise<void>
@@ -161,7 +209,8 @@ function ProposalCard({
   const [rationale, setRationale] = useState('')
   const [copyStatus, setCopyStatus] = useState('')
 
-  const status = draft.status
+  const status = operation ?? draft.status
+  const statusLabel = PROPOSAL_STATUS_LABELS.get(status)
 
   async function copy() {
     try {
@@ -172,18 +221,20 @@ function ProposalCard({
     }
   }
 
+  const targetLabel = TARGET_KIND_LABELS[draft.target_kind]
+  const resolvedLabel = draft.target_label ?? ARTIFACT_TYPE_LABELS[draft.artifact_type]
+  const showDetailLabel = resolvedLabel && resolvedLabel !== targetLabel
+
   return (
     <div className="trainer-proposal">
       <div className="trainer-proposal-header">
         <div className="trainer-proposal-tags">
-          <span className="trainer-proposal-target">{TARGET_KIND_LABELS[draft.target_kind]}</span>
-          <span className="trainer-proposal-label">
-            {draft.target_label ?? ARTIFACT_TYPE_LABELS[draft.artifact_type]}
-          </span>
+          <span className="trainer-proposal-target">{targetLabel}</span>
+          {showDetailLabel && <span className="trainer-proposal-label">{resolvedLabel}</span>}
         </div>
-        {(status === 'applied' || status === 'dismissed' || status === 'applying') && (
+        {statusLabel && (
           <span className={`trainer-proposal-state trainer-proposal-state--${status}`}>
-            {status === 'applying' ? 'Применяется…' : status === 'applied' ? 'Применено' : 'Отклонено'}
+            {statusLabel}
           </span>
         )}
       </div>
@@ -208,24 +259,23 @@ function ProposalCard({
       )}
 
       <div className="trainer-proposal-actions">
-        <PrimaryButton
-          type="button"
-          disabled={status !== 'pending'}
-          onClick={() => { void onApply(dialogId, draft, rationale.trim() || undefined) }}
-        >
-          <Icon name="proposal-apply" />
-          {status === 'applied' ? 'Применено' : 'Применить'}
-        </PrimaryButton>
-
-        {(status === 'pending' || status === 'applying') && (
+        {(status === 'pending' || status === 'applying' || status === 'dismissing') && (
           <>
+            <PrimaryButton
+              type="button"
+              disabled={status !== 'pending'}
+              onClick={() => { void onApply(dialogId, draft, rationale.trim() || undefined) }}
+            >
+              <Icon name="proposal-apply" />
+              {status === 'applying' ? 'Применяется…' : 'Применить'}
+            </PrimaryButton>
             <button
               type="button"
               className="trainer-dismiss"
               disabled={status !== 'pending'}
               onClick={() => { void onDismiss(dialogId, draft) }}
             >
-              Отклонить
+              {status === 'dismissing' ? 'Отклоняется…' : 'Отклонить'}
             </button>
             <button
               type="button"
@@ -259,7 +309,7 @@ export function Trainer({
   materials,
   materialIds,
   draftErrors,
-  applyingDrafts,
+  draftOperations,
   busy,
   statusNotice,
   mode,
@@ -357,7 +407,8 @@ export function Trainer({
                 {message.role === 'trainer' && message.draft && (
                   <ProposalCard
                     dialogId={dialog.id}
-                    draft={applyingDrafts.has(message.draft.id) ? { ...message.draft, status: 'applying' } : message.draft}
+                    draft={message.draft}
+                    operation={draftOperations.get(message.draft.id)}
                     error={draftErrors[message.draft.id]}
                     appliedRationale={message.applied_rationale}
                     onApply={onApplyDraft}
@@ -454,13 +505,17 @@ export function Trainer({
           if (!busy && valid) onSend(draft)
         }}
       >
-        {materialIds.map(code => (
-          <div className="trainer-attachment" key={code}>
-            <span>{code} · {materials.find(item => item.code === code)?.title ?? 'Источник не найден'}</span>
-            <IconButton icon="close" label={'Открепить ' + code}
-              onClick={() => onMaterialIds(materialIds.filter(id => id !== code))} />
+        {materialIds.length > 0 && (
+          <div className="trainer-attachments">
+            {materialIds.map(code => (
+              <div className="trainer-attachment" key={code}>
+                <span>{code} · {materials.find(item => item.code === code)?.title ?? 'Источник не найден'}</span>
+                <IconButton icon="close" label={'Открепить ' + code}
+                  onClick={() => onMaterialIds(materialIds.filter(id => id !== code))} />
+              </div>
+            ))}
           </div>
-        ))}
+        )}
         {materialIds.length === 20 && <small className="trainer-character-count">Можно прикрепить до 20 материалов.</small>}
         <div className="trainer-composer">
           {availableMaterials.length > 0 && materialIds.length < 20 && (
@@ -478,7 +533,7 @@ export function Trainer({
             aria-describedby={draft.length >= 3600 ? 'trainer-character-count' : undefined}
             rows={2}
             maxLength={4000}
-            placeholder="Задай вопрос или попроси помочь…"
+            placeholder="Задайте вопрос или попросите помочь…"
             value={draft}
             onChange={event => onDraft(event.target.value)}
           />

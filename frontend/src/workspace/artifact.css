@@ -75,7 +75,7 @@
 .ikr-funnel [draggable="true"] { cursor: grab; }
 .ikr-funnel .ikr-funnel-dragged { opacity: 0.6; }
 .trainer--context { padding-bottom: 10.8px; }
-.trainer--context .trainer-composer { height: 41.4px; }
+.trainer--context .trainer-composer { min-height: 41.4px; }
 .trainer--context .trainer-messages { font-size: 12.6px; line-height: 18.9px; }
 .trainer-context-prompts { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10.8px; }
 .trainer-context-prompts button {
@@ -90,3 +90,29 @@
   transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease;
 }
 .trainer-context-prompts button:active:enabled { transform: scale(0.97); }
+
+@container (max-width: 460px) {
+  .artifact { padding: 14px 12px 16px; }
+  .ikr-funnel li { width: 100% !important; min-width: 0; padding-inline: 10px; }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .ikr-funnel li > .workspace-icon-button { opacity: 1; pointer-events: auto; }
+}
+
+@media (pointer: coarse) {
+  .trainer-context-prompts button { min-height: 40px; padding: 6px 12px; }
+  .ikr-funnel li > .workspace-icon-button {
+    width: 38px;
+    height: 38px;
+    @media (max-width: 1023px) { width: 40px; height: 40px; }
+  }
+}
+
+@media (max-width: 760px) and (pointer: coarse) {
+  .artifact-textarea, .ikr-funnel li input { font-size: 16px; }
+}
+
+@media (min-width: 1600px) {
+  .artifact.ikr { padding-inline: max(19.8px, calc((100% - 1160px) / 2)); }
+}

@@ -1,0 +1,636 @@
+import {
+  createContext,
+  use,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type DragEvent,
+  type PointerEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react'
+import type { Profile } from '../api/account'
+import { backlogApi, type BacklogFilters } from '../api/backlog'
+import { ApiError, errorMessage } from '../api/client'
+import { projectApi, type Project } from '../api/projects'
+import type {
+  AgentBriefOut,
+  AuthTokenResponse,
+  BacklogItemCreate,
+  BacklogItemOut,
+  BacklogItemUpdate,
+  BacklogReorderRequest,
+  CanvasData,
+  DialogOut,
+  DraftOut,
+  MaterialCreate,
+  MaterialOut,
+  MaterialUpdate,
+  ProjectMemberOut,
+  ProjectOut,
+  ProjectOverviewOut,
+  ResearchAnalysisData,
+  SprintDetailOut,
+  StoryMapData,
+  TeamReviewOut,
+  TrainerMode,
+} from '../api/types'
+import type { Ikr as IkrValue, ResearchPlan, SmarterDraft } from '../api/artifacts'
+import type { Dialog, DraftOperation } from '../api/trainer'
+import type { ResearchSubtab } from './Research'
+import type { SprintsSubtab } from './Sprints'
+import type { PromptId } from './Trainer'
+import type { Layout, LayoutAction, Panel, PanelId, StageId, ToolId } from './panels'
+import { useSaveQueue } from './useSaveQueue'
+import { useWorkspaceArtifacts } from './hooks/useWorkspaceArtifacts'
+import type { WorkspaceInitialData } from './hooks/useWorkspaceData'
+import { useWorkspaceLayout, useWorkspaceSync } from './hooks/useWorkspaceLayout'
+import { useWorkspacePlanning } from './hooks/useWorkspacePlanning'
+import { useWorkspaceTrainer } from './hooks/useWorkspaceTrainer'
+import { restoreWorkspace } from './workspaceStorage'
+
+export interface WorkspaceProps {
+  profile: Profile
+  project: Project
+  onProjects?: () => void
+  onLogout?: () => void
+  onUnauthorized?: () => void
+  onProfileChange?: (next: AuthTokenResponse) => void
+  onAccountDeleted?: () => void
+  onSelectProject?: (project: ProjectOut) => void
+  onCreateProject?: () => void
+  onProjectUpdated?: (project: ProjectOut) => void
+}
+
+export interface ConflictController {
+  conflict: boolean
+  overwriteConflict: () => Promise<void>
+  reloadFromLatest: () => Promise<void> | void
+}
+
+export interface EditorBinding<T> extends ConflictController {
+  value: T
+  error: string
+  change: (next: T) => void
+}
+
+export interface WorkspaceState {
+  profile: Profile
+  project: Project
+  overview: ProjectOverviewOut
+  workspaceError: string
+  layout: Layout
+  visiblePanels: Panel[]
+  renderedPanels: Panel[]
+  isMobile: boolean
+  isCompactViewport: boolean
+  mobileNavOpen: boolean
+  stacked: boolean
+  collapsed: boolean
+  split: number
+  menu: PanelId | null
+  menuPos: { left: number; originX: number }
+  historyOpen: boolean
+  tabLimitNotice: boolean
+  tabsAtLimit: boolean
+  draggedTab: ToolId | null
+  selectedTool: ToolId | null | undefined
+  scope: StageId | undefined
+  trainerMode: TrainerMode
+  teamModalOpen: boolean
+  members: ProjectMemberOut[]
+  materials: MaterialOut[]
+  researchTab: ResearchSubtab
+  ikrEditor: EditorBinding<IkrValue>
+  smarterEditor: EditorBinding<SmarterDraft>
+  researchEditor: EditorBinding<ResearchPlan>
+  analysisEditor: EditorBinding<ResearchAnalysisData>
+  canvasEditor: EditorBinding<CanvasData>
+  storyMapEditor: EditorBinding<StoryMapData>
+  backlog: BacklogItemOut[]
+  filteredBacklogItems: BacklogItemOut[] | undefined
+  backlogFilters: BacklogFilters
+  backlogFilterStatus: 'idle' | 'loading'
+  backlogVersion: number
+  backlogError: string
+  sprints: SprintDetailOut[]
+  sprintEditor: EditorBinding<SprintDetailOut[]>
+  activeSprintId: string | null
+  sprintsTab: SprintsSubtab
+  teamReviews: TeamReviewOut[]
+  reviewConflictController: ConflictController
+  teamReviewsError: string
+  dialogs: DialogOut[]
+  trainerDialogSummary: DialogOut | undefined
+  trainerDialog: Dialog | undefined
+  draft: string
+  materialIds: string[]
+  draftErrors: Record<string, string>
+  draftOperations: ReadonlyMap<string, DraftOperation>
+  applyingModules: ReadonlySet<string>
+  pendingDialog: string | undefined
+  chatError: string
+  chatStatusNotice: string
+}
+
+export interface WorkspaceActions {
+  onProjects?: () => void
+  onLogout?: () => void
+  onProfileChange?: (next: AuthTokenResponse) => void
+  onAccountDeleted?: () => void
+  onSelectProject?: (project: ProjectOut) => void
+  onCreateProject?: () => void
+  dispatchLayout: Dispatch<LayoutAction>
+  setCollapsed: (updater: (current: boolean) => boolean) => void
+  setMobileNavOpen: (open: boolean) => void
+  closeMobileNav: (restoreFocus?: boolean) => void
+  setSplit: (updater: number | ((value: number) => number)) => void
+  clampSplit: (value: number) => number
+  setMenu: (panel: PanelId | null) => void
+  setHistoryOpen: (open: boolean) => void
+  setDraggedTab: (tool: ToolId | null) => void
+  openTool: (tool: ToolId, panel?: PanelId, section?: StageId) => void
+  openTheory: (panel?: PanelId) => void
+  toggleMenu: (panel: PanelId, anchor?: HTMLButtonElement) => void
+  closeHistory: (restoreFocus: boolean) => void
+  resizePanels: (event: PointerEvent<HTMLDivElement>) => void
+  finishResize: () => void
+  allowDrop: (event: DragEvent) => void
+  dropTab: (event: DragEvent, panel: PanelId, before?: ToolId) => void
+  setTeamModalOpen: (open: boolean) => void
+  updateProject: (next: { title?: string; description?: string }) => Promise<void>
+  setResearchTab: (tab: ResearchSubtab) => void
+  saveMaterial: (id: string | null, payload: MaterialCreate & MaterialUpdate) => Promise<void>
+  setBacklogFilters: (next: BacklogFilters) => void
+  createBacklogItem: (data: BacklogItemCreate) => Promise<BacklogItemOut>
+  updateBacklogItem: (id: string, data: BacklogItemUpdate) => Promise<BacklogItemOut>
+  deleteBacklogItem: (id: string) => Promise<void>
+  reorderBacklog: (request: BacklogReorderRequest) => Promise<void>
+  loadAgentBrief: (itemId: string) => Promise<AgentBriefOut>
+  setActiveSprintId: (id: string) => void
+  setSprintsTab: (tab: SprintsSubtab) => void
+  createSprint: () => Promise<void>
+  startSprint: (sprintId: string) => Promise<void>
+  completeSprint: (sprintId: string) => Promise<void>
+  saveTeamReview: (next: TeamReviewOut, optimistic?: boolean) => Promise<TeamReviewOut>
+  addMember: (email: string) => Promise<void>
+  removeMember: (id: string) => Promise<void>
+  selectDialog: (id?: string) => void
+  setDraft: (value: string) => void
+  setMaterialIds: (ids: string[]) => void
+  send: (text: string, topic?: PromptId) => Promise<void> | void
+  applyDraft: (dialogId: string, draft: DraftOut, rationale?: string) => Promise<void>
+  dismissDraft: (dialogId: string, draft: DraftOut) => Promise<void>
+}
+
+export interface WorkspaceMeta {
+  tabTransferType: string
+  tabLabel: (tool: ToolId) => string
+  panelArea: RefObject<HTMLDivElement | null>
+  slotRefs: RefObject<[HTMLDivElement | null, HTMLDivElement | null]>
+  trainerChat: RefObject<HTMLDivElement | null>
+  historyHandle: RefObject<HTMLButtonElement | null>
+  historyClose: RefObject<HTMLButtonElement | null>
+  mobileNavTriggerRef: RefObject<HTMLButtonElement | null>
+  mobileNavCloseRef: RefObject<HTMLButtonElement | null>
+  menuRef: RefObject<HTMLDivElement | null>
+}
+
+export interface WorkspaceContextValue {
+  state: WorkspaceState
+  actions: WorkspaceActions
+  meta: WorkspaceMeta
+}
+
+const WorkspaceContext = createContext<WorkspaceContextValue | null>(null)
+
+export function useWorkspaceContext(): WorkspaceContextValue {
+  const ctx = use(WorkspaceContext)
+  if (!ctx) {
+    throw new Error('useWorkspaceContext должен использоваться внутри WorkspaceProvider.')
+  }
+  return ctx
+}
+
+export function WorkspaceProvider({
+  props,
+  initialData,
+  children,
+}: {
+  props: WorkspaceProps
+  initialData: WorkspaceInitialData
+  children: ReactNode
+}) {
+  const {
+    profile,
+    project: initialProject,
+    onProjects,
+    onLogout,
+    onUnauthorized,
+    onProfileChange,
+    onAccountDeleted,
+    onSelectProject,
+    onCreateProject,
+    onProjectUpdated,
+  } = props
+
+  const [project, setProject] = useState(initialProject)
+  const projectId = project.id
+  const enqueue = useSaveQueue(onUnauthorized)
+
+  const mountedRef = useRef(true)
+  const unmountAbortRef = useRef<AbortController | null>(null)
+  useEffect(() => {
+    mountedRef.current = true
+    const controller = new AbortController()
+    unmountAbortRef.current = controller
+    return () => {
+      mountedRef.current = false
+      controller.abort()
+    }
+  }, [])
+
+  const [overview, setOverview] = useState<ProjectOverviewOut>(initialData.overview)
+  const overviewReqRef = useRef(0)
+  const refreshOverview = useCallback(async () => {
+    const reqId = ++overviewReqRef.current
+    try {
+      const fresh = await projectApi.getOverview(projectId, unmountAbortRef.current?.signal)
+      if (mountedRef.current && overviewReqRef.current === reqId) {
+        setOverview(fresh)
+      }
+    } catch {
+      // Игнорируем фоновые ошибки обновления обзора (401 обработает client.ts).
+    }
+  }, [projectId])
+
+  const notifySaved = useCallback(() => {
+    void refreshOverview()
+  }, [refreshOverview])
+
+  const onProjectBacklogVersion = useCallback((version: number) => {
+    setProject(previous => ({ ...previous, backlog_version: version }))
+  }, [])
+
+  const [initialWorkspace] = useState(() =>
+    restoreWorkspace(
+      initialData.workspace,
+      initialData.preferences.theory_seen_tools,
+      initialData.activeDialog?.module_type ??
+        initialData.dialogs.find(d => d.id === initialData.workspace.state.active_dialog_id)?.module_type,
+    ),
+  )
+
+  const artifacts = useWorkspaceArtifacts({
+    projectId,
+    initialData,
+    enqueue,
+    onSaved: notifySaved,
+    onUnauthorized,
+  })
+
+  const planning = useWorkspacePlanning({
+    projectId,
+    initialData,
+    initialActiveSprintId: initialWorkspace.activeSprintId ?? null,
+    currentUserId: profile.id,
+    enqueue,
+    mountedRef,
+    unmountAbortRef,
+    onProjectBacklogVersion,
+    onSaved: notifySaved,
+    onBeforeLeaveProject: flushAllEditors,
+    onLeaveProject: onProjects,
+    onUnauthorized,
+  })
+
+  const layoutState = useWorkspaceLayout({
+    initialWorkspace,
+    researchTab: artifacts.researchTab,
+    sprintsTab: planning.sprintsTab,
+  })
+
+  const closeHistoryOverlay = useCallback(() => {
+    layoutState.setHistoryOpen(false)
+  }, [layoutState.setHistoryOpen])
+
+  const trainer = useWorkspaceTrainer({
+    projectId,
+    authorName: profile.name,
+    initialDialogs: initialData.dialogs,
+    initialActiveDialog: initialData.activeDialog,
+    initialActiveDialogs: initialWorkspace.activeDialogs,
+    scope: layoutState.scope,
+    dialogScope: layoutState.dialogScope,
+    trainerMode: layoutState.trainerMode,
+    activeField: artifacts.smarterEditor.value.expanded ?? null,
+    targetSprintId: planning.activeSprintId,
+    enqueue,
+    mountedRef,
+    unmountAbortRef,
+    trainerChatRef: layoutState.trainerChat,
+    closeHistoryOverlay,
+    flushArtifact: artifacts.flushArtifact,
+    reloadArtifact: artifacts.reloadArtifact,
+    reloadBacklog: planning.reloadBacklog,
+    flushSprints: planning.sprintEditor.flush,
+    reloadSprints: planning.reloadSprints,
+    flushReviews: planning.flushReviews,
+    reloadReviews: planning.reloadReviews,
+    onDraftApplied: notifySaved,
+  })
+
+  const layoutSync = useWorkspaceSync({
+    projectId,
+    initialWorkspace: initialData.workspace,
+    initialTheorySeenTools: initialData.preferences.theory_seen_tools ?? [],
+    layout: layoutState.layout,
+    split: layoutState.split,
+    collapsed: layoutState.collapsed,
+    historyOpen: layoutState.historyOpen,
+    dialogScope: layoutState.dialogScope,
+    activeDialogs: trainer.activeDialogs,
+    persistedDialogIds: trainer.persistedDialogIds,
+    activeSprintId: planning.activeSprintId,
+    enqueue,
+  })
+
+  const [navigationError, setNavigationError] = useState('')
+  const workspaceError = navigationError || layoutSync.workspaceError
+  const leavingRef = useRef(false)
+  const hasUnsaved = () => artifacts.hasUnsavedArtifacts() || planning.sprintEditor.hasUnsaved() ||
+    planning.hasUnsavedReviews() || layoutSync.hasUnsaved()
+  const hasUnsavedRef = useRef(hasUnsaved)
+  hasUnsavedRef.current = hasUnsaved
+
+  useEffect(() => {
+    function confirmUnload(event: BeforeUnloadEvent) {
+      if (!hasUnsavedRef.current()) return
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener('beforeunload', confirmUnload)
+    return () => window.removeEventListener('beforeunload', confirmUnload)
+  }, [])
+
+  async function flushAllEditors() {
+    do {
+      const results = await Promise.allSettled([
+        artifacts.flushArtifacts(),
+        planning.sprintEditor.flush(),
+        planning.flushReviews(),
+        layoutSync.flush(),
+      ])
+      const failed = results.find(result => result.status === 'rejected')
+      if (failed) throw failed.reason
+    } while (hasUnsaved())
+  }
+
+  function guardNavigation<Args extends unknown[]>(action?: (...args: Args) => void) {
+    if (!action) return undefined
+    return async (...args: Args) => {
+      if (leavingRef.current) return
+      leavingRef.current = true
+      setNavigationError('')
+      try {
+        await flushAllEditors()
+        if (mountedRef.current) action(...args)
+      } catch (error) {
+        if (mountedRef.current && !(error instanceof ApiError && error.status === 401)) {
+          setNavigationError(errorMessage(error, 'Не удалось сохранить изменения перед выходом из проекта.'))
+        }
+      } finally {
+        leavingRef.current = false
+      }
+    }
+  }
+
+  const didMountOverviewRef = useRef(false)
+  useEffect(() => {
+    if (!didMountOverviewRef.current) {
+      didMountOverviewRef.current = true
+      return
+    }
+    if (layoutState.overviewVisible) void refreshOverview()
+  }, [layoutState.overviewVisible, refreshOverview])
+
+  const [teamModalOpen, setTeamModalOpenState] = useState(false)
+  const setTeamModalOpen = useCallback((open: boolean) => {
+    if (open) layoutState.setMobileNavOpen(false)
+    setTeamModalOpenState(open)
+  }, [layoutState.setMobileNavOpen])
+
+  const updateProject = useCallback(
+    async (next: { title?: string; description?: string }) => {
+      await enqueue('project', async () => {
+        const updated = await projectApi.updateProject(projectId, next)
+        if (!mountedRef.current) return
+        setProject(updated)
+        onProjectUpdated?.(updated)
+        void refreshOverview()
+      })
+    },
+    [enqueue, onProjectUpdated, projectId, refreshOverview],
+  )
+
+  const createBacklogItem = useCallback(
+    (data: BacklogItemCreate) =>
+      planning.mutateBacklog(() => backlogApi.create(projectId, data), (item, previous) => ({
+        ...previous,
+        items: previous.items.some(row => row.id === item.id) ? previous.items : [...previous.items, item],
+      })),
+    [planning.mutateBacklog, projectId],
+  )
+
+  const updateBacklogItem = useCallback(
+    (id: string, data: BacklogItemUpdate) =>
+      planning.mutateBacklog(() => backlogApi.update(projectId, id, data), (item, previous) => ({
+        ...previous,
+        items: previous.items.some(row => row.id === id)
+          ? previous.items.map(row => row.id === id && row.version <= item.version ? item : row)
+          : [...previous.items, item],
+      })),
+    [planning.mutateBacklog, projectId],
+  )
+
+  const deleteBacklogItem = useCallback(
+    (id: string) =>
+      planning.mutateBacklog(() => backlogApi.remove(projectId, id), (_, previous) => ({
+        ...previous,
+        items: previous.items.filter(item => item.id !== id),
+      })),
+    [planning.mutateBacklog, projectId],
+  )
+
+  const reorderBacklog = useCallback(
+    async (request: BacklogReorderRequest) => {
+      await planning.mutateBacklog(
+        () => backlogApi.reorder(projectId, request),
+        list => list,
+        true,
+      )
+    },
+    [planning.mutateBacklog, projectId],
+  )
+
+  const value = useMemo<WorkspaceContextValue>(
+    () => ({
+      state: {
+        profile,
+        project,
+        overview,
+        workspaceError,
+        layout: layoutState.layout,
+        visiblePanels: layoutState.visiblePanels,
+        renderedPanels: layoutState.renderedPanels,
+        isMobile: layoutState.isMobile,
+        isCompactViewport: layoutState.isCompactViewport,
+        mobileNavOpen: layoutState.mobileNavOpen,
+        stacked: layoutState.stacked,
+        collapsed: layoutState.collapsed,
+        split: layoutState.split,
+        menu: layoutState.menu,
+        menuPos: layoutState.menuPos,
+        historyOpen: layoutState.historyOpen,
+        tabLimitNotice: layoutState.tabLimitNotice,
+        tabsAtLimit: layoutState.tabsAtLimit,
+        draggedTab: layoutState.draggedTab,
+        selectedTool: layoutState.selectedTool,
+        scope: layoutState.scope,
+        trainerMode: layoutState.trainerMode,
+        teamModalOpen,
+        members: planning.members,
+        materials: artifacts.materials,
+        researchTab: artifacts.researchTab,
+        ikrEditor: artifacts.ikrEditor,
+        smarterEditor: artifacts.smarterEditor,
+        researchEditor: artifacts.researchEditor,
+        analysisEditor: artifacts.analysisEditor,
+        canvasEditor: artifacts.canvasEditor,
+        storyMapEditor: artifacts.storyMapEditor,
+        backlog: planning.backlog,
+        filteredBacklogItems: planning.filteredBacklogItems,
+        backlogFilters: planning.backlogFilters,
+        backlogFilterStatus: planning.backlogFilterStatus,
+        backlogVersion: planning.backlogVersion,
+        backlogError: planning.backlogError,
+        sprints: planning.sprints,
+        sprintEditor: planning.sprintEditor,
+        activeSprintId: planning.activeSprintId,
+        sprintsTab: planning.sprintsTab,
+        teamReviews: planning.teamReviews,
+        reviewConflictController: planning.reviewConflictController,
+        teamReviewsError: planning.teamReviewsError,
+        dialogs: trainer.dialogs,
+        trainerDialogSummary: trainer.trainerDialogSummary,
+        trainerDialog: trainer.trainerDialog,
+        draft: trainer.draft,
+        materialIds: trainer.materialIds,
+        draftErrors: trainer.draftErrors,
+        draftOperations: trainer.draftOperations,
+        applyingModules: trainer.applyingModules,
+        pendingDialog: trainer.pendingDialog,
+        chatError: trainer.chatError,
+        chatStatusNotice: trainer.chatStatusNotice,
+      },
+      actions: {
+        onProjects: guardNavigation(onProjects),
+        onLogout: guardNavigation(onLogout),
+        onProfileChange,
+        onAccountDeleted,
+        onSelectProject: guardNavigation(onSelectProject),
+        onCreateProject: guardNavigation(onCreateProject),
+        dispatchLayout: layoutState.dispatch,
+        setCollapsed: layoutState.setCollapsed,
+        setMobileNavOpen: layoutState.setMobileNavOpen,
+        closeMobileNav: layoutState.closeMobileNav,
+        setSplit: layoutState.setSplit,
+        clampSplit: layoutState.clampSplit,
+        setMenu: layoutState.setMenu,
+        setHistoryOpen: layoutState.setHistoryOpen,
+        setDraggedTab: layoutState.setDraggedTab,
+        openTool: layoutState.openTool,
+        openTheory: layoutState.openTheory,
+        toggleMenu: layoutState.toggleMenu,
+        closeHistory: layoutState.closeHistory,
+        resizePanels: layoutState.resizePanels,
+        finishResize: layoutState.finishResize,
+        allowDrop: layoutState.allowDrop,
+        dropTab: layoutState.dropTab,
+        setTeamModalOpen,
+        updateProject,
+        setResearchTab: artifacts.setResearchTab,
+        saveMaterial: artifacts.saveMaterial,
+        setBacklogFilters: planning.setBacklogFilters,
+        createBacklogItem,
+        updateBacklogItem,
+        deleteBacklogItem,
+        reorderBacklog,
+        loadAgentBrief: planning.loadAgentBrief,
+        setActiveSprintId: planning.setActiveSprintId,
+        setSprintsTab: planning.setSprintsTab,
+        createSprint: planning.createSprint,
+        startSprint: planning.startSprint,
+        completeSprint: planning.completeSprint,
+        saveTeamReview: planning.saveTeamReview,
+        addMember: planning.addMember,
+        removeMember: planning.removeMember,
+        selectDialog: trainer.selectDialog,
+        setDraft: trainer.setDraft,
+        setMaterialIds: trainer.setMaterialIds,
+        send: trainer.send,
+        applyDraft: trainer.applyDraft,
+        dismissDraft: trainer.dismissDraft,
+      },
+      meta: {
+        tabTransferType: layoutState.tabTransferType,
+        tabLabel: layoutState.tabLabel,
+        panelArea: layoutState.panelArea,
+        slotRefs: layoutState.slotRefs,
+        trainerChat: layoutState.trainerChat,
+        historyHandle: layoutState.historyHandle,
+        historyClose: layoutState.historyClose,
+        mobileNavTriggerRef: layoutState.mobileNavTriggerRef,
+        mobileNavCloseRef: layoutState.mobileNavCloseRef,
+        menuRef: layoutState.menuRef,
+      },
+    }),
+    [
+      artifacts.analysisEditor,
+      artifacts.canvasEditor,
+      artifacts.ikrEditor,
+      artifacts.materials,
+      artifacts.researchEditor,
+      artifacts.researchTab,
+      artifacts.saveMaterial,
+      artifacts.setResearchTab,
+      artifacts.smarterEditor,
+      artifacts.storyMapEditor,
+      createBacklogItem,
+      deleteBacklogItem,
+      layoutState,
+      onAccountDeleted,
+      onCreateProject,
+      onLogout,
+      onProfileChange,
+      onProjects,
+      onSelectProject,
+      overview,
+      planning,
+      profile,
+      project,
+      reorderBacklog,
+      setTeamModalOpen,
+      teamModalOpen,
+      trainer,
+      updateBacklogItem,
+      updateProject,
+      workspaceError,
+    ],
+  )
+
+  return <WorkspaceContext value={value}>{children}</WorkspaceContext>
+}

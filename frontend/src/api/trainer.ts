@@ -16,6 +16,8 @@ import type {
   TrainerMode,
 } from './types'
 
+export type DraftOperation = 'applying' | 'dismissing'
+
 export type Message = {
   id: string
   role: 'user' | 'trainer'
@@ -69,46 +71,46 @@ export const starterPrompts = [
 export const modeGreetings: Partial<Record<TrainerMode, { greeting: string; prompts: string[] }>> = {
   ikr: {
     greeting:
-      'Давайте сформулируем ИКР вашего проекта. Начнём с первого уровня: какую функцию должен самостоятельно выполнять ваш продукт?',
-    prompts: ['Помоги составить ИКР', 'Покажи пример ИКР'],
+      'Давайте сформулируем ИКР вашего проекта. Начнём с первого уровня: какую функцию система должна выполнять самостоятельно?',
+    prompts: ['Помогите составить ИКР', 'Покажите пример ИКР'],
   },
   research_plan: {
     greeting:
       'Опишите, что хотите проверить в исследовании. Я помогу уточнить гипотезу, способ проверки и критерий.',
-    prompts: ['Уточни гипотезу', 'Помоги выбрать участников'],
+    prompts: ['Уточните гипотезу', 'Помогите выбрать участников'],
   },
   research_analysis: {
     greeting:
-      'Готов помочь синтезировать проведённые материалы M01/R02, проверить вердикты по гипотезам и наметить следующие шаги.',
-    prompts: ['Собери выводы по M01 и R02', 'Проверь вердикты гипотез'],
+      'Готов помочь синтезировать проведённые материалы, проверить вердикты по гипотезам и наметить следующие шаги.',
+    prompts: ['Соберите выводы по материалам', 'Проверьте вердикты гипотез'],
   },
   smarter: {
     greeting: 'Какой критерий SMARTER сформулируем? Откройте его в редакторе и задайте вопрос.',
-    prompts: ['Уточни измеримость (M)', 'Предложи финальную формулировку'],
+    prompts: ['Уточните измеримость (M)', 'Предложите финальную формулировку'],
   },
   canvas: {
     greeting: 'Начнём с Lean Canvas. Опишите сегмент пользователей, его главную проблему и ценность.',
-    prompts: ['Помоги начать Lean Canvas', 'Уточни ценностное предложение'],
+    prompts: ['Помогите начать Lean Canvas', 'Уточните ценностное предложение'],
   },
   story_map: {
     greeting:
       'Построим карту пользовательских историй. Выберите роль, цель и минимальный сценарий для первой версии.',
-    prompts: ['Помоги составить карту', 'Предложи сценарий для студента'],
+    prompts: ['Помогите составить карту', 'Предложите базовый пользовательский сценарий'],
   },
   backlog: {
     greeting:
       'Соберём бэклог с исполнителями (человек / ИИ-агент) и критериями приёмки. Какие задачи нужны для проверки главной гипотезы?',
-    prompts: ['Предложи задачи для бэклога', 'Помоги расставить приоритеты'],
+    prompts: ['Предложите задачи для бэклога', 'Помогите расставить приоритеты'],
   },
   sprint: {
     greeting:
       'Давайте спланируем спринт с учётом доступности команды, резерва и лимита ёмкости. Какая главная цель спринта?',
-    prompts: ['Помоги спланировать спринт', 'Сформируй черновик спринта'],
+    prompts: ['Помогите спланировать спринт', 'Сформируйте черновик спринта'],
   },
   team_review: {
     greeting:
       'Помогу подвести итоги Daily, Demo или Retro и зафиксировать конкретные улучшения с ответственными и сроками.',
-    prompts: ['Подготовь черновик ретроспективы', 'Сформулируй итоги демо'],
+    prompts: ['Подготовьте черновик ретроспективы', 'Сформулируйте итоги демо'],
   },
 }
 
@@ -141,14 +143,14 @@ const MODULE_TO_STAGE: Partial<Record<DialogModule, StageId>> = {
 /** Преобразует детальный ответ диалога сервера в плоскую модель сообщений для UI. */
 export function dialogDetailToView(detail: DialogDetailOut): Dialog {
   const messages: Message[] = []
-  for (const turn of detail.turns) {
+  for (const turn of detail.turns ?? []) {
     messages.push({
       id: turn.user_message.id,
       role: 'user',
       author_name: turn.user_message.author_name,
       mode: turn.user_message.mode,
       text: turn.user_message.content,
-      material_ids: turn.user_message.material_ids,
+      material_ids: turn.user_message.material_ids ?? [],
       run_status: turn.run_status,
       client_message_id: turn.user_message.client_message_id,
     })
@@ -158,11 +160,11 @@ export function dialogDetailToView(detail: DialogDetailOut): Dialog {
         role: 'trainer',
         mode: turn.user_message.mode,
         text: turn.assistant_message.reply,
-        questions: turn.assistant_message.questions,
-        quick_replies: turn.assistant_message.quick_replies,
-        cited_source_ids: turn.assistant_message.cited_source_ids,
-        evidence_quotes: turn.assistant_message.evidence_quotes,
-        agent_steps: turn.assistant_message.agent_steps,
+        questions: turn.assistant_message.questions ?? [],
+        quick_replies: turn.assistant_message.quick_replies ?? [],
+        cited_source_ids: turn.assistant_message.cited_source_ids ?? [],
+        evidence_quotes: turn.assistant_message.evidence_quotes ?? [],
+        agent_steps: turn.assistant_message.agent_steps ?? [],
         draft: turn.assistant_message.draft,
         run_status: turn.run_status,
       })
@@ -217,8 +219,9 @@ export async function pollDialogUntilSettled(
 
   while (true) {
     const detail = await trainerApi.getDialog(projectId, dialogId, options?.signal)
-    const exactTurn = detail.turns.find(turn => turn.user_message.client_message_id === clientMessageId)
-    const matchingTurn = requireExactMatch ? exactTurn : exactTurn ?? detail.turns.at(-1)
+    const turns = detail.turns ?? []
+    const exactTurn = turns.find(turn => turn.user_message.client_message_id === clientMessageId)
+    const matchingTurn = requireExactMatch ? exactTurn : exactTurn ?? turns.at(-1)
 
     if (matchingTurn && matchingTurn.run_status !== 'running') {
       return detail
@@ -248,6 +251,7 @@ export interface SendTurnWithRecoveryParams {
   payload: SendMessageRequest | FirstMessageRequest
   signal?: AbortSignal
   onStatus?: (message: string) => void
+  onAccepted?: () => void
   pollIntervalMs?: number
   pollTimeoutMs?: number
   retryDelayMsOverride?: number
@@ -264,6 +268,7 @@ export async function sendTurnWithRecovery(
     payload,
     signal,
     onStatus,
+    onAccepted,
     pollIntervalMs,
     pollTimeoutMs,
     retryDelayMsOverride,
@@ -278,7 +283,7 @@ export async function sendTurnWithRecovery(
       } else {
         await trainerApi.sendMessage(projectId, dialogId, toSendMessagePayload(payload), signal)
       }
-      return await trainerApi.getDialog(projectId, dialogId, signal)
+      break
     } catch (error) {
       if (!(error instanceof ApiError)) throw error
 
@@ -297,15 +302,18 @@ export async function sendTurnWithRecovery(
           intervalMs: pollIntervalMs,
           timeoutMs: pollTimeoutMs,
           signal,
+          requireExactMatch: true,
         })
       }
 
       if (activeIsFirst && error.status === 409 && error.code === 'DIALOG_ALREADY_EXISTS') {
         const existing = await trainerApi.getDialog(projectId, dialogId, signal)
-        const existingTurn = existing.turns.find(
+        const turns = existing.turns ?? []
+        const existingTurn = turns.find(
           turn => turn.user_message.client_message_id === payload.client_message_id,
         )
         if (existingTurn) {
+          onAccepted?.()
           if (existingTurn.run_status !== 'running') return existing
           onStatus?.('ИИ-тренер завершает ответ…')
           return pollDialogUntilSettled(projectId, dialogId, payload.client_message_id, {
@@ -316,7 +324,7 @@ export async function sendTurnWithRecovery(
           })
         }
 
-        const lastTurn = existing.turns.at(-1)
+        const lastTurn = turns.at(-1)
         if (lastTurn?.run_status === 'running') {
           onStatus?.('ИИ-тренер завершает предыдущий ответ…')
           await pollDialogUntilSettled(projectId, dialogId, lastTurn.user_message.client_message_id, {
@@ -334,6 +342,8 @@ export async function sendTurnWithRecovery(
       throw error
     }
   }
+  onAccepted?.()
+  return trainerApi.getDialog(projectId, dialogId, signal)
 }
 
 /** HTTP-клиент диалогов с ИИ-тренером и применения/отклонения черновиков. */

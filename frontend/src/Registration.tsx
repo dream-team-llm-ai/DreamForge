@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { AccountLayout, PasswordField, validAccountEmail } from './AccountLayout'
 import { accountApi, type Profile } from './api/account'
 import { errorMessage } from './api/client'
@@ -37,6 +37,8 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
   const [submitted, setSubmitted] = useState(false)
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState('')
+  const attempt = useRef<AbortController | null>(null)
+  useLayoutEffect(() => () => attempt.current?.abort(), [])
   const errors = submitted ? validate(values) : {}
 
   function change(field: keyof RegistrationValues, value: string) {
@@ -45,7 +47,7 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (saving) return
+    if (attempt.current) return
 
     setSubmitted(true)
     setNotice('')
@@ -55,13 +57,20 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
       return
     }
 
+    const controller = new AbortController()
+    attempt.current = controller
+    const isCurrent = () => attempt.current === controller && !controller.signal.aborted
     setSaving(true)
     try {
-      onComplete(await accountApi.register({ ...values, invite_code: values.invite_code.trim() || null }))
+      const session = await accountApi.register({ ...values, invite_code: values.invite_code.trim() || null }, controller.signal)
+      if (isCurrent()) onComplete(session)
     } catch (error) {
-      setNotice(errorMessage(error, 'Не удалось создать аккаунт. Попробуйте ещё раз.'))
+      if (isCurrent()) setNotice(errorMessage(error, 'Не удалось создать аккаунт. Попробуйте ещё раз.'))
     } finally {
-      setSaving(false)
+      if (attempt.current === controller) {
+        attempt.current = null
+        if (!controller.signal.aborted) setSaving(false)
+      }
     }
   }
 
@@ -87,6 +96,7 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
       <p className="registration-login">
         Уже есть аккаунт? <a className="text-button" href="/login" onClick={event => {
           event.preventDefault()
+          attempt.current?.abort()
           navigate('/login')
         }}>Войти</a>
       </p>

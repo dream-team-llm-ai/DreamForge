@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { BACKLOG_EXECUTOR_LABELS, BACKLOG_PRIORITY_LABELS } from '../api/backlog'
-import { errorMessage } from '../api/client'
 import {
   SPRINT_STATUS_LABELS,
   canStartSprint,
   computeSprintCapacity,
+  formatSprintError,
 } from '../api/sprints'
 import type {
   BacklogExecutor,
@@ -159,8 +159,8 @@ export function Sprints({
       setDraftPlanRow(null)
       setPlanError('')
       setDraftValues({})
-    } catch {
-      // Ошибка сохранения отображается в разделе спринтов.
+    } catch (err) {
+      setActionError(formatSprintError(err, 'Не удалось создать спринт.'))
     } finally {
       setCreating(false)
     }
@@ -178,8 +178,18 @@ export function Sprints({
             </button>
           </div>
         </header>
+        {actionError && (
+          <div className="sprints-warning sprints-warning--danger" role="alert">
+            {actionError}
+          </div>
+        )}
         {error && <p className="field-error" role="alert">{error}</p>}
-        <p className="sprints-empty-tasks">Спринтов пока нет. Создайте первый спринт для планирования.</p>
+        <div className="sprints-empty-state">
+          <p>Спринтов пока нет. Создайте первый спринт, чтобы задать цель, оценить доступность команды и набрать задачи из бэклога.</p>
+          <button type="button" className="sprints-primary-btn" disabled={creating} onClick={handleCreateSprint}>
+            + Новый спринт
+          </button>
+        </div>
       </div>
     )
   }
@@ -486,7 +496,7 @@ export function Sprints({
                 try {
                   await onStartSprint(currentSprint.id)
                 } catch (err) {
-                  setActionError(errorMessage(err, 'Не удалось запустить спринт.'))
+                  setActionError(formatSprintError(err, 'Не удалось запустить спринт.'))
                 } finally {
                   setStatusBusy(false)
                 }
@@ -517,7 +527,7 @@ export function Sprints({
                       await onCompleteSprint(currentSprint.id)
                       setConfirmComplete(false)
                     } catch (err) {
-                      setActionError(errorMessage(err, 'Не удалось завершить спринт.'))
+                      setActionError(formatSprintError(err, 'Не удалось завершить спринт.'))
                     } finally {
                       setStatusBusy(false)
                     }

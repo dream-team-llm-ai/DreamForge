@@ -25,10 +25,11 @@ export interface VersionedEditorOptions<View, Saved> {
   initial: Saved
   load: (signal?: AbortSignal) => Promise<Saved>
   toView: (saved: Saved, previous?: View) => View
-  persist: (confirmed: Saved, next: View) => Promise<Saved>
+  persist: (confirmed: Saved, next: View, confirm: (saved: Saved) => void) => Promise<Saved>
   debounceMs?: number
   onUnauthorized?: () => void
   mergeOnConflict?: (latestSaved: Saved, localView: View, previousConfirmed: Saved) => View
+  formatError?: (error: unknown, fallback: string) => string
 }
 
 export function useVersionedEditor<View, Saved>({
@@ -39,14 +40,15 @@ export function useVersionedEditor<View, Saved>({
   debounceMs = 450,
   onUnauthorized,
   mergeOnConflict,
+  formatError = errorMessage,
 }: VersionedEditorOptions<View, Saved>) {
   const confirmed = useRef(initial)
   const [value, setValue] = useState(() => toView(initial))
   const valueRef = useRef(value)
-  valueRef.current = value
   const [error, setError] = useState('')
   const [conflict, setConflict] = useState(false)
   const latest = useRef(0)
+  const saves = useRef(new Map<number, Promise<void>>())
   const reloadEpoch = useRef(0)
   const unsaved = useRef<number | null>(null)
   const applyingExternalCount = useRef(0)
@@ -62,6 +64,8 @@ export function useVersionedEditor<View, Saved>({
   persistRef.current = persist
   const mergeOnConflictRef = useRef(mergeOnConflict)
   mergeOnConflictRef.current = mergeOnConflict
+  const formatErrorRef = useRef(formatError)
+  formatErrorRef.current = formatError
 
   const enqueue = useSaveQueue(onUnauthorized)
 
@@ -88,7 +92,9 @@ export function useVersionedEditor<View, Saved>({
     silentError: boolean,
   ): Promise<void> {
     const isFunctional = typeof next === 'function'
-    await enqueue('editor', async () => {
+    const existing = saves.current.get(id)
+    if (existing) return existing
+    const operation = enqueue('editor', async () => {
       try {
         if (id <= reloadEpoch.current) return
         if (isFunctional && unsaved.current !== null && unsaved.current < id) {
@@ -110,7 +116,9 @@ export function useVersionedEditor<View, Saved>({
         const proposed = isFunctional
           ? (candidate as (saved: Saved) => View)(baseConfirmed)
           : (candidate as View)
-        const saved = await persistRef.current(baseConfirmed, proposed)
+        const saved = await persistRef.current(baseConfirmed, proposed, partial => {
+          if (mountedRef.current) confirmed.current = partial
+        })
         if (!mountedRef.current || id <= reloadEpoch.current) return
         confirmed.current = saved
         if (isFunctional || unsaved.current === id) unsaved.current = null
@@ -127,11 +135,17 @@ export function useVersionedEditor<View, Saved>({
         if (!silentError && id > reloadEpoch.current && (id === latest.current || isFunctional)) {
           const isConflict = err instanceof ApiError && err.code.endsWith('_VERSION_CONFLICT')
           if (isConflict && !isFunctional) setConflict(true)
-          setError(errorMessage(err, 'Не удалось сохранить изменения. Введённые данные сохранены в редакторе.'))
+          setError(formatErrorRef.current(err, 'Не удалось сохранить изменения. Введённые данные сохранены в редакторе.'))
         }
         throw err
       }
     })
+    saves.current.set(id, operation)
+    try {
+      await operation
+    } finally {
+      saves.current.delete(id)
+    }
   }
 
   async function save(
@@ -173,19 +187,30 @@ export function useVersionedEditor<View, Saved>({
     }, debounceMs)
   }
 
-  async function flush(): Promise<void> {
-    if (debounceTimer.current !== null || unsaved.current !== null) {
-      clearTimer()
-      await runSave(latest.current, valueRef.current, false, false)
-      return
-    }
-    await enqueue('editor', async () => undefined)
+  function serialize<T>(operation: () => Promise<T>): Promise<T> {
+    return enqueue('editor', operation)
   }
 
-  function syncFromServer(saved: Saved) {
+  async function flush(): Promise<void> {
+    clearTimer()
+    await Promise.all(saves.current.values())
+    await serialize(async () => undefined)
+    while (unsaved.current !== null || saves.current.size > 0) {
+      clearTimer()
+      const id = unsaved.current
+      if (id !== null) await runSave(id, valueRef.current, false, false)
+      else await Promise.all(saves.current.values())
+    }
+  }
+
+  function syncFromServer(saved: Saved, preserveEdits?: (view: View) => View) {
     if (!mountedRef.current) return
     if (unsaved.current !== null) {
       confirmed.current = saved
+      if (preserveEdits) {
+        valueRef.current = preserveEdits(valueRef.current)
+        setValue(valueRef.current)
+      }
       return
     }
     clearTimer()
@@ -203,19 +228,22 @@ export function useVersionedEditor<View, Saved>({
     const controller = new AbortController()
     loadAbortRef.current?.abort()
     loadAbortRef.current = controller
+    const startedAt = latest.current
     try {
-      const fresh = await loadRef.current(controller.signal)
-      if (!mountedRef.current || controller.signal.aborted) return
-      clearTimer()
-      latest.current += 1
-      reloadEpoch.current = latest.current
-      confirmed.current = fresh
-      unsaved.current = null
-      const synced = toViewRef.current(fresh, valueRef.current)
-      valueRef.current = synced
-      setValue(synced)
-      setConflict(false)
-      setError('')
+      await serialize(async () => {
+        const fresh = await loadRef.current(controller.signal)
+        if (!mountedRef.current || controller.signal.aborted || latest.current !== startedAt) return
+        clearTimer()
+        latest.current += 1
+        reloadEpoch.current = latest.current
+        confirmed.current = fresh
+        unsaved.current = null
+        const synced = toViewRef.current(fresh, valueRef.current)
+        valueRef.current = synced
+        setValue(synced)
+        setConflict(false)
+        setError('')
+      })
     } catch (err) {
       if (!mountedRef.current || controller.signal.aborted) return
       setError(errorMessage(err, 'Не удалось загрузить данные с сервера.'))
@@ -223,7 +251,6 @@ export function useVersionedEditor<View, Saved>({
   }
 
   async function overwriteConflict(): Promise<void> {
-    setConflict(false)
     await save(valueRef.current, true, true)
   }
 
@@ -235,6 +262,8 @@ export function useVersionedEditor<View, Saved>({
     save,
     change,
     flush,
+    serialize,
+    hasUnsaved: () => unsaved.current !== null || saves.current.size > 0,
     syncFromServer,
     reloadFromLatest,
     overwriteConflict,
