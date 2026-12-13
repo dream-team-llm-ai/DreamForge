@@ -796,3 +796,10 @@ dialog.backlog-dialog[open]::backdrop {
 @media (min-width: 1600px) {
   .artifact.backlog { padding-inline: max(20px, calc((100% - 1440px) / 2)); }
 }
+
+.backlog-action-menu { position: relative; }
+.backlog-action-menu summary { cursor: pointer; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; white-space: nowrap; }
+.backlog-action-menu .backlog-actions { display: grid; min-width: 150px; gap: 4px; padding-top: 6px; }
+.backlog-action-menu .backlog-action-btn { min-height: 32px; justify-content: start; font-size: 13px; }
+.backlog-action-menu summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.backlog-modal-actions { position: sticky; bottom: -18px; z-index: 1; background: var(--surface); padding-bottom: 12px; }

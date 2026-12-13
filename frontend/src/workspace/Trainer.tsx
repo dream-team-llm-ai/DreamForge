@@ -63,9 +63,10 @@ type TrainerProps = {
   onClearField?: () => void
   onDraft: (value: string) => void
   onMaterialIds: (ids: string[]) => void
-  onSend: (text: string, topic?: PromptId, quickReplySourceIds?: string[]) => void
+  onSend: (text: string, topic?: PromptId, quickReplySourceIds?: string[], useOriginalSources?: boolean) => void
   onApplyDraft: (dialogId: string, draft: DraftOut, rationale?: string) => Promise<void>
   onDismissDraft: (dialogId: string, draft: DraftOut) => Promise<void>
+  onManualFinding: () => void
 }
 
 const PATCH_FIELD_LABELS: Record<string, string> = {
@@ -126,6 +127,16 @@ export function quickReplySourceIds(
     .filter(item => mode !== 'research_analysis' || item.status === 'conducted')
     .map(item => item.code))
   return [...new Set(candidates)].filter(code => eligibleCodes.has(code))
+}
+
+export function failedAnalysisRequest(messages: Message[], index: number): Message | undefined {
+  const answer = messages[index]
+  const request = messages[index - 1]
+  if (answer?.role !== 'trainer' || answer.mode !== 'research_analysis' || answer.draft ||
+      request?.role !== 'user' || request.mode !== 'research_analysis') return undefined
+  if (/без\s+черновика|не\s+(?:созда|состав|дела|нужен)/iu.test(request.text)) return undefined
+  return /проанализир|(?:провед|сдела|состав|подготов|сформир|собер)[\p{L}]*\s+(?:[\p{L}]+\s+){0,3}(?:анализ|вывод|итог)/iu.test(request.text)
+    ? request : undefined
 }
 
 function renderPatchSummary(draft: DraftOut, reviews: TeamReviewOut[]) {
@@ -369,6 +380,7 @@ export function Trainer({
   onSend,
   onApplyDraft,
   onDismissDraft,
+  onManualFinding,
 }: TrainerProps) {
   const stage = stagePrompt(mode)
   const valid = draft.trim().length > 0 && draft.trim().length <= 4000
@@ -386,6 +398,9 @@ export function Trainer({
 
   return (
     <div className={mode !== 'general' ? 'trainer trainer--context' : 'trainer'}>
+      <div className="trainer-conversation-title" role="status">
+        {dialog ? `Диалог: ${dialog.title}` : 'Новый диалог'}
+      </div>
       {dialog?.messages.length ? (
         <div className="trainer-messages" role="log" aria-label="Диалог с ИИ-тренером">
           {dialog.messages.map((message, index) => (
@@ -472,6 +487,20 @@ export function Trainer({
                     onDismiss={onDismissDraft}
                   />
                 )}
+
+                {(() => {
+                  if (mode !== 'research_analysis') return null
+                  const request = failedAnalysisRequest(dialog.messages, index)
+                  if (!request) return null
+                  return <div className="trainer-recovery">
+                    <p>Применимый вывод не подготовлен. Можно повторить запрос или ввести вывод вручную.</p>
+                    <div className="project-action-row">
+                      <button type="button" className="text-button" disabled={busy}
+                        onClick={() => onSend(request.text, undefined, request.material_ids ?? [], true)}>Повторить</button>
+                      <button type="button" className="text-button" onClick={onManualFinding}>Ввести вывод вручную</button>
+                    </div>
+                  </div>
+                })()}
 
                 {message.role === 'trainer' && Boolean(message.questions?.length) && (
                   <div className="trainer-questions">

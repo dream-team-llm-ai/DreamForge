@@ -1,3 +1,4 @@
+import { useRef } from 'react'
 import { researchMethods, type Hypothesis, type ResearchItem, type ResearchPlan, type ResearchTask } from '../api/artifacts'
 import type { MaterialCreate, MaterialOut, MaterialUpdate, ResearchAnalysisData } from '../api/types'
 import { IconButton } from './Icon'
@@ -21,11 +22,13 @@ function ResearchList({ title, label, rows, onChange, onFocus }: {
   onChange: (rows: ResearchItem[]) => void
   onFocus: () => void
 }) {
+  const pendingIndex = useRef<number | null>(null)
   return (
     <section className="research-section">
       <header><h2>{title}</h2><button type="button" className="research-flow-ghost" disabled={rows.length >= 50} onClick={() => {
         if (rows.length >= 50) return
         const row = addItem()
+        pendingIndex.current = rows.length
         onChange([...rows, row])
       }}>Добавить {label === 'Цель' ? 'цель' : label.toLowerCase()}</button></header>
       <ol className="research-list">
@@ -33,6 +36,12 @@ function ResearchList({ title, label, rows, onChange, onFocus }: {
           <li key={row.id}>
             <span aria-hidden="true">{index + 1}</span>
             <input aria-label={`${label} ${index + 1}`} placeholder={`Введите: ${label.toLowerCase()}`}
+              ref={element => {
+                if (element && pendingIndex.current === index) {
+                  pendingIndex.current = null
+                  element.focus()
+                }
+              }}
               maxLength={500}
               value={row.text}
               onFocus={onFocus}
@@ -81,6 +90,7 @@ export function Research({
   onFieldFocus?: (field: string) => void
   onAnalyzeMaterial?: (code: string) => void
 }) {
+  const pendingResearchFocus = useRef<string | null>(null)
   function changeTab(tab: ResearchSubtab) {
     if (tab !== activeTab) onTabChange?.(tab)
   }
@@ -170,16 +180,17 @@ export function Research({
         onChange={questions => onChange({ ...plan, questions })} />
       <section className="research-section">
         <header><h2>Гипотезы <small>необязательно</small></h2>
-          <IconButton icon="research-add" label="Добавить гипотезу" disabled={plan.hypotheses.length >= 50} onClick={() => {
+          <button type="button" className="research-flow-ghost" disabled={plan.hypotheses.length >= 50} onClick={() => {
             if (plan.hypotheses.length >= 50) return
             const row = addItem()
+            pendingResearchFocus.current = row.id
             onChange({ ...plan, hypotheses: [...plan.hypotheses, { ...row, method: '', criterion: '' }], expanded: row.id })
-          }} />
+          }}>Добавить гипотезу</button>
         </header>
         <div className="research-grid">
           <div className="research-hypothesis-heading"><span>№</span><span>Гипотеза</span></div>
           {plan.hypotheses.length === 0 ? (
-            <p className="research-grid-empty">Гипотез пока нет — нажмите «+», чтобы сформулировать первую гипотезу.</p>
+            <p className="research-grid-empty">Гипотез пока нет — добавьте первую гипотезу.</p>
           ) : plan.hypotheses.map((row, index) => {
             const open = row.id === plan.expanded
             return (
@@ -187,6 +198,12 @@ export function Research({
                 <div className="research-hypothesis-row">
                   <span aria-hidden="true">{index + 1}</span>
                   {open ? <textarea aria-label={`Гипотеза ${index + 1}`} placeholder="Сформулируйте гипотезу"
+                    ref={element => {
+                      if (element && pendingResearchFocus.current === row.id) {
+                        pendingResearchFocus.current = null
+                        element.focus()
+                      }
+                    }}
                     maxLength={1000} rows={1} value={row.text} onChange={event => editHypothesis(row.id, { text: event.target.value })} />
                     : <button type="button" className="research-hypothesis-summary"
                       onClick={() => onChange({ ...plan, expanded: row.id })}>{row.text || 'Сформулируйте гипотезу'}</button>}
@@ -221,27 +238,38 @@ export function Research({
           onFocus={() => onFieldFocus?.('target_audience')}
           onChange={event => onChange({ ...plan, audience: event.target.value })} />
       </section>
+      <details className="research-more">
+        <summary>Методы, план проведения и ожидаемые результаты</summary>
       <ResearchList title="Методы исследования" label="Метод"
         rows={(plan.methods ?? []).map((text, index) => ({ id: String(index), text }))}
         onFocus={() => onFieldFocus?.('methods')}
         onChange={rows => onChange({ ...plan, methods: rows.map(row => row.text) })} />
       <section className="research-section">
-        <header><h2>План проведения</h2><IconButton icon="research-add" label="Добавить действие" disabled={plan.tasks.length >= 50}
+        <header><h2>План проведения</h2><button type="button" className="research-flow-ghost" disabled={plan.tasks.length >= 50}
           onClick={() => {
-            if (plan.tasks.length < 50) onChange({ ...plan, tasks: [...plan.tasks, { ...addItem(), deadline: '', owner: '' }] })
-          }} /></header>
+            if (plan.tasks.length >= 50) return
+            const row = addItem()
+            pendingResearchFocus.current = row.id
+            onChange({ ...plan, tasks: [...plan.tasks, { ...row, deadline: '', owner: '' }] })
+          }}>Добавить действие</button></header>
         <div className="research-grid">
           <table>
             <thead><tr>{taskColumns.map(([key, title]) => <th key={key} scope="col">{title}</th>)}</tr></thead>
             <tbody>{plan.tasks.length === 0 ? (
               <tr className="research-table-empty-row">
-                <td colSpan={3}>Шагов пока нет — нажмите «+», чтобы запланировать интервью, опрос или эксперимент.</td>
+                <td colSpan={3}>Добавьте действие, чтобы запланировать интервью, опрос или эксперимент.</td>
               </tr>
             ) : plan.tasks.map((task, index) => (
               <tr key={task.id}>
                 {taskColumns.map(([key, title]) => (
                   <td key={key} data-label={title}>
                     <input aria-label={`${title}, строка ${index + 1}`} value={task[key]}
+                      ref={element => {
+                        if (element && key === 'text' && pendingResearchFocus.current === task.id) {
+                          pendingResearchFocus.current = null
+                          element.focus()
+                        }
+                      }}
                       onFocus={() => onFieldFocus?.('action_plan')}
                       maxLength={key === 'text' ? 1000 : 200}
                       onChange={event => editTask(task.id, { [key]: event.target.value })} />
@@ -261,6 +289,7 @@ export function Research({
           onFocus={() => onFieldFocus?.('expected_results')}
           onChange={event => onChange({ ...plan, outcomes: event.target.value })} />
       </section>
+      </details>
       {error && <p className="field-error" role="alert">{error}</p>}
         </>
       )}

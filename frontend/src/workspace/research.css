@@ -3,6 +3,9 @@
 .research h2 { font-size: 15px; line-height: 20px; }
 .research h2 small { margin-left: 3px; color: var(--muted); font-size: 12px; font-weight: 400; }
 .research-section { display: grid; flex: none; gap: 6px; min-width: 0; }
+.research-more { flex: none; }
+.research-more summary { cursor: pointer; color: var(--workspace-text); font-weight: 600; }
+.research-more[open] > .research-section { margin-top: 20px; }
 .research-section > header { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .research-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .research-list > li { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 8px; border-radius: 6px; font-size: 12.5px; }

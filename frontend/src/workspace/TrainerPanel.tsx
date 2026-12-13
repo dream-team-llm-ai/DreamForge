@@ -43,6 +43,12 @@ export function TrainerPanel() {
     )
   }
 
+  function openManualFinding() {
+    actions.setResearchTab('analysis')
+    actions.openTool('research')
+    requestAnimationFrame(() => document.getElementById('research-findings-heading')?.focus())
+  }
+
   return (
     <div
       className={historyOpen ? 'trainer-region trainer-region--with-history' : 'trainer-region'}
@@ -166,6 +172,7 @@ export function TrainerPanel() {
           onSend={actions.send}
           onApplyDraft={actions.applyDraft}
           onDismissDraft={actions.dismissDraft}
+          onManualFinding={openManualFinding}
         />
         {state.sendError && <div className="workspace-chat-error trainer-recovery">
           <p role="alert">{trainerMode === 'research_analysis'
@@ -174,11 +181,7 @@ export function TrainerPanel() {
           <div className="project-action-row">
             <button type="button" className="text-button" disabled={!draft.trim() || Boolean(pendingDialog)}
               onClick={() => void actions.send(draft)}>Повторить</button>
-            {trainerMode === 'research_analysis' && <button type="button" className="text-button" onClick={() => {
-              actions.setResearchTab('analysis')
-              actions.openTool('research')
-              requestAnimationFrame(() => document.getElementById('research-findings-heading')?.focus())
-            }}>Ввести вывод вручную</button>}
+            {trainerMode === 'research_analysis' && <button type="button" className="text-button" onClick={openManualFinding}>Ввести вывод вручную</button>}
           </div>
           <details><summary>Подробности</summary>{state.sendError}</details>
         </div>}

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { Profile } from './api/account'
+import { ExternalLinkIcon } from './ExternalLinkIcon'
 import type { AuthTokenResponse } from './api/types'
 import { AccountAvatar, AccountSettingsModal } from './AccountSettingsModal'
 import './accountMenu.css'
@@ -136,9 +137,9 @@ export function AccountMenu({
               </button>
             {profile.is_admin && <a className="account-menu-item" role="menuitem" href="/admin">Администрирование</a>}
             <a className="account-menu-item" role="menuitem" href="/notifications" target="_blank" rel="noopener"
-              onClick={() => setOpen(false)}>Уведомления <span aria-label="в новой вкладке">↗</span></a>
+              aria-label="Уведомления в новой вкладке" onClick={() => setOpen(false)}>Уведомления <ExternalLinkIcon /></a>
             <a className="account-menu-item" role="menuitem" href="/faq" target="_blank" rel="noopener"
-              onClick={() => setOpen(false)}>FAQ <span aria-label="в новой вкладке">↗</span></a>
+              aria-label="FAQ в новой вкладке" onClick={() => setOpen(false)}>FAQ <ExternalLinkIcon /></a>
 
             {onProjects && (
               <button

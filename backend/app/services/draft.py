@@ -140,6 +140,57 @@ def _build_sprint_detail_out(sprint: Sprint, items: list[BacklogItem]) -> Sprint
     )
 
 
+def _deduplicate_new_research_findings(candidate: dict[str, Any], current: dict[str, Any]) -> None:
+    """Не добавляет повтор уже сохранённого вывода с теми же источниками."""
+    proposed = candidate.get("findings")
+    previous = current.get("findings")
+    if not isinstance(proposed, list) or not isinstance(previous, list):
+        return
+    previous_items = [item for item in previous if isinstance(item, dict)]
+    previous_ids = {item.get("id") for item in previous_items if isinstance(item.get("id"), str)}
+
+    proposed_by_id = {
+        item["id"]: item
+        for item in proposed
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    }
+
+    def previous_duplicate(item: Any) -> dict[str, Any] | None:
+        if not isinstance(item, dict):
+            return None
+        item_id = item.get("id")
+        if isinstance(item_id, str) and item_id in previous_ids:
+            return None
+        text = item.get("text")
+        sources = item.get("cited_source_ids")
+        if not isinstance(text, str) or not isinstance(sources, list):
+            return None
+        return next(
+            (
+                old
+                for old in previous_items
+                if isinstance(old.get("text"), str)
+                and old["text"].strip().casefold() == text.strip().casefold()
+                and old.get("cited_source_ids") == sources
+            ),
+            None,
+        )
+
+    deduplicated = []
+    for item in proposed:
+        duplicate = previous_duplicate(item)
+        if duplicate is None:
+            deduplicated.append(item)
+        elif isinstance(duplicate.get("id"), str):
+            prior_in_patch = proposed_by_id.get(duplicate["id"])
+            if prior_in_patch is None:
+                deduplicated.append(copy.deepcopy(duplicate))
+                proposed_by_id[duplicate["id"]] = duplicate
+            elif prior_in_patch != duplicate:
+                deduplicated.append(item)
+    candidate["findings"] = deduplicated
+
+
 async def _apply_artifact_draft(
     session: AsyncSession,
     *,
@@ -171,6 +222,8 @@ async def _apply_artifact_draft(
 
     candidate_data = copy.deepcopy(artifact.data_json) if artifact is not None else {}
     candidate_data.update(copy.deepcopy(draft.patch_json))
+    if module == "research_analysis" and artifact is not None:
+        _deduplicate_new_research_findings(candidate_data, artifact.data_json)
 
     artifact, validated_data = await persist_artifact_version(
         session,
