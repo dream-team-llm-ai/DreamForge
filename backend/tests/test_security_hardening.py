@@ -599,3 +599,363 @@ async def test_parameterized_log_redaction_and_sqlalchemy_hide_parameters(
     finally:
         uv_parent.removeHandler(uv_parent_handler)
         configure_logging(log_format="text")
+
+
+async def test_project_invite_join_rate_limited(
+    app_client_factory: ClientOpener,
+    test_settings_factory: Callable[..., Settings],
+) -> None:
+    """POST /project-invites/join ограничен 20 попытками в минуту на пользователя."""
+    settings = test_settings_factory(rate_limit_enabled=True)
+    async with app_client_factory(settings=settings) as (_, client):
+        owner_reg = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "invite-owner@example.com",
+                "password": "StrongPassword1",
+                "name": "Owner",
+            },
+        )
+        assert owner_reg.status_code == 201
+        owner_headers = {"Authorization": f"Bearer {owner_reg.json()['access_token']}"}
+        proj = await client.post(
+            "/api/v1/projects",
+            headers=owner_headers,
+            json={"title": "Invite RL Project"},
+        )
+        assert proj.status_code == 201
+        pid = proj.json()["id"]
+        assert (
+            await client.post(f"/api/v1/projects/{pid}/invite", headers=owner_headers)
+        ).status_code == 201
+
+        caller_reg = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "invite-caller@example.com",
+                "password": "StrongPassword1",
+                "name": "Caller",
+            },
+        )
+        assert caller_reg.status_code == 201
+        caller_headers = {"Authorization": f"Bearer {caller_reg.json()['access_token']}"}
+
+        bad_token = "INVALID_TOKEN_" + "0" * 29
+        for _ in range(20):
+            resp = await client.post(
+                "/api/v1/project-invites/join",
+                headers=caller_headers,
+                json={"token": bad_token},
+            )
+            assert resp.status_code == 404
+
+        limited = await client.post(
+            "/api/v1/project-invites/join",
+            headers=caller_headers,
+            json={"token": bad_token},
+        )
+        assert limited.status_code == 429
+        assert limited.json()["error"]["code"] == "RATE_LIMITED"
+        assert "Retry-After" in limited.headers
+
+
+def test_logging_redacts_bare_jwt_resend_key_and_uvicorn_error_text(
+    test_settings_factory: Callable[..., Settings],
+) -> None:
+    """Маскирование JWT, ключей re_*, reset_code, x-api-key, exc_text и uvicorn.error."""
+    bare_jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLTEyMyJ9.sIgNaTuRe_123456"
+    resend_key = "re_1234567890ABCDEFGHIJKLMN"
+    raw = (
+        f"jwt={bare_jwt} key={resend_key} reset_code=123456 "
+        "verification_code=654321 email_code=112233 refresh_token=rf_secret x-api-key: sec_val"
+    )
+    redacted = SecretRedactingFilter.redact(raw)
+    assert bare_jwt not in redacted
+    assert "[REDACTED_JWT]" in redacted
+    assert resend_key not in redacted
+    assert "[REDACTED_API_KEY]" in redacted
+    for secret_frag in ("123456", "654321", "112233", "rf_secret", "sec_val"):
+        assert secret_frag not in redacted
+
+    filt = SecretRedactingFilter()
+    record = logging.LogRecord("dreamforge", logging.ERROR, __file__, 1, "ошибка", (), None)
+    record.exc_text = f"Traceback auth={bare_jwt} token=raw_tok_value"
+    assert filt.filter(record) is True
+    assert bare_jwt not in (record.exc_text or "")
+    assert "raw_tok_value" not in (record.exc_text or "")
+
+    uv_err = logging.getLogger("uvicorn.error")
+    buf = io.StringIO()
+    handler = logging.StreamHandler(buf)
+    uv_err.addHandler(handler)
+    old_propagate = uv_err.propagate
+    uv_err.propagate = False
+    try:
+        configure_logging(log_format="text")
+        try:
+            raise RuntimeError(f"leaked {bare_jwt} and {resend_key}")
+        except RuntimeError:
+            import sys
+
+            uv_err.error("Unhandled ASGI error", exc_info=sys.exc_info())
+        output = buf.getvalue()
+        assert bare_jwt not in output
+        assert resend_key not in output
+        assert "[REDACTED_JWT]" in output
+        assert "[REDACTED_API_KEY]" in output
+    finally:
+        uv_err.removeHandler(handler)
+        uv_err.propagate = old_propagate
+        configure_logging(log_format="text")
+
+
+async def test_foreign_project_isolation_across_endpoints(
+    app_client_factory: ClientOpener,
+) -> None:
+    """Чужой пользователь получает 404 NOT_FOUND по проектным ресурсам и [] в поиске."""
+    async with app_client_factory() as (_, client):
+        owner_reg = await client.post(
+            "/api/v1/auth/register",
+            json={"email": "iso-owner@example.com", "password": "StrongPassword1", "name": "Owner"},
+        )
+        outsider_reg = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "iso-outsider@example.com",
+                "password": "StrongPassword1",
+                "name": "Outsider",
+            },
+        )
+        assert owner_reg.status_code == 201 and outsider_reg.status_code == 201
+        owner_h = {"Authorization": f"Bearer {owner_reg.json()['access_token']}"}
+        outsider_h = {"Authorization": f"Bearer {outsider_reg.json()['access_token']}"}
+        outsider_id = outsider_reg.json()["user"]["id"]
+
+        proj = await client.post(
+            "/api/v1/projects",
+            headers=owner_h,
+            json={"title": "SecretIsoKeyword Project"},
+        )
+        assert proj.status_code == 201
+        pid = proj.json()["id"]
+
+        mat = await client.post(
+            f"/api/v1/projects/{pid}/materials",
+            headers=owner_h,
+            json={
+                "title": "SecretIsoKeyword Note",
+                "kind": "note",
+                "content": "SecretIsoKeyword body",
+            },
+        )
+        assert mat.status_code == 201
+        mid = mat.json()["id"]
+
+        put_art = await client.put(
+            f"/api/v1/projects/{pid}/artifacts/ikr",
+            headers=owner_h,
+            json={"expected_version": 0, "data": {"level_1_self_service": "SecretIsoKeyword"}},
+        )
+        assert put_art.status_code == 200
+
+        item = await client.post(
+            f"/api/v1/projects/{pid}/backlog",
+            headers=owner_h,
+            json={"title": "SecretIsoKeyword Task"},
+        )
+        assert item.status_code == 201
+        bid = item.json()["id"]
+
+        sprint = await client.post(
+            f"/api/v1/projects/{pid}/sprints",
+            headers=owner_h,
+            json={"title": "SecretIsoKeyword Sprint"},
+        )
+        assert sprint.status_code == 201
+        sid = sprint.json()["id"]
+
+        review = await client.post(
+            f"/api/v1/projects/{pid}/team-reviews",
+            headers=owner_h,
+            json={"kind": "demo", "items": {"completed": ["SecretIsoKeyword"]}},
+        )
+        assert review.status_code == 201
+        rid = review.json()["id"]
+
+        dialog = await client.post(
+            f"/api/v1/projects/{pid}/dialogs",
+            headers=owner_h,
+            json={"module_type": "ikr", "title": "SecretIsoKeyword Dialog"},
+        )
+        assert dialog.status_code == 201
+        did = dialog.json()["id"]
+
+        fake_draft_id = str(uuid.uuid4())
+        checks: list[tuple[str, str, dict[str, Any] | None]] = [
+            ("GET", f"/api/v1/projects/{pid}", None),
+            ("PATCH", f"/api/v1/projects/{pid}", {"title": "Hijack"}),
+            ("PUT", f"/api/v1/projects/{pid}/onboarding", {"experience_level": "beginner"}),
+            ("GET", f"/api/v1/projects/{pid}/overview", None),
+            ("GET", f"/api/v1/projects/{pid}/members", None),
+            ("POST", f"/api/v1/projects/{pid}/members", {"email": "outsider@example.com"}),
+            ("DELETE", f"/api/v1/projects/{pid}/members/{outsider_id}", None),
+            ("GET", f"/api/v1/projects/{pid}/invite", None),
+            ("POST", f"/api/v1/projects/{pid}/invite", None),
+            ("DELETE", f"/api/v1/projects/{pid}/invite", None),
+            ("GET", f"/api/v1/projects/{pid}/workspace", None),
+            (
+                "PUT",
+                f"/api/v1/projects/{pid}/workspace",
+                {"expected_revision": 1, "state": {"panels": []}},
+            ),
+            ("GET", f"/api/v1/projects/{pid}/materials", None),
+            (
+                "POST",
+                f"/api/v1/projects/{pid}/materials",
+                {"title": "x", "kind": "note", "content": "y"},
+            ),
+            ("PATCH", f"/api/v1/projects/{pid}/materials/{mid}", {"title": "x"}),
+            ("GET", f"/api/v1/projects/{pid}/artifacts/ikr", None),
+            ("PUT", f"/api/v1/projects/{pid}/artifacts/ikr", {"expected_version": 1, "data": {}}),
+            ("GET", f"/api/v1/projects/{pid}/artifacts/ikr/versions", None),
+            ("GET", f"/api/v1/projects/{pid}/artifacts/ikr/versions/1", None),
+            (
+                "POST",
+                f"/api/v1/projects/{pid}/artifacts/ikr/versions/1/restore",
+                {"expected_version": 1},
+            ),
+            ("GET", f"/api/v1/projects/{pid}/backlog", None),
+            ("POST", f"/api/v1/projects/{pid}/backlog", {"title": "x"}),
+            (
+                "POST",
+                f"/api/v1/projects/{pid}/backlog/reorder",
+                {"item_id": bid, "backlog_version": 1},
+            ),
+            (
+                "PATCH",
+                f"/api/v1/projects/{pid}/backlog/{bid}",
+                {"expected_version": 1, "title": "x"},
+            ),
+            ("DELETE", f"/api/v1/projects/{pid}/backlog/{bid}", None),
+            ("POST", f"/api/v1/projects/{pid}/backlog/{bid}/agent-brief", None),
+            ("GET", f"/api/v1/projects/{pid}/sprints", None),
+            ("POST", f"/api/v1/projects/{pid}/sprints", {"title": "x"}),
+            ("GET", f"/api/v1/projects/{pid}/sprints/{sid}", None),
+            (
+                "PATCH",
+                f"/api/v1/projects/{pid}/sprints/{sid}",
+                {"expected_version": 1, "title": "x"},
+            ),
+            (
+                "PUT",
+                f"/api/v1/projects/{pid}/sprints/{sid}/items",
+                {"expected_version": 1, "backlog_item_ids": []},
+            ),
+            ("POST", f"/api/v1/projects/{pid}/sprints/{sid}/start", None),
+            ("POST", f"/api/v1/projects/{pid}/sprints/{sid}/complete", None),
+            ("GET", f"/api/v1/projects/{pid}/team-reviews", None),
+            ("POST", f"/api/v1/projects/{pid}/team-reviews", {"kind": "demo", "items": {}}),
+            (
+                "PATCH",
+                f"/api/v1/projects/{pid}/team-reviews/{rid}",
+                {"expected_version": 1, "summary": "x"},
+            ),
+            ("GET", f"/api/v1/projects/{pid}/dialogs", None),
+            ("POST", f"/api/v1/projects/{pid}/dialogs", {"module_type": "ikr"}),
+            ("GET", f"/api/v1/projects/{pid}/dialogs/{did}", None),
+            ("GET", f"/api/v1/projects/{pid}/modules/ikr/dialog", None),
+            (
+                "POST",
+                f"/api/v1/projects/{pid}/dialogs/first-message",
+                {
+                    "dialog_id": did,
+                    "client_message_id": str(uuid.uuid4()),
+                    "content": "hi",
+                    "mode": "ikr",
+                },
+            ),
+            (
+                "POST",
+                f"/api/v1/projects/{pid}/dialogs/{did}/messages",
+                {"client_message_id": str(uuid.uuid4()), "content": "hi", "mode": "ikr"},
+            ),
+            ("POST", f"/api/v1/projects/{pid}/drafts/{fake_draft_id}/apply", {"rationale": "x"}),
+            ("POST", f"/api/v1/projects/{pid}/drafts/{fake_draft_id}/dismiss", None),
+        ]
+        for method, path, body in checks:
+            resp = await client.request(method, path, headers=outsider_h, json=body)
+            assert resp.status_code == 404, (
+                f"{method} {path} returned {resp.status_code}: {resp.text}"
+            )
+            assert resp.json()["error"]["code"] == "NOT_FOUND"
+
+        search_resp = await client.get("/api/v1/search?q=SecretIsoKeyword", headers=outsider_h)
+        assert search_resp.status_code == 200
+        assert search_resp.json() == []
+
+
+def _read_caddyfile_text() -> str:
+    return (Path(__file__).resolve().parents[2] / "deploy" / "Caddyfile").read_text(
+        encoding="utf-8"
+    )
+
+
+async def test_api_cache_control_no_store_and_caddyfile_hardening(
+    app_client_factory: ClientOpener,
+    test_settings_factory: Callable[..., Settings],
+) -> None:
+    """API-ответы (включая 413 и 500) содержат Cache-Control: no-store, а Caddyfile усилен."""
+    extra = APIRouter(prefix="/api/v1/test-sec", tags=["test"])
+
+    @extra.get("/runtime-boom")
+    async def runtime_boom() -> dict[str, str]:
+        raise RuntimeError("unexpected failure")
+
+    settings = test_settings_factory(max_body_size_bytes=256)
+    async with app_client_factory(
+        settings=settings,
+        extra_routers=[extra],
+        raise_app_exceptions=False,
+    ) as (_, client):
+        health = await client.get("/api/v1/health")
+        assert health.status_code == 200
+        assert "no-store" in health.headers.get("cache-control", "").lower()
+
+        reg = await client.post(
+            "/api/v1/auth/register",
+            json={"email": "cache@example.com", "password": "StrongPassword1", "name": "CacheUser"},
+        )
+        assert reg.status_code == 201
+        login = await client.post(
+            "/api/v1/auth/login",
+            json={"email": "cache@example.com", "password": "StrongPassword1"},
+        )
+        assert login.status_code == 200
+        assert "no-store" in login.headers.get("cache-control", "").lower()
+
+        token = login.json()["access_token"]
+        me = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+        assert me.status_code == 200
+        assert "no-store" in me.headers.get("cache-control", "").lower()
+
+        too_big = await client.post(
+            "/api/v1/auth/login",
+            content=b'{"email":"x@example.com","password":"' + b"A" * 350 + b'"}',
+            headers={"Content-Type": "application/json"},
+        )
+        assert too_big.status_code == 413
+        assert "no-store" in too_big.headers.get("cache-control", "").lower()
+
+        boom = await client.get("/api/v1/test-sec/runtime-boom")
+        assert boom.status_code == 500
+        assert "no-store" in boom.headers.get("cache-control", "").lower()
+
+    import asyncio
+
+    caddyfile = await asyncio.to_thread(_read_caddyfile_text)
+    assert "(security_headers)" in caddyfile
+    assert "object-src 'none'" in caddyfile
+    assert "Permissions-Policy" in caddyfile
+    assert caddyfile.count("import security_headers") >= 3
+    assert 'header Cache-Control "no-store"' in caddyfile
+    assert 'header ?Cache-Control "no-store"' not in caddyfile

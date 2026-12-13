@@ -34,8 +34,13 @@ class SecretRedactingFilter(logging.Filter):
         (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9\-._~+/]+=*"), r"\1[REDACTED]"),
         (re.compile(r"(?i)(Basic\s+)[A-Za-z0-9\-._~+/=]+"), r"\1[REDACTED]"),
         (
+            re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
+            "[REDACTED_JWT]",
+        ),
+        (re.compile(r"\bre_[A-Za-z0-9_]{20,}\b"), "[REDACTED_API_KEY]"),
+        (
             re.compile(
-                r'(?i)(["\']?(?:password|password_hash|jwt_secret|secret|access_token|token|api_key|gigachat_auth_key|authorization|invite_code|registration_invite_code)["\']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[^"\'\s,}]+)'
+                r'(?i)(["\']?(?:password|password_hash|jwt_secret|secret|access_token|refresh_token|token|api_key|x-api-key|gigachat_auth_key|authorization|invite_code|registration_invite_code|verification_code|reset_code|email_code)["\']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[^"\'\s,}]+)'
             ),
             r"\1[REDACTED]",
         ),
@@ -60,6 +65,8 @@ class SecretRedactingFilter(logging.Filter):
         if redacted != message:
             record.msg = redacted
             record.args = ()
+        if isinstance(record.exc_text, str):
+            record.exc_text = self.redact(record.exc_text)
         return True
 
     @classmethod
@@ -171,7 +178,7 @@ def configure_logging(
         _attach_redaction(
             logging.getLogger(uvicorn_name),
             formatter,
-            apply_formatter=(log_format == "json"),
+            apply_formatter=(log_format == "json" or uvicorn_name == "uvicorn.error"),
         )
     for http_name in (
         "httpx",

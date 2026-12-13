@@ -204,7 +204,7 @@
   }
 }
 
-@media (max-width: 1023px) and (pointer: coarse) {
+@media (pointer: coarse) {
   .project-switcher .workspace-project,
   .project-switcher-item, .project-switcher-action, .project-switcher-retry { min-height: 44px; }
 }
@@ -215,7 +215,7 @@
   .project-switcher-action,
   .project-switcher-retry,
   .project-switcher .workspace-project img:last-child {
-    transition-duration: 0.01ms !important;
+    transition: none;
     transform: none;
   }
 }

@@ -162,3 +162,74 @@ async def test_moderation_measured_tokens_and_shared_project_survive_deletion(
                 select(ModerationEvent.action).where(ModerationEvent.target_id == user_id)
             )
             assert set(events) == {"ban", "unban", "delete"}
+
+
+async def test_non_admin_gets_403_on_all_admin_endpoints_and_ban_unban_relogin(
+    app_client_factory: ClientOpener,
+) -> None:
+    async with app_client_factory() as (app, client):
+        admin_id, admin = await _register(client, "admin-guard@example.com")
+        user_id, member = await _register(client, "member-guard@example.com")
+        app.state.settings.admin_user_ids = admin_id
+
+        target = f"/api/v1/admin/users/{user_id}"
+        forbidden_calls = [
+            client.get("/api/v1/admin/users", headers=member),
+            client.get("/api/v1/admin/metrics", headers=member),
+            client.put(
+                f"{target}/ban",
+                headers=member,
+                json={
+                    "until": (utc_now() + timedelta(days=1)).isoformat(),
+                    "reason": "Проверка доступа",
+                },
+            ),
+            client.delete(f"{target}/ban", headers=member),
+            client.request(
+                "DELETE",
+                target,
+                headers=member,
+                json={"reason": "Проверка доступа"},
+            ),
+            client.post(
+                "/api/v1/admin/announcements",
+                headers=member,
+                json={"title": "Объявление", "text": "Без прав администратора"},
+            ),
+        ]
+        for call in forbidden_calls:
+            response = await call
+            assert response.status_code == 403
+            assert response.json()["error"]["code"] == "FORBIDDEN"
+
+        ban_reason = "Нарушение регламента пилота"
+        banned = await client.put(
+            f"{target}/ban",
+            headers=admin,
+            json={"until": (utc_now() + timedelta(days=1)).isoformat(), "reason": ban_reason},
+        )
+        assert banned.status_code == 204
+
+        me_while_banned = await client.get("/api/v1/auth/me", headers=member)
+        assert me_while_banned.status_code == 403
+        assert me_while_banned.json()["error"]["details"]["reason"] == ban_reason
+
+        login_while_banned = await client.post(
+            "/api/v1/auth/login",
+            json={"email": "member-guard@example.com", "password": _PASSWORD},
+        )
+        assert login_while_banned.status_code == 403
+        assert login_while_banned.json()["error"]["details"]["reason"] == ban_reason
+
+        assert (await client.delete(f"{target}/ban", headers=admin)).status_code == 204
+        assert (await client.get("/api/v1/auth/me", headers=member)).status_code == 401
+
+        relogin = await client.post(
+            "/api/v1/auth/login",
+            json={"email": "member-guard@example.com", "password": _PASSWORD},
+        )
+        assert relogin.status_code == 200
+        fresh_headers = _headers(relogin.json()["access_token"])
+        me_after_relogin = await client.get("/api/v1/auth/me", headers=fresh_headers)
+        assert me_after_relogin.status_code == 200
+        assert me_after_relogin.json()["id"] == user_id

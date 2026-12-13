@@ -145,7 +145,10 @@ async def confirm_profile_code(
         record = await session.get(EmailCode, (fresh.id, purpose))
         now = utc_now()
         if record and _matches(record, fresh, code, settings, now):
+            if purpose == "verify" and record.email != fresh.email:
+                raise _invalid_code()
             if purpose == "change":
+                check_email_domain(record.email, settings)
                 if await session.scalar(select(User.id).where(User.email == record.email)):
                     raise AppError("EMAIL_ALREADY_EXISTS", "Этот адрес уже используется", 409)
                 fresh.email = record.email

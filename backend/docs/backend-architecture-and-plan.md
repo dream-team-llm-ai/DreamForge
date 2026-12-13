@@ -1,7 +1,7 @@
 # DreamForge Backend — структура, архитектура и план реализации
 
 > [!NOTE]
-> Техническая спецификация и дорожная карта роли `backend` (**Backend API Freeze `2b01d02` в `main`** → **Шаг `2.3` подготовка стенда и приёмка промптов до объединения** → **Шаг `2.4` реактивные фиксы до `14.12` Feature Freeze** → **полировка, VPS и эксплуатация `14–18.12`** → **защита `19.12.2026`** → `Post-MVP`). Включены **все 10 требований слайда УрФУ**, **все 17 экранов Figma `0:1` (`1280×732`)** и **все 6 разделов `320:3`**. Решения: [ADR 0002](../../docs/decisions/0002-backend-stack.md), [ADR 0005](../../docs/decisions/0005-llm-json-contract-and-providers.md), [contracts/backend-ai.md](../../contracts/backend-ai.md), [ai-engineer-package-v2.md](ai-engineer-package-v2.md).
+> Техническая спецификация и дорожная карта роли `backend` (**Этапы 1–12 на `dev/fullstack` подготовлены к ручному коммиту** → **выкладка на VPS и пилоты `14–18.12`** → **защита `19.12.2026`** → `Post-MVP`). Включены **все 10 требований слайда УрФУ**, **все 17 экранов Figma `0:1` (`1280×732`)** и **все 6 разделов `320:3`**. Решения: [ADR 0002](../../docs/decisions/0002-backend-stack.md), [ADR 0005](../../docs/decisions/0005-llm-json-contract-and-providers.md), [contracts/backend-ai.md](../../contracts/backend-ai.md), [ai-engineer-package-v2.md](ai-engineer-package-v2.md).
 
 ---
 
@@ -21,7 +21,7 @@
 
 ### 2.1. Покрытие 17 экранов `0:1` и 10 требований к 19 декабря
 
-| № / Треб. | Экран в Figma (`0:1`) / UX-поток | Реализация на backend (`main 2b01d02`) | Статус `backend` |
+| № / Треб. | Экран в Figma (`0:1`) / UX-поток | Реализация на backend (`dev/fullstack`, `72` операции) | Статус `backend` |
 |---|---|---|---|
 | **—** | Регистрация (`1:1356`), Вход (`288:2`), Создание проекта (`1:2684`), Онбординг (`1:1803`), Обзор (`78:2`) | `users`, `projects`, `project_members`, `onboarding_json` (`<= 1000`), `GET /overview` (7 модулей + `needs_review` + `current_stage`) | **✅ Готово** |
 | **—** | ИИ-тренер (`78:212`), История (`109:2`), Выбор (`303:2`), Теория (`316:26`) | `dialogs (last_activity_at)`, `messages (author_user_id)`, `POST /dialogs/first-message`, `user_preferences.theory_seen_tools_json` | **✅ Готово** |
@@ -36,7 +36,7 @@
 
 ### 2.2. Покрытие функциональной спецификации Figma `320:2` → `320:3` (все 6 разделов)
 
-| Раздел `320:3` | Реализация на `backend` (`✅ Готово`, `main 2b01d02`) |
+| Раздел `320:3` | Реализация на `backend` (`✅ Готово`) |
 |---|---|
 | **01–02 Вкладки и Панели** | До 10 вкладок, до 2 панелей, DnD/resize/maximize/sidebar в `project_workspace` (`GET/PUT .../workspace` + `revision`) |
 | **03–04 Теория и Тренер** | Монотонные флаги `user_preferences` (на аккаунт) и `project_workspace` (на `project+user`), смена `mode`/`active_field`/`target_id` на каждом ходе без потери чата |
@@ -47,7 +47,7 @@
 ## 3. Архитектурные приоритеты к защите 19 декабря и границы Post-MVP
 
 - **В контуре `19.12`:** все **10 требований кейса**, **17 фреймов `0:1`** и **6 разделов `320:3`** (`AgentBrief` и задачи ИИ-агентов в спринте — продуктовые инструменты обучения агентной разработке).
-- **Осознанный Post-MVP (строго после `19.12`):** `PostgreSQL + asyncpg + pgvector`, `--workers > 1` с DB-locks, потоковый `SSE` (`AgentStreamEvent`), загрузка бинарных файлов, `FTS5` / `search_materials`, отдельные таблицы трасс `agent_steps`/`ai_call_logs`, `project_memory`, UI отката версий (`GET .../versions`, `POST .../restore`), внечатовый SMARTER-критик и автозапуск внешних кодинг-агентов.
+- **Осознанный Post-MVP (строго после `19.12`):** `PostgreSQL + asyncpg + pgvector`, `--workers > 1` с DB-locks, потоковый `SSE` (`AgentStreamEvent`), загрузка бинарных файлов, `FTS5` / `search_materials`, отдельные таблицы трасс `agent_steps`/`ai_call_logs`, `project_memory`, внечатовый SMARTER-критик и автозапуск внешних кодинг-агентов.
 
 ---
 
@@ -59,7 +59,7 @@ backend/
 │   ├── main.py                  # FastAPI + lifespan (create_all только в dev; prod скрывает /docs и чистит running)
 │   ├── config.py                # Settings (.env): БД, JWT, CORS, инвайт/домены, rate-limits, квоты, провайдеры
 │   ├── core/                    # security, errors, concurrency, rate_limit, logging
-│   ├── storage/                 # database.py (WAL, begin_immediate, begin_read_snapshot) + models.py (16 таблиц)
+│   ├── storage/                 # database.py (WAL, begin_immediate, begin_read_snapshot) + models.py (21 таблица)
 │   ├── schemas/                 # Pydantic v2 схемы (auth, project, membership, workspace, material, artifact, backlog, sprint, team_review, dialog)
 │   ├── services/                # auth, membership, project, workspace, material, artifact, backlog, sprint, team_review, dialog, draft, trainer
 │   ├── agent/                   # runner.py (loop max=3/60с), tools.py (5 read-tools + validate_draft), events.py (Redaction)
@@ -67,10 +67,10 @@ backend/
 │   ├── api/                     # deps.py + v1/ (health, auth, projects, members, workspace, artifacts, materials, backlog, sprints, team_reviews, dialogs, drafts)
 │   ├── seed.py                  # Демо-сид («Сканер подписок» + M01 + owner)
 │   └── export_openapi.py        # Выгрузка contracts/openapi.json со стабильными operationId
-├── alembic/                     # env.py + versions/ (0001_stage1_baseline .. 0004_wave2_backlog_sprints_reviews)
+├── alembic/                     # env.py + versions/ (0001_stage1_baseline .. 0009_material_revision)
 ├── data/prompts/                # Единый SSOT промптов v2.1 (10 режимов + json-first-v2.json; правят backend и ai)
 ├── scripts/                     # load_test_3_accounts.py, run_evals.py (E01–E12)
-└── tests/                       # conftest.py + 21 test-модуль (172 pytest) + smoke.hurl (20/20)
+└── tests/                       # conftest.py + 23 test-модуля (242 pytest) + smoke.hurl (20/20)
 ```
 
 Конфигурация CI и VPS-деплоя: [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml), `.dockerignore` и `deploy/` ([deploy/README.md](../../deploy/README.md)).
@@ -78,7 +78,7 @@ backend/
 
 ---
 
-## 5. Схема базы данных (`16` таблиц SQLite WAL + Alembic `0001`–`0004`)
+## 5. Схема базы данных (`21` таблица SQLite WAL + Alembic `0001`–`0009`)
 
 | Таблица | Ключевые колонки и ограничения | Назначение |
 |---|---|---|
@@ -91,21 +91,22 @@ backend/
 | `team_reviews` | `sprint_id (SET NULL)`, `kind (daily\|demo\|retro)`, `review_date`, `author_user_id`, `version`, `data_json` | Протоколы встреч Daily / Demo / Retro и шаги улучшения |
 | `dialogs`, `messages` | `dialogs` (`last_activity_at`); `messages` (`author_user_id RESTRICT`, `CHECK`, `UNIQUE(dialog_id, author_user_id, client_message_id)`, `meta_json`) | Общие чаты проекта (`last_activity_at DESC`) и трассы `agent_steps` |
 | `ai_drafts`, `agent_runs` | `ai_drafts` (`target_kind\|id`, `base_revisions_json`, `status`); `agent_runs` (`uq_agent_runs_running`, covering-индексы бюджета S1, reaper `> 75 с`) | Multi-target HITL, идемпотентность, макс. `1 running` на диалог, квоты LLM |
+| `moderation_events`, `email_codes`, `project_invites`, `announcements`, `announcement_reads` | Баны/удаления (`0005`), одноразовые коды Resend (`0006`), инвайты по ссылке (`0007`), объявления/прочтения (`0008`); в `materials` добавлена `revision` (`0009`) | Закрытый и учебный пилот: модерация аккаунтов, подтверждение/сброс почты, приглашения, уведомления и оптимистичная блокировка материалов |
 
-**Регламент Alembic:** обратимые ревизии `0001–0004` без `server_default` и с `PRAGMA foreign_key_check == []`, проверяются на пустой БД, апгрейде Stage 1 и рестарте SQLite (`create_app`). На VPS перед стартом выполняется `alembic upgrade head && alembic check`. При правке JSON присваивать новый `dict`/`list`, даты строго в **UTC**.
+**Регламент Alembic:** обратимые ревизии `0001–0009` без `server_default` и с `PRAGMA foreign_key_check == []`, проверяются на пустой БД, апгрейде и рестарте SQLite (`create_app`). На VPS перед стартом выполняется `alembic upgrade head && alembic check`. При правке JSON присваивать новый `dict`/`list`, даты строго в **UTC**.
 
 ---
 
-## 6. Спецификация REST API (`/api/v1` — Freeze `46` операций на `33` путях)
+## 6. Спецификация REST API (`/api/v1` — `72` операции на `54` путях)
 
 Канонический контракт — [`contracts/openapi.json`](../../contracts/openapi.json) (`Authorization: Bearer <jwt>`, чужой ID → `404 NOT_FOUND`, единый `ErrorResponse`, в `prod` скрыты `/docs`/`/redoc`/`/openapi.json`).
 
 | Раздел | Маршруты (`/api/v1/...`) | Ключевое поведение и защиты |
 |---|---|---|
-| **Health & Auth** | `GET /health`, `POST /auth/register\|login`, `GET /auth/me` | JSON-логин (пароль `8..128`), JWT `24 ч`, опц. инвайт/домены, `AuthBusy`/`Backoff` |
-| **Проекты, команда, обзор** | `GET/POST /projects`, `GET/PATCH /projects/{id}`, `GET/POST/DELETE .../members`, `PUT .../onboarding`, `GET .../overview` | `PATCH extra="forbid"`, макс. `7` чел. (удаление чистит `workspace` и `assignee_user_id`), расчёт 7 модулей + `needs_review` + `current_stage` |
+| **Health, Auth, Аккаунты и Админ** | `GET /health`, `POST /auth/register\|login`, `GET/PATCH/DELETE /auth/me*`, `POST /auth/password-reset/*`, `/admin/*` | JSON-логин (`8..128`), JWT `24 ч` (`auth_version`), коды Resend (rate limit `20/мин`), `ADMIN_USER_IDS`, статистика токенов и баны |
+| **Проекты, команда, поиск, инвайты, обзор** | `GET/POST /projects`, `/projects/demo`, `GET/PATCH /projects/{id}`, `/members`, `/project-invites*`, `PUT .../onboarding`, `GET .../overview`, `/search`, `/notifications` | `PATCH extra="forbid"`, макс. `7` чел., отзывные инвайты (`join` с rate limit), демопроект, `OverviewModuleOut.review_trigger`, уведомления |
 | **Workspace (`320:3`)** | `GET/PUT /projects/{id}/workspace`, `GET/PUT /users/me/preferences` | Вкладки `<= 10`, панели, `revision` (`409 WORKSPACE_VERSION_CONFLICT`), монотонные флаги |
-| **Артефакты и материалы** | `GET/PUT .../artifacts/{module}`, `GET/POST/PATCH .../materials` | `6` модулей, `PUT` с `expected_version` (пустой стартует с `0`), гипотезы `research_plan` опц. для `done`, `planned\|conducted` |
+| **Артефакты, версии и материалы** | `GET/PUT .../artifacts/{module}`, `.../versions`, `.../restore`, `GET/POST/PATCH .../materials` | `6` модулей, `PUT` с `expected_version`, `ArtifactVersionInfo` (`author_user_id`, `summary`, `cited_source_ids`), `materials.revision`, `planned\|conducted` |
 | **Бэклог (`92:842`)** | `GET/POST/PATCH/DELETE .../backlog`, `POST .../reorder`, `POST .../{item_id}/agent-brief` | Поиск `q`, фильтры `type/priority/status/assignee/executor`, перестановка по `backlog_version`, детерм. `AgentBrief` |
 | **Спринты и встречи** | `GET/POST/GET{sid}/PATCH .../sprints`, `PUT .../items`, `POST .../start\|complete`, `GET/POST/PATCH .../team-reviews` | `draft → active → completed` (read-only), макс. 1 `active` (`409 ACTIVE_SPRINT_EXISTS`), ёмкость (`409 SPRINT_CAPACITY_EXCEEDED`), `daily\|demo\|retro` |
 | **Диалоги ИИ** | `GET .../dialogs`, `GET .../dialogs/{id}`, `POST .../dialogs/first-message`, `POST .../dialogs/{id}/messages` | Ленивое создание `first-message`, per-turn `mode/active_field/target_id`, retry: свой активный → `409 GENERATION_IN_PROGRESS` (polling `2 с`), чужой → `429 LLM_BUSY` |
@@ -138,29 +139,20 @@ backend/
 
 ## 8. Дорожная карта `backend` до защиты (`19.12.2026`)
 
-### Выполнено (`PR #62–#63`, `PR #67–#75`, `main 9fd9499`)
+### Выполнено (`PR #62–#114`, Этапы 1–12 на `dev/fullstack`)
 - **Stage 0–1 + Инфраструктура (`PR #62–#63`):** `PERS-spike` `6/6` (`api.giga.chat/v1`, `X-Session-ID`, `60 с`), CI (`ci.yml`), VPS Docker+Caddy (`deploy/`) и `load_test_3_accounts.py`.
 - **Волна 1 (`1.1–1.2`, `PR #67–#70`):** Alembic `0001–0002`, команды `5–7` чел., `320:3` API, общие чаты `first-message`, `S1–S4`, `AgentRunner`/`GigaChatProvider` и live **Доказательство №1** (`GigaChat-2-Pro E01,E02,E04,E08 → 4/4 PASS`, `0 repair` против `3/4` у `3-Ultra`).
-- **Волна 2 (`2.1–2.2`, `PR #71–#72` — Backend API Freeze):** Alembic `0003–0004` (`16` таблиц), `46` операций `/api/v1` (все `10` режимов и `10/10` требований: `Canvas`, `USM`, `materials` + `research_analysis`, `needs_review`, `backlog`, `sprints`, `team_reviews`, multi-target HITL), `5` read-tools `0 PII`, **`172` pytest**, `smoke.hurl` (`20/20`), `mock evals` (`10/10`), live `GigaChat-2-Pro E01–E08 PASS` (`0 repair`).
-- **Порядок ролей и документации (`PR #73–#75`):** прямой доступ `ai` (`dev/ai`) к `backend/data/prompts/` (SSOT), чистка устаревших `.md`, синхронизация `5` веток (`diff=0`).
+- **Волна 2 (`2.1–2.2`, `PR #71–#72` — Backend API Freeze):** Alembic `0003–0004` (`16` таблиц), `46` операций `/api/v1`, `10` режимов, `5` read-tools `0 PII`, `172` pytest, `smoke.hurl` (`20/20`), `mock evals` (`10/10`), live `GigaChat-2-Pro E01–E08 PASS`.
+- **Порядок ролей, Шаги `2.3–2.4` и интеграция пилота (`PR #73–#114`):** `PR #79` (`dev/ai` + `ADR 0004` + `rubrics-r1-r5.md`), `confirmed_ikr`, миграции `0005–0009` (`21` таблица, `72` операции `/api/v1`), полная стыковка `frontend ↔ backend` и приёмка P0–P4.
+- **Этапы 1–12 подготовки к защите (`dev/fullstack`, 13.12.2026):** сфокусированный `security-audit` (`0` Critical/High, `5` Medium закрыто), [DESIGN.md](../../DESIGN.md) + 60fps/адаптивность/WCAG AA, технический SEO под РФ (`seo.ts`, `robots.txt`, `sitemap.xml`, `og-cover.png`, `JSON-LD`), 4-ступенчатая лестница `SMARTER` + `_draft_violation` ratchet, «Подтверждённый вклад» (`ArtifactVersionInfo` + `DecisionTrail`), серверный `review_trigger` на Обзоре и финальный гейт (`242` `pytest`, `68` frontend-тестов, `mock evals 10/10`, `hurl 20/20`, Compose/Caddy + live `GigaChat-2-Pro`).
 
-### Шаг `2.3` (`9–11.12`) — задачи `backend` до объединения с `frontend`
-1. **Приёмка и контрольный прогон промптов (`backend/data/prompts/`) — ✅ Готово (`PR #79`, `main 8987816`):** `PR #79` из `dev/ai` принят и влит в `main` (`8987816`); совмещённый прогон с `confirmed_ikr` пройден (`174 pytest`, `mock evals 10/10`, live `GigaChat-2-Pro E01/E02/E04 3/3 PASS`, `E02` с `repair_triggered=True`).
-2. **Локальный стенд для стыковки:** поддерживать воспроизводимый запуск (`backend/.env`, `alembic upgrade head` → `python -m app.seed` → `uvicorn --workers 1` на `127.0.0.1:8000`) и `smoke.hurl` (`20/20`).
-3. **Микро-PR `confirmed_ikr` (`mode=research_plan`) — ✅ Готово:** передача 5-ключевого снимка подтверждённых полей ИКР (`{version, level_1_self_service, level_2_no_system, level_3_no_need, funnel_levels}`) из `artifacts(ikr)` (`status in {"in_progress", "done"}`, непустой контент, строгие примитивы без `NaN`/мутации ORM) строго в `messages[-1]` с `nonce`/S4 и сжатием Шага 3 без сброса `messages[0]` (`0` миграций БД, `0` правок схем, API, промптов и UI; `product_concept` и `research_title` отсечены).
-
-### Шаг `2.4` (до `14.12` Feature Freeze) — задачи `backend` при объединении с `frontend`
-1. **Реактивные фиксы `backend`:** точечные исправления расхождений DTO, статусов, краевой валидации, ошибок `404`/`409`/`429` и парсера/контекста по замечаниям смежных ролей.
-2. **Обязательные инварианты фиксов:** (1) 100% обратная совместимость `/api/v1` (вкл. `POST /drafts/{id}/apply` без тела и `{}`); (2) при любом изменении схем — экспорт `contracts/openapi.json` и обновление `test_openapi_snapshot.py` **отдельным коммитом `docs(contracts): ...`**; (3) **регрессионный `pytest`** на каждый баг + полный прогон сенсоров (`ruff`, `mypy --strict`, `pytest`, `alembic check`, `smoke.hurl`).
-3. **Бэкенд-гейт Feature Freeze (`14.12`):** подтверждены миграции `0001–0004`, обратная совместимость `46` маршрутов `/api/v1`, негативные кейсы `404`/`409`/`429`/`DRAFT_STALE`, `pytest`, `smoke.hurl` и `E01–E12` (`mock` + live `GigaChat-2-Pro`).
-
-### Полировка, VPS и эксплуатация (`14–18.12`) → Защита (`19.12`) — только задачи `backend`
+### Выкладка, VPS и эксплуатация (`14–18.12`) → Защита (`19.12`)
 *(С `14.12` новые фичи и изменения схемы API/БД заморожены — только точечные багфиксы с регрессионными тестами; конфиги `deploy/*` и `deploy/README.md` сохраняются.)*
-- **Выкат `deploy/` на VPS:** запуск Docker + Caddy (`LLM_ENV=prod`, `alembic upgrade head && alembic check`, CA Минцифры, скрытые `/docs`) и 2-участниковая API-приёмка на VPS.
+- **Выкат `deploy/` на VPS:** запуск Docker + Caddy (`LLM_ENV=prod`, `alembic upgrade head && alembic check`, CA Минцифры, скрытые `/docs`) и приёмка на VPS (включая SEO/health-маршруты и доставку почты).
 - **Нагрузочные прогоны на VPS:** выполнить `load_test_3_accounts.py` (`3`, `7`, `15–21` акк.) и зафиксировать вердикт `evaluate_gate_912` (План A `GigaChat-2-Pro PERS` в разнесённых слотах vs переключение адаптера на План B `Cloud.ru`).
 - **Эксплуатация и `18.12` restore:** мониторинг JSON-логов и квот `agent_runs` во время пилотов; **`18.12`** — проверка SQLite-бэкапа и восстановления на VPS ([deploy/README.md](../../deploy/README.md)); **`19.12`** — техподдержка бэкенда на защите (локальный `mock` — только явно обозначенный резерв).
 
 ### Post-MVP (после `19.12`) — бэкенд-бэклог
 1. `FTS5` / `pgvector` (`search_materials`) и эндпоинты загрузки бинарных файлов.
-2. Отдельные таблицы трассировки, `project_memory`, эндпоинты истории/отката версий и внечатовый SMARTER-критик.
+2. Отдельные таблицы трассировки, `project_memory` и внечатовый SMARTER-критик.
 3. Потоковый `SSE` (`AgentStreamEvent`), `PostgreSQL + asyncpg`, `--workers > 1` с DB-locks.

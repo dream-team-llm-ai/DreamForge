@@ -267,7 +267,8 @@
 
 .research-flow-field--wide { grid-column: 1 / -1; }
 
-.research-flow-field input,
+.research-flow-field > input,
+.research-flow-field .russian-date-input > input,
 .research-flow-field select {
   width: 100%;
   min-width: 0;
@@ -347,7 +348,7 @@
 
 .research-kind-pill { background: var(--workspace-strip); color: var(--workspace-muted); }
 .research-status-pill--conducted { background: #dcfce7; color: #15803d; }
-.research-status-pill--planned { background: #fef3c7; color: #b45309; }
+.research-status-pill--planned { background: #fef3c7; color: #92400e; }
 
 .research-material-meta {
   display: flex;
@@ -450,6 +451,41 @@
   color: var(--accent);
 }
 
+.research-finding-sources {
+  align-items: center;
+}
+
+.research-open-source-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.research-open-source-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid #c7d2fe;
+  border-radius: 9999px;
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.research-open-source-btn:hover:enabled {
+  border-color: var(--accent);
+  background: #c7d2fe;
+}
+
+.research-open-source-btn:active:enabled { transform: scale(0.97); }
+
 .research-verdict-actions {
   display: flex;
   align-items: center;
@@ -477,6 +513,10 @@
   .research-citation-bar {
     padding-left: 0;
   }
+
+  .research-open-source-group {
+    margin-left: 0;
+  }
 }
 
 @media (hover: none), (pointer: coarse) {
@@ -493,7 +533,8 @@
   .research-flow-ghost,
   .research-flow-select,
   .research-flow-input,
-  .research-source-chip { min-height: 40px; height: auto; padding-block: 6px; }
+  .research-source-chip,
+  .research-open-source-btn { min-height: 44px; height: auto; padding-block: 6px; }
 
   .research-hypothesis-row .workspace-icon-button,
   .research-verdict-actions .workspace-icon-button,
@@ -501,9 +542,8 @@
   .research-list li > button,
   .research .research-delete-task,
   .research .research-delete-hypothesis {
-    width: 38px;
-    height: 38px;
-    @media (max-width: 1023px) { width: 40px; height: 40px; }
+    width: 44px;
+    height: 44px;
   }
 }
 
@@ -512,8 +552,9 @@
   .research-hypothesis-details :is(input, select) { font-size: 16px; }
 
   .research-hypothesis-details :is(input, select),
-  .research-flow-field input,
-  .research-flow-field select { min-height: 42px; height: auto; }
+  .research-flow-field > input,
+  .research-flow-field .russian-date-input > input,
+  .research-flow-field select { min-height: 44px; height: auto; }
 }
 
 @media (min-width: 1600px) {

@@ -125,6 +125,7 @@ export interface OverviewModuleOut {
   title: string
   status: OverviewModuleStatus
   needs_review: boolean
+  review_trigger?: string | null
 }
 
 export interface OverviewPhaseOut {
@@ -376,6 +377,23 @@ export interface ArtifactOut<M extends ArtifactModule = ArtifactModule> {
   status: OverviewModuleStatus | (string & {})
   version: number
   data: ArtifactDataMap[M] | Record<string, never>
+}
+
+export type ArtifactVersionSource = 'manual' | 'ai_draft' | 'restore' | (string & {})
+
+export interface ArtifactVersionInfo {
+  version: number
+  author_user_id?: string | null
+  author_name: string | null
+  source: ArtifactVersionSource
+  created_at: string
+  rationale?: string | null
+  summary?: string | null
+  cited_source_ids?: string[]
+}
+
+export interface ArtifactVersionDetail extends ArtifactVersionInfo {
+  data: JsonObject
 }
 
 // --- Materials ---

@@ -151,3 +151,4 @@ class LLMRequest:
     project_title: str = ""
     project_description: str = ""
     onboarding: dict[str, Any] = field(default_factory=dict)
+    smarter_consecutive_turns: int | None = None

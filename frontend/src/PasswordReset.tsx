@@ -66,7 +66,9 @@ export function PasswordReset({ initialEmail, onBack }: { initialEmail: string; 
             minLength={8} maxLength={128} value={password}
             onChange={event => setPassword(event.target.value)} />
         </>}
-        <PrimaryButton type="submit" disabled={busy}>{codeSent ? 'Изменить пароль' : 'Получить код'}</PrimaryButton>
+        <div className="registration-submit">
+          <PrimaryButton type="submit" disabled={busy}>{codeSent ? 'Изменить пароль' : 'Получить код'}</PrimaryButton>
+        </div>
         {codeSent && <button className="text-button" type="button" disabled={busy} onClick={() => {
           setCodeSent(false)
           setCode('')

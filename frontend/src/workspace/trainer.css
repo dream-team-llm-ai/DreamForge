@@ -32,18 +32,36 @@
 }
 
 .trainer-steps {
-  border: 1px solid var(--border);
+  border: 1px dashed var(--border);
   border-radius: 6px;
-  background: #f8fafc;
-  font-size: 12px;
+  background: transparent;
+  font-size: 11.5px;
 }
 
 .trainer-steps summary {
-  padding: 6px 10px;
-  color: var(--workspace-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  padding: 5px 9px;
+  color: var(--muted);
   font-weight: 500;
   cursor: pointer;
   user-select: none;
+}
+
+.trainer-steps summary::-webkit-details-marker {
+  display: none;
+}
+
+.trainer-steps-chevron {
+  flex: none;
+  color: var(--muted);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.trainer-steps:not([open]) .trainer-steps-chevron {
+  transform: rotate(-90deg);
 }
 
 .trainer-steps summary:hover {
@@ -107,10 +125,10 @@
 .trainer-citations {
   display: grid;
   gap: 6px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
+  padding: 9px 11px;
+  border: 1px solid #c7d2fe;
   border-radius: 6px;
-  background: #f8fafc;
+  background: #f8faff;
 }
 
 .trainer-citation-pills {
@@ -144,13 +162,13 @@
 
 .trainer-quote-item {
   margin: 0;
-  padding: 5px 8px;
-  border: 1px solid var(--border);
+  padding: 6px 9px;
+  border: 1px solid #c7d2fe;
   border-radius: 5px;
-  background: var(--surface);
+  background: #f8faff;
   font-size: 12px;
   line-height: 17px;
-  color: #334155;
+  color: #1e293b;
   overflow-wrap: anywhere;
 }
 
@@ -183,6 +201,11 @@
   line-height: 17px;
   color: #334155;
   overflow-wrap: anywhere;
+}
+
+.trainer .trainer-proposal {
+  border-color: #a5b4fc;
+  background: var(--surface);
 }
 
 .trainer-proposal-header {
@@ -351,17 +374,112 @@
 }
 
 @media (pointer: coarse) {
-  .trainer-dismiss, .trainer-material-select { min-height: 40px; height: auto; }
+  .trainer-dismiss, .trainer-material-select, .trainer-overview-btn { min-height: 44px; height: auto; }
 }
 
 @media (max-width: 760px) and (pointer: coarse) {
-  .trainer-material-select, .trainer-rationale-field input { font-size: 16px; min-height: 40px; }
+  .trainer-material-select, .trainer-rationale-field input { font-size: 16px; min-height: 44px; }
 }
-.trainer-conversation-title {
+.trainer-conversation-bar {
+  display: flex;
   flex: none;
-  padding: 8px 16px;
-  color: var(--text-muted, #586174);
-  border-bottom: 1px solid var(--border, #dce1ea);
-  font-size: 0.875rem;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: min(100%, 680px);
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--border);
+  color: var(--workspace-muted);
+  font-size: 13px;
   overflow-wrap: anywhere;
+}
+
+.trainer-conversation-active {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--workspace-text);
+  font-weight: 500;
+}
+
+.trainer-conversation-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--accent);
+}
+
+.trainer-new-dialog-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 9999px;
+  background: #eef2ff;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.trainer-conversation-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.trainer-new-dialog--active {
+  background: var(--accent-soft);
+  border-color: #a5b4fc;
+  color: var(--accent-hover);
+}
+
+.trainer-prompts .trainer-prompt--featured {
+  grid-column: 1 / -1;
+  border-color: var(--accent);
+  background: #eef2ff;
+}
+
+.trainer-prompts .trainer-prompt--featured:hover:enabled {
+  border-color: var(--accent-hover);
+  background: var(--accent-soft);
+}
+
+.trainer-prompt-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  margin-bottom: 3px;
+  padding: 0 7px;
+  border: 1px solid #c7d2fe;
+  border-radius: 9999px;
+  background: var(--surface);
+  color: var(--accent-hover);
+  font-size: 10.5px;
+  line-height: 14px;
+  font-weight: 600;
+}
+
+.trainer-overview-btn {
+  justify-self: center;
+  min-height: 34px;
+  margin-top: 2px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--workspace-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.trainer-overview-btn:hover {
+  background: #f8fafc;
+  color: var(--workspace-text);
+}
+
+.trainer-overview-btn:active:enabled {
+  transform: scale(0.97);
 }

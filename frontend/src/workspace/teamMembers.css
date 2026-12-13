@@ -1,20 +1,33 @@
 .team-modal {
   width: min(520px, calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
-  max-height: calc(100dvh - 32px);
+  max-height: min(86vh, 720px);
   padding: 0;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--surface);
   color: var(--workspace-text);
   box-shadow: 0 18px 42px rgb(15 23 42 / 18%);
+  overflow: hidden;
   overscroll-behavior: contain;
   transform-origin: center;
+  opacity: 0;
+  transform: scale(0.96) translateY(6px);
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: var(--dur-fast);
+  transition-timing-function: var(--ease-out);
+  transition-behavior: allow-discrete;
 }
 
 .team-modal[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   opacity: 1;
   transform: scale(1) translateY(0);
-  transition: opacity var(--dur-modal) var(--ease-out), transform var(--dur-modal) var(--ease-out);
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: var(--dur-modal);
+  transition-timing-function: var(--ease-out);
+  transition-behavior: allow-discrete;
 }
 
 @starting-style {
@@ -26,11 +39,19 @@
 
 .team-modal::backdrop {
   background: rgb(15 23 42 / 42%);
+  opacity: 0;
+  transition-property: opacity, display, overlay;
+  transition-duration: var(--dur-fast);
+  transition-timing-function: var(--ease-out);
+  transition-behavior: allow-discrete;
 }
 
 .team-modal[open]::backdrop {
   opacity: 1;
-  transition: opacity var(--dur-modal) var(--ease-out);
+  transition-property: opacity, display, overlay;
+  transition-duration: var(--dur-modal);
+  transition-timing-function: var(--ease-out);
+  transition-behavior: allow-discrete;
 }
 
 @starting-style {
@@ -39,17 +60,14 @@
   }
 }
 
-.team-modal-body {
-  display: grid;
-  gap: 14px;
-  padding: 18px 20px max(20px, env(safe-area-inset-bottom));
-}
-
 .team-modal-header {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
 }
 
 .team-modal-title-group {
@@ -61,9 +79,38 @@
 
 .team-modal-header h2 {
   margin: 0;
+  color: #0f172a;
   font-size: 16.5px;
   line-height: 22px;
   font-weight: 600;
+}
+
+.team-modal-header .team-modal-close {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.team-modal-header .team-modal-close:hover:enabled {
+  border-color: #cbd5e1;
+  background: #f1f5f9;
+  color: #1e293b;
+}
+
+.team-modal-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  padding: 16px 20px max(20px, env(safe-area-inset-bottom));
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .team-limit-pill {
@@ -82,7 +129,7 @@
 
 .team-limit-pill--full {
   background: #fef3c7;
-  color: #b45309;
+  color: #92400e;
 }
 
 .team-modal-hint {
@@ -104,25 +151,33 @@
 .team-invite-section h3 { font-size: 14px; }
 .team-invite-section p { color: var(--workspace-muted); font-size: 12.5px; }
 .team-invite-section > input { width: 100%; }
+.team-modal .project-action-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 @media (pointer: coarse) {
-  .team-modal :is(.team-add-input, .team-add-btn, .team-remove-btn) { min-height: 44px; }
+  .team-modal :is(.team-add-input, .team-add-btn, .team-remove-btn),
+  .team-modal-header .team-modal-close { min-height: 44px; }
+  .team-modal-header .team-modal-close { width: 44px; height: 44px; min-width: 44px; }
 }
 
 .team-add-input {
   flex: 1;
   min-width: 0;
-  height: 36px;
-  padding: 0 11px;
+  height: 38px;
+  padding: 0 12px;
   border: 1px solid var(--border);
-  border-radius: 6px;
-  background: #f8fafc;
+  border-radius: 8px;
+  background: var(--surface);
   color: var(--workspace-text);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
+}
+
+.team-add-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .team-add-input::placeholder {
-  color: #8798b0;
+  color: var(--muted);
   opacity: 1;
 }
 
@@ -131,13 +186,13 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  height: 36px;
-  padding: 0 14px;
+  height: 38px;
+  padding: 0 16px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--accent);
   color: var(--surface);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
   transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease;
@@ -159,11 +214,8 @@
 .team-list {
   display: grid;
   gap: 6px;
-  max-height: 300px;
   margin: 0;
   padding: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
   list-style: none;
 }
 
@@ -262,7 +314,7 @@
   border: 1px solid #fde68a;
   border-radius: 6px;
   background: #fffbeb;
-  color: #b45309;
+  color: #92400e;
   font-size: 12px;
   line-height: 16px;
   opacity: 1;
@@ -277,14 +329,12 @@
   }
 }
 
-@media (max-width: 1023px) {
-  .team-modal {
-    max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
-    overflow: auto;
-  }
-}
-
 @media (max-width: 520px) {
+  .team-modal-header,
+  .team-modal-content {
+    padding-inline: 16px;
+  }
+
   .team-add-form {
     flex-direction: column;
   }
@@ -292,15 +342,33 @@
   .team-member-row {
     flex-wrap: wrap;
   }
+
+  .team-member-copy small {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
 }
 
-@media (max-width: 1023px) and (pointer: coarse) {
-  .team-add-input, .team-add-btn, .team-remove-btn, .team-modal-header .workspace-icon-button {
+@media (pointer: coarse) {
+  .team-add-input, .team-add-btn, .team-remove-btn, .team-modal-header .team-modal-close {
     min-height: 44px;
   }
-  .team-remove-btn, .team-modal-header .workspace-icon-button { min-width: 44px; }
+  .team-remove-btn, .team-modal-header .team-modal-close { min-width: 44px; }
 }
 
 @media (max-width: 760px) and (pointer: coarse) {
   .team-add-input { font-size: 16px; min-height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .team-modal,
+  .team-modal[open],
+  .team-modal::backdrop,
+  .team-modal[open]::backdrop,
+  .team-add-btn,
+  .team-remove-btn,
+  .team-limit-notice {
+    animation: none;
+    transition: none;
+  }
 }

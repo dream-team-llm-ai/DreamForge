@@ -6,6 +6,7 @@ import type {
   ArtifactModule,
   ArtifactOut,
   ArtifactPutRequest,
+  ArtifactVersionInfo,
   CanvasBlockKey,
   CanvasData,
   CanvasItem,
@@ -178,6 +179,17 @@ export async function putArtifact<M extends ArtifactModule>(
     body: payload,
   })
   return normalizeArtifact(raw)
+}
+
+/** Загружает историю версий и подтверждённого вклада для модуля артефакта. */
+export function listArtifactVersions(
+  projectId: string,
+  module: ArtifactModule,
+  options?: { before?: number; signal?: AbortSignal },
+): Promise<ArtifactVersionInfo[]> {
+  const basePath = `/projects/${encodeURIComponent(projectId)}/artifacts/${module}/versions`
+  const query = options?.before ? `?before=${options.before}` : ''
+  return apiRequest<ArtifactVersionInfo[]>(`${basePath}${query}`, { signal: options?.signal })
 }
 
 // --- ИКР ---

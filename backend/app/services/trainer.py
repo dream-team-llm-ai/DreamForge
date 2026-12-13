@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import copy
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, timedelta
 from typing import Any, Literal, cast
@@ -337,6 +338,34 @@ async def _load_trainer_target_context(
                 current_data = copy.deepcopy(art.data_json)
                 break
     return None, {"artifact": current_version}, current_version, current_data
+
+
+def _assistant_turn_has_draft(meta: Any) -> bool:
+    """Проверяет, завершился ли ход ассистента созданием черновика (draft_ready)."""
+    if not isinstance(meta, dict):
+        return False
+    steps = meta.get("agent_steps")
+    if not isinstance(steps, list):
+        return False
+    return any(isinstance(step, dict) and step.get("type") == "draft_ready" for step in steps)
+
+
+def _compute_smarter_ladder_turns(
+    recent_pairs: Sequence[tuple[Any, ...]],
+    active_field: str | None,
+) -> int:
+    """Считает подряд идущие ходы SMARTER без черновика для текущего active_field."""
+    turns = 0
+    for _u_content, u_mode, u_meta, _a_content, a_mode, a_meta in recent_pairs:
+        if u_mode != "smarter" or a_mode != "smarter":
+            break
+        if _assistant_turn_has_draft(a_meta):
+            break
+        pair_field = u_meta.get("active_field") if isinstance(u_meta, dict) else None
+        if pair_field != active_field:
+            break
+        turns += 1
+    return turns
 
 
 def _extract_confirmed_ikr(project_artifacts: list[Artifact]) -> dict[str, Any] | None:
@@ -1370,8 +1399,10 @@ async def _execute_locked_turn(
                         select(
                             user_msg_alias.content,
                             user_msg_alias.mode,
+                            user_msg_alias.meta_json,
                             Message.content,
                             Message.mode,
+                            Message.meta_json,
                         )
                         .join(
                             user_msg_alias,
@@ -1388,13 +1419,23 @@ async def _execute_locked_turn(
                     )
                 ).all()
                 history: list[dict[str, str]] = []
-                for user_content, user_mode, assistant_content, assistant_mode in reversed(
-                    recent_pairs
-                ):
+                for (
+                    user_content,
+                    user_mode,
+                    _user_meta,
+                    assistant_content,
+                    assistant_mode,
+                    _assistant_meta,
+                ) in reversed(recent_pairs):
                     history.append({"role": "user", "content": user_content, "mode": user_mode})
                     history.append(
                         {"role": "assistant", "content": assistant_content, "mode": assistant_mode}
                     )
+                smarter_turns = (
+                    _compute_smarter_ladder_turns(recent_pairs, norm_active_field)
+                    if norm_mode == "smarter"
+                    else None
+                )
 
                 llm_request = LLMRequest(
                     project_id=project_id,
@@ -1413,6 +1454,7 @@ async def _execute_locked_turn(
                     project_title=project.title,
                     project_description=project.description,
                     onboarding=copy.deepcopy(project.onboarding_json),
+                    smarter_consecutive_turns=smarter_turns,
                 )
     except asyncio.CancelledError:
         await _abort_turn(

@@ -20,6 +20,6 @@
    - `.\backend\.venv\Scripts\ruff.exe format --check backend`
    - `.\backend\.venv\Scripts\ruff.exe check backend`
    - `.\backend\.venv\Scripts\mypy.exe --config-file backend\pyproject.toml backend\app backend\scripts\load_test_3_accounts.py backend\scripts\run_evals.py`
-   - `.\backend\.venv\Scripts\pytest.exe backend\tests -q` (`216 passed`)
+   - `.\backend\.venv\Scripts\pytest.exe backend\tests -q` (`242 passed`, включает периметр безопасности этапа 4, лестницу подсказок `SMARTER`, «Подтверждённый вклад» `ArtifactVersionInfo` и серверный `review_trigger` в `OverviewModuleOut`)
    - `.\backend\.venv\Scripts\python.exe backend\scripts\run_evals.py --provider mock --cases E01,E02,E03,E04,E05,E06,E07,E08,E11,E12`
    - `hurl --test backend\tests\smoke.hurl` (`20/20`) + `alembic upgrade head && alembic check` + `.\scripts\check-scope.ps1`

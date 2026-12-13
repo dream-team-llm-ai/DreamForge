@@ -1,5 +1,5 @@
 import { Component, type ReactNode } from 'react'
-import { AppHeader, SkipLink } from './ui'
+import { BackLink, SupportPageLayout } from './ui'
 
 const labels = {
   404: ['Страница не найдена', 'Проверьте адрес или вернитесь к списку проектов.'],
@@ -10,20 +10,18 @@ const labels = {
 export function ErrorPage({ code, retry }: { code: keyof typeof labels; retry?: () => void }) {
   const [title, description] = labels[code]
   return (
-    <div className="project-page">
-      <SkipLink />
-      <AppHeader />
-      <main className="project-main" id="main-content" tabIndex={-1}>
-        <article className="project-card legal-document">
-          <h1>{title}</h1>
-          <p>{description}</p>
+    <SupportPageLayout>
+      <article className="project-card legal-document support-card">
+        <BackLink href="/projects" label="К проектам" />
+        <h1>{title}</h1>
+        <p className="support-lead">{description}</p>
+        {retry && (
           <div className="projects-actions">
-            {retry && <button className="primary-button" type="button" onClick={retry}>Повторить</button>}
-            <a href="/projects">К проектам</a>
+            <button className="primary-button" type="button" onClick={retry}>Повторить</button>
           </div>
-        </article>
-      </main>
-    </div>
+        )}
+      </article>
+    </SupportPageLayout>
   )
 }
 

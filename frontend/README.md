@@ -7,7 +7,7 @@
 - **Стек и ADR:** `React 19`, `TypeScript 5.9` (`strict: true`), `Vite 7`, Vanilla CSS, History API роутер — [ADR 0003](../docs/decisions/0003-frontend-stack.md).
 - **Контракты и база:**
   - HTTP-контракт (`/api/v1`, **`72` операции на `54` путях**): [contracts/openapi.json](../contracts/openapi.json)
-  - Интегрированный SPA: `17` экранов `0:1`, `6` разделов `320:3`, аккаунты, модерация `/admin`, поиск, уведомления, экспорт `/export`, FAQ и базовые правовые страницы `pilot-2026-12` ([backend/docs/backend-architecture-and-plan.md](../backend/docs/backend-architecture-and-plan.md), §§`2.1`, `2.2`, `6.1`)
+  - Интегрированный SPA: `17` экранов `0:1`, `6` разделов `320:3`, визуальный и анимационный стандарт — [DESIGN.md](../DESIGN.md) (60fps composite-only, `@starting-style` / `allow-discrete`, узкий split от `340px`, WCAG AA, `44px` touch-цели, `RussianDateInput` `ДД.ММ.ГГГГ`), карточка «Подтверждённый вклад» ([DecisionTrail.tsx](src/workspace/DecisionTrail.tsx) + фильтр «Мой вклад» в истории версий), серверная причина `review_trigger` на Обзоре ([ProjectOverview.tsx](src/workspace/ProjectOverview.tsx)), SEO под РФ ([index.html](index.html) с OpenGraph `ru_RU` и JSON-LD `WebApplication`, динамические метатеги/canonical/robots в [src/seo.ts](src/seo.ts), статика в `public/`, `X-Robots-Tag` на приватных маршрутах в `deploy/Caddyfile` и опциональная подстановка `VITE_SITE_URL`/`DREAMFORGE_DOMAIN` при сборке в [vite.config.ts](vite.config.ts)), аккаунты (строгий allowlist `data:image/png|jpeg|webp;base64` в `AccountAvatar`), модерация `/admin`, поиск, уведомления, экспорт `/export`, FAQ и правовые страницы `pilot-2026-12` (**«Редакция учебного пилота УрФУ (ИРИТ-РТФ)»** с опциональными [`VITE_OPERATOR_NAME` / `VITE_OPERATOR_CONTACT`](.env.example)) ([backend/docs/backend-architecture-and-plan.md](../backend/docs/backend-architecture-and-plan.md), §§`2.1`, `2.2`, `6.1`)
   - Макеты: [Figma `0:1` + `320:3`](https://www.figma.com/design/Wc8RsitxHTpMnLFvn39kFY/Untitled?node-id=0-1) · Контракт ИИ: [ADR 0002](../docs/decisions/0002-backend-stack.md) · [ADR 0005](../docs/decisions/0005-llm-json-contract-and-providers.md)
 
 ## Архитектура интеграции (`/api/v1`)
@@ -34,7 +34,7 @@
    npm run dev -- --host 127.0.0.1 --port 5173
    Pop-Location
    ```
-3. **Перед коммитом (`31` тест):**
+3. **Перед коммитом (`68` тестов):**
    ```powershell
    node --test frontend/tests/*.test.mjs
    Push-Location frontend; npm run build; Pop-Location

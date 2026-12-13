@@ -1,5 +1,6 @@
 """Тесты Wave 2 Шаг 2.1: PATCH/статусы материалов, 7-модульный overview, диалоги, сид и рестарт."""
 
+import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
@@ -295,12 +296,105 @@ async def test_overview_needs_review_skipped_stage_equal_timestamps_and_statuses
     ov1_data = ov1.json()
     modules_by_key = {mod["key"]: mod for phase in ov1_data["phases"] for mod in phase["modules"]}
     assert modules_by_key["ikr"]["needs_review"] is False
+    assert modules_by_key["ikr"]["review_trigger"] is None
     assert modules_by_key["research_plan"]["needs_review"] is False
+    assert modules_by_key["research_plan"]["review_trigger"] is None
     assert modules_by_key["smarter"]["needs_review"] is False
+    assert modules_by_key["smarter"]["review_trigger"] is None
     assert modules_by_key["canvas"]["needs_review"] is True
+    assert modules_by_key["canvas"]["review_trigger"] == "smarter"
     assert modules_by_key["story_map"]["needs_review"] is False
+    assert modules_by_key["story_map"]["review_trigger"] is None
     assert ov1_data["current_stage"] == "research_plan"
     assert ov1_data["project_status"] == "in_progress"
+
+
+async def test_overview_review_trigger_lifecycle_for_research_to_canvas(
+    client: AsyncClient,
+) -> None:
+    """Проверяет появление и сброс review_trigger для маршрута исследование -> Lean Canvas."""
+    token, _user_id, project_id = await _register_and_create_project(
+        client, email="w2-trigger@example.com"
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # 1. Сначала заполнен только Canvas -> needs_review=False, review_trigger=None.
+    canvas_v1 = await client.put(
+        f"/api/v1/projects/{project_id}/artifacts/canvas",
+        headers=headers,
+        json={
+            "expected_version": 0,
+            "data": {"problem": [{"id": "c1", "text": "Забытые подписки"}]},
+        },
+    )
+    assert canvas_v1.status_code == 200, canvas_v1.text
+
+    ov1 = await client.get(f"/api/v1/projects/{project_id}/overview", headers=headers)
+    assert ov1.status_code == 200, ov1.text
+    mod1 = {m["key"]: m for p in ov1.json()["phases"] for m in p["modules"]}
+    assert mod1["canvas"]["needs_review"] is False
+    assert mod1["canvas"]["review_trigger"] is None
+
+    # 2. Обновляем research_plan позже Canvas -> canvas.review_trigger == "research_plan".
+    await asyncio.sleep(0.03)
+    plan_v1 = await client.put(
+        f"/api/v1/projects/{project_id}/artifacts/research_plan",
+        headers=headers,
+        json={
+            "expected_version": 0,
+            "data": {"goals": ["Проверить частоту забытых списаний"]},
+        },
+    )
+    assert plan_v1.status_code == 200, plan_v1.text
+
+    ov2 = await client.get(f"/api/v1/projects/{project_id}/overview", headers=headers)
+    assert ov2.status_code == 200, ov2.text
+    mod2 = {m["key"]: m for p in ov2.json()["phases"] for m in p["modules"]}
+    assert mod2["canvas"]["needs_review"] is True
+    assert mod2["canvas"]["review_trigger"] == "research_plan"
+    assert mod2["research_plan"]["review_trigger"] is None
+
+    # 3. Обновляем research_analysis позже плана -> trigger переключается на "research_analysis".
+    await asyncio.sleep(0.03)
+    analysis_v1 = await client.put(
+        f"/api/v1/projects/{project_id}/artifacts/research_analysis",
+        headers=headers,
+        json={
+            "expected_version": 0,
+            "data": {
+                "summary": "Студенты теряют мелкие списания",
+                "findings": [],
+                "hypothesis_verdicts": [],
+                "next_actions": [],
+            },
+        },
+    )
+    assert analysis_v1.status_code == 200, analysis_v1.text
+
+    ov3 = await client.get(f"/api/v1/projects/{project_id}/overview", headers=headers)
+    assert ov3.status_code == 200, ov3.text
+    mod3 = {m["key"]: m for p in ov3.json()["phases"] for m in p["modules"]}
+    assert mod3["canvas"]["needs_review"] is True
+    assert mod3["canvas"]["review_trigger"] == "research_analysis"
+
+    # 4. Пересматриваем и сохраняем Canvas -> needs_review и review_trigger сбрасываются.
+    await asyncio.sleep(0.03)
+    canvas_v2 = await client.put(
+        f"/api/v1/projects/{project_id}/artifacts/canvas",
+        headers=headers,
+        json={
+            "expected_version": 1,
+            "data": {"problem": [{"id": "c1", "text": "Забытые подписки (уточнено по анализу)"}]},
+        },
+    )
+    assert canvas_v2.status_code == 200, canvas_v2.text
+
+    ov4 = await client.get(f"/api/v1/projects/{project_id}/overview", headers=headers)
+    assert ov4.status_code == 200, ov4.text
+    mod4 = {m["key"]: m for p in ov4.json()["phases"] for m in p["modules"]}
+    assert mod4["canvas"]["needs_review"] is False
+    assert mod4["canvas"]["review_trigger"] is None
+    assert all(m["needs_review"] is False and m["review_trigger"] is None for m in mod4.values())
 
 
 async def test_dialog_titles_and_seed_material_metadata(

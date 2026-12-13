@@ -57,11 +57,13 @@ function useArtifact<M extends ArtifactModule, View>(params: {
     onUnauthorized,
   } = params
   type Snapshot = { artifact: NormalizedArtifactOut<M>; view: View }
+  const [version, setVersion] = useState(initialArtifact.version)
 
-  return useVersionedEditor<View, Snapshot>({
+  const editor = useVersionedEditor<View, Snapshot>({
     initial: { artifact: initialArtifact, view: toView(initialArtifact.data) },
     load: async signal => {
       const artifact = await getArtifact(projectId, module, signal)
+      if (!signal?.aborted) setVersion(artifact.version)
       return { artifact, view: toView(artifact.data) }
     },
     toView: (saved, previous) => toView(saved.artifact.data, previous),
@@ -79,6 +81,7 @@ function useArtifact<M extends ArtifactModule, View>(params: {
         expected_version: confirmed.artifact.version,
         data,
       })
+      setVersion(artifact.version)
       onSaved?.()
       return {
         artifact,
@@ -88,6 +91,7 @@ function useArtifact<M extends ArtifactModule, View>(params: {
     debounceMs: 450,
     onUnauthorized,
   })
+  return { ...editor, version }
 }
 
 /** Инкапсулирует состояние и сохранение 6 артефактов и материалов исследования проекта. */

@@ -261,3 +261,92 @@ async def test_announcements_and_daily_metrics(app: FastAPI, client: AsyncClient
     assert current["prompt_tokens"] == 30 and current["completion_tokens"] == 10
     assert current["new_requests"] == 1 and current["retries"] == 1
     assert current["model_requests"] == 3 and current["avg_response_ms"] == 1500
+
+
+async def test_invite_create_join_revoke_blocks_second_user_keeps_first(
+    client: AsyncClient,
+) -> None:
+    owner, owner_id = await _account(client, 1)
+    first_user, first_id = await _account(client, 2)
+    second_user, _ = await _account(client, 3)
+
+    project = (await client.post("/api/v1/projects/demo", headers=owner)).json()
+    project_id = project["id"]
+    invite_url = f"/api/v1/projects/{project_id}/invite"
+    project_url = f"/api/v1/projects/{project_id}"
+    join_url = "/api/v1/project-invites/join"
+
+    created = await client.post(invite_url, headers=owner)
+    assert created.status_code == 201
+    token = created.json()["token"]
+
+    joined = await client.post(join_url, headers=first_user, json={"token": token})
+    assert joined.status_code == 200
+    assert joined.json()["id"] == project_id
+
+    members = await client.get(f"{project_url}/members", headers=owner)
+    assert members.status_code == 200
+    assert {row["user_id"] for row in members.json()} == {owner_id, first_id}
+    assert (await client.get(project_url, headers=first_user)).status_code == 200
+
+    assert (await client.delete(invite_url, headers=owner)).status_code == 204
+    assert (await client.get(invite_url, headers=owner)).json() == {"expires_at": None}
+    assert (await client.get(project_url, headers=first_user)).status_code == 200
+
+    blocked = await client.post(join_url, headers=second_user, json={"token": token})
+    assert blocked.status_code == 404
+    assert "Приглашение недействительно или истекло" in blocked.json()["error"]["message"]
+    assert (await client.get(project_url, headers=second_user)).status_code == 404
+
+
+async def test_notifications_populated_order_read_isolation_and_404(
+    app: FastAPI, client: AsyncClient
+) -> None:
+    admin, admin_id = await _account(client, 1)
+    first_user, _ = await _account(client, 2)
+    second_user, _ = await _account(client, 3)
+    app.state.settings.admin_user_ids = admin_id
+
+    first_res = await client.post(
+        "/api/v1/admin/announcements",
+        headers=admin,
+        json={"title": "Первое объявление", "text": "Раннее сообщение"},
+    )
+    assert first_res.status_code == 201
+    await asyncio.sleep(0.005)
+    second_res = await client.post(
+        "/api/v1/admin/announcements",
+        headers=admin,
+        json={"title": "Второе объявление", "text": "Новое сообщение"},
+    )
+    assert second_res.status_code == 201
+    first_item, second_item = first_res.json(), second_res.json()
+
+    user1_initial = await client.get("/api/v1/notifications", headers=first_user)
+    assert user1_initial.status_code == 200
+    assert [(item["id"], item["read"]) for item in user1_initial.json()] == [
+        (second_item["id"], False),
+        (first_item["id"], False),
+    ]
+
+    mark_newer = await client.put(
+        f"/api/v1/notifications/{second_item['id']}/read", headers=first_user
+    )
+    assert mark_newer.status_code == 204
+
+    user1_after = await client.get("/api/v1/notifications", headers=first_user)
+    assert user1_after.status_code == 200
+    assert [(item["id"], item["read"]) for item in user1_after.json()] == [
+        (second_item["id"], True),
+        (first_item["id"], False),
+    ]
+
+    user2_after = await client.get("/api/v1/notifications", headers=second_user)
+    assert user2_after.status_code == 200
+    assert [(item["id"], item["read"]) for item in user2_after.json()] == [
+        (second_item["id"], False),
+        (first_item["id"], False),
+    ]
+
+    missing = await client.put(f"/api/v1/notifications/{uuid4()}/read", headers=first_user)
+    assert missing.status_code == 404

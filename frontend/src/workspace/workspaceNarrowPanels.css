@@ -17,16 +17,25 @@
   min-width: 90px;
   min-height: 36px;
   padding: 4px 10px;
+  overflow: hidden;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--workspace-muted);
   font: inherit;
   font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .workspace-narrow-panels .workspace-mobile-panel-btn--active {
   background: var(--surface);
   color: var(--accent);
   font-weight: 600;
+}
+
+@media (pointer: coarse) {
+  .workspace-narrow-panels .workspace-mobile-panel-btn {
+    min-height: 44px;
+  }
 }

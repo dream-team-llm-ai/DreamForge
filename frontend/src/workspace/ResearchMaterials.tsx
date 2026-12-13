@@ -1,4 +1,4 @@
-import { useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
+import { useEffect, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
 import {
   HYPOTHESIS_VERDICT_LABELS,
   MATERIAL_KIND_LABELS,
@@ -20,6 +20,7 @@ import type {
   ResearchAnalysisData,
 } from '../api/types'
 import { IconButton } from './Icon'
+import { RussianDateInput } from './RussianDateInput'
 
 const MATERIAL_KINDS: MaterialKind[] = ['note', 'interview', 'survey']
 const MATERIAL_STATUSES: MaterialStatus[] = ['conducted', 'planned']
@@ -328,16 +329,18 @@ export function ResearchMaterialsView({
             </label>
 
             {draft.status === 'conducted' && (
-              <label className="research-flow-field">
-                Дата проведения
-                <input
-                  type="date"
+              <div className="research-flow-field">
+                <label htmlFor="material-conducted-at">Дата проведения</label>
+                <RussianDateInput
+                  id="material-conducted-at"
+                  aria-label="Дата проведения"
+                  disabled={saving}
                   value={draft.conducted_at}
-                  onChange={event =>
-                    setDraft(prev => (prev ? { ...prev, conducted_at: event.target.value } : null))
+                  onChange={value =>
+                    setDraft(prev => (prev ? { ...prev, conducted_at: value } : null))
                   }
                 />
-              </label>
+              </div>
             )}
 
             <label className="research-flow-field">
@@ -485,14 +488,32 @@ export function ResearchAnalysisView({
 }) {
   const [sizeError, setSizeError] = useState('')
   const availableCodes = materials.map(item => item.code)
+  const pendingFocusRef = useRef<{ kind: 'finding' | 'verdict' | 'action'; index: number } | null>(null)
+  const findingInputRefs = useRef<Array<HTMLTextAreaElement | null>>([])
+  const verdictInputRefs = useRef<Array<HTMLInputElement | null>>([])
+  const actionInputRefs = useRef<Array<HTMLInputElement | null>>([])
 
-  function commit(next: ResearchAnalysisData) {
+  useEffect(() => {
+    const pending = pendingFocusRef.current
+    if (!pending) return
+    pendingFocusRef.current = null
+    const target =
+      pending.kind === 'finding'
+        ? findingInputRefs.current[pending.index]
+        : pending.kind === 'verdict'
+          ? verdictInputRefs.current[pending.index]
+          : actionInputRefs.current[pending.index]
+    target?.focus()
+  }, [analysis.findings.length, analysis.hypothesis_verdicts.length, analysis.next_actions.length])
+
+  function commit(next: ResearchAnalysisData): boolean {
     if (pythonJsonByteLength(next) > MAX_ARTIFACT_JSON_BYTES) {
       setSizeError('Превышен лимит размера анализа исследования (64 КБ UTF-8).')
-      return
+      return false
     }
     setSizeError('')
     onChange(next)
+    return true
   }
 
   function toggleCitation(findingId: string, code: string) {
@@ -555,20 +576,25 @@ export function ResearchAnalysisView({
       <section className="research-section" onFocus={() => onFieldFocus?.('findings')}>
         <header>
           <h2 id="research-findings-heading" tabIndex={-1}>Выводы с опорой на источники ({analysis.findings.length})</h2>
-          <IconButton
-            icon="research-add"
-            label="Добавить вывод"
+          <button
+            type="button"
+            className="research-flow-ghost"
             disabled={analysis.findings.length >= MAX_ANALYSIS_ITEMS}
-            onClick={() =>
-              commit({
+            onClick={() => {
+              const nextIndex = analysis.findings.length
+              if (commit({
                 ...analysis,
                 findings: [
                   ...analysis.findings,
                   { id: nextFindingId(analysis), text: '', cited_source_ids: [] },
                 ],
-              })
-            }
-          />
+              })) {
+                pendingFocusRef.current = { kind: 'finding', index: nextIndex }
+              }
+            }}
+          >
+            + Добавить вывод
+          </button>
         </header>
 
         {analysis.findings.length === 0 ? (
@@ -581,11 +607,15 @@ export function ResearchAnalysisView({
               const allCodes = Array.from(
                 new Set([...availableCodes, ...finding.cited_source_ids]),
               )
+              const citedMaterials = materials.filter(item => finding.cited_source_ids.includes(item.code))
               return (
                 <div key={finding.id} className="research-finding-card">
                   <div className="research-finding-row">
                     <span className="research-finding-num" aria-hidden="true">{index + 1}</span>
                     <textarea
+                      ref={element => {
+                        findingInputRefs.current[index] = element
+                      }}
                       rows={2}
                       maxLength={4000}
                       className="artifact-textarea"
@@ -612,7 +642,7 @@ export function ResearchAnalysisView({
                       }
                     />
                   </div>
-                  <div className="research-citation-bar">
+                  <div className="research-citation-bar research-finding-sources">
                     <span>Источники:</span>
                     {allCodes.length === 0 ? (
                       <small>Добавьте материалы на вкладке «Материалы»</small>
@@ -638,13 +668,21 @@ export function ResearchAnalysisView({
                         )
                       })
                     )}
-                  </div>
-                  {onOpenSource && finding.cited_source_ids.length > 0 && <div className="research-citation-bar">
-                    {materials.filter(item => finding.cited_source_ids.includes(item.code)).map(item =>
-                      <button key={item.id} type="button" className="research-flow-ghost"
-                        onClick={() => onOpenSource(item.id)}>Открыть {item.code}</button>,
+                    {onOpenSource && citedMaterials.length > 0 && (
+                      <span className="research-open-source-group">
+                        {citedMaterials.map(item => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className="research-open-source-btn"
+                            onClick={() => onOpenSource(item.id)}
+                          >
+                            Открыть {item.code} →
+                          </button>
+                        ))}
+                      </span>
                     )}
-                  </div>}
+                  </div>
                 </div>
               )
             })}
@@ -661,20 +699,25 @@ export function ResearchAnalysisView({
                 Из плана
               </button>
             )}
-            <IconButton
-              icon="research-add"
-              label="Добавить вердикт по гипотезе"
+            <button
+              type="button"
+              className="research-flow-ghost"
               disabled={analysis.hypothesis_verdicts.length >= MAX_ANALYSIS_ITEMS}
-              onClick={() =>
-                commit({
+              onClick={() => {
+                const nextIndex = analysis.hypothesis_verdicts.length
+                if (commit({
                   ...analysis,
                   hypothesis_verdicts: [
                     ...analysis.hypothesis_verdicts,
                     { hypothesis: '', verdict: 'unverified', evidence: '' },
                   ],
-                })
-              }
-            />
+                })) {
+                  pendingFocusRef.current = { kind: 'verdict', index: nextIndex }
+                }
+              }}
+            >
+              + Добавить вердикт
+            </button>
           </div>
         </header>
 
@@ -688,6 +731,9 @@ export function ResearchAnalysisView({
               <div key={index} className="research-verdict-card">
                 <div className="research-verdict-top">
                   <input
+                    ref={element => {
+                      verdictInputRefs.current[index] = element
+                    }}
                     maxLength={1000}
                     className="research-flow-input"
                     aria-label={`Гипотеза ${index + 1}`}
@@ -760,21 +806,26 @@ export function ResearchAnalysisView({
       <section className="research-section" onFocus={() => onFieldFocus?.('next_actions')}>
         <header>
           <h2>Следующие шаги</h2>
-          <IconButton
-            icon="research-add"
-            label="Добавить следующий шаг"
+          <button
+            type="button"
+            className="research-flow-ghost"
             disabled={analysis.next_actions.length >= MAX_ANALYSIS_ITEMS}
-            onClick={() =>
-              commit({
+            onClick={() => {
+              const nextIndex = analysis.next_actions.length
+              if (commit({
                 ...analysis,
                 next_actions: [...analysis.next_actions, ''],
-              })
-            }
-          />
+              })) {
+                pendingFocusRef.current = { kind: 'action', index: nextIndex }
+              }
+            }}
+          >
+            + Добавить действие
+          </button>
         </header>
         {analysis.next_actions.length === 0 ? (
           <p className="research-flow-empty-inline">
-            Следующих шагов пока нет — нажмите «+», чтобы зафиксировать действия после анализа.
+            Следующих шагов пока нет — нажмите «Добавить действие», чтобы зафиксировать действия после анализа.
           </p>
         ) : (
           <ol className="research-list">
@@ -782,6 +833,9 @@ export function ResearchAnalysisView({
               <li key={index}>
                 <span aria-hidden="true">{index + 1}</span>
                 <input
+                  ref={element => {
+                    actionInputRefs.current[index] = element
+                  }}
                   maxLength={1000}
                   aria-label={`Следующий шаг ${index + 1}`}
                   placeholder="Опишите следующий шаг после анализа"

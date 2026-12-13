@@ -10,7 +10,8 @@
 .canvas-top-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  grid-template-rows: repeat(2, minmax(209px, auto));
+  grid-template-rows: repeat(2, auto);
+  grid-auto-rows: auto;
   gap: 7px;
 }
 
@@ -79,6 +80,7 @@
 
 .canvas .canvas-block-title {
   margin: 0;
+  min-width: 0;
   color: var(--workspace-text);
   font-size: 13.2px;
   line-height: 17px;
@@ -87,6 +89,7 @@
 }
 
 .canvas-block-hint {
+  min-width: 0;
   color: var(--muted);
   font-size: 12px;
   line-height: 15.5px;
@@ -144,7 +147,7 @@
 }
 
 .canvas-item-input::placeholder {
-  color: #94a3b8;
+  color: var(--muted);
   opacity: 1;
 }
 
@@ -262,9 +265,8 @@
 @media (pointer: coarse) {
   .canvas-add-btn { min-height: 44px; height: auto; padding-block: 6px; }
   .canvas-item .workspace-icon-button {
-    width: 38px;
-    height: 38px;
-    @media (max-width: 1023px) { width: 40px; height: 40px; }
+    width: 44px;
+    height: 44px;
   }
 }
 
@@ -277,7 +279,37 @@
 }
 
 .canvas-start { margin: 0 0 4px; color: var(--workspace-muted); }
-.canvas-block--empty { min-height: 0; }
-@media (min-width: 1024px) { .canvas-top-grid { grid-template-rows: repeat(2, minmax(150px, auto)); } }
-.canvas-block--problem.canvas-block--empty, .canvas-block--uvp.canvas-block--empty, .canvas-block--customer-segments.canvas-block--empty { min-height: 0; }
-.canvas-block--problem.canvas-block--empty, .canvas-block--customer-segments.canvas-block--empty { border-color: var(--accent); }
+
+.canvas-block-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 6px;
+}
+
+.canvas-starter-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 9999px;
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  font-size: 10.5px;
+  line-height: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.canvas-top-grid .canvas-block--empty,
+.canvas-bottom-grid .canvas-block--empty {
+  min-height: 0;
+  padding: 12px 14px;
+  gap: 6px;
+}
+
+.canvas-block--starter {
+  background: #f8faff;
+  border-color: #a5b4fc;
+}
