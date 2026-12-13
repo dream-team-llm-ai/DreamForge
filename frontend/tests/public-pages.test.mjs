@@ -111,7 +111,8 @@ test('Help, LegalPage, Registration и NotificationsList используют е
   assert.match(legalHtml, /aria-current="page"[^>]*>Конфиденциальность</)
 
   const regHtml = renderToStaticMarkup(createElement(Registration, { profile: null, onComplete: () => {} }))
-  assert.match(regHtml, /Оставьте пустым, если код не выдал организатор пилота\./)
+  assert.ok(!regHtml.includes('id="invite_code"'))
+  assert.ok(!regHtml.includes('Код приглашения'))
   assert.match(regHtml, /class="external-link-icon"/)
 
   const notifHtml = renderToStaticMarkup(createElement(NotificationsList, { items: [], offset: 0 }))

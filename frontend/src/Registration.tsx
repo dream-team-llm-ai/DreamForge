@@ -9,10 +9,10 @@ import type { AuthTokenResponse, RegisterRequest } from './api/types'
 import { navigate } from './router'
 import { Field, PrimaryButton } from './ui'
 
-type RegistrationValues = Omit<RegisterRequest, 'invite_code' | 'terms_version' | 'privacy_version'> & { invite_code: string }
+type RegistrationValues = Omit<RegisterRequest, 'invite_code' | 'terms_version' | 'privacy_version'>
 type Errors = Partial<Record<keyof RegistrationValues, string>>
 
-function validate({ name, email, password, invite_code }: RegistrationValues): Errors {
+function validate({ name, email, password }: RegistrationValues): Errors {
   const errors: Errors = {}
   if (!name.trim()) errors.name = 'Введите имя.'
   if (!validAccountEmail(email)) {
@@ -21,7 +21,6 @@ function validate({ name, email, password, invite_code }: RegistrationValues): E
   if (password.length < 8) errors.password = 'Пароль должен содержать минимум 8 символов.'
   if (name.trim().length > 200) errors.name = 'Имя должно содержать не более 200 символов.'
   if (password.length > 128) errors.password = 'Пароль должен содержать не более 128 символов.'
-  if (invite_code.trim().length > 128) errors.invite_code = 'Код приглашения должен содержать не более 128 символов.'
   return errors
 }
 
@@ -35,7 +34,6 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
     name: profile?.name ?? '',
     email: profile?.email ?? '',
     password: '',
-    invite_code: '',
   }))
   const [submitted, setSubmitted] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -74,7 +72,7 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
     setSaving(true)
     try {
       const session = await accountApi.register({
-        ...values, invite_code: values.invite_code.trim() || null,
+        ...values,
         terms_version: PILOT_DOCUMENT_VERSION, privacy_version: PILOT_DOCUMENT_VERSION,
       }, controller.signal)
       if (isCurrent()) {
@@ -117,11 +115,6 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
         <PasswordField autoComplete="new-password" minLength={8}
           placeholder="Минимум 8 символов" value={values.password} error={errors.password}
           onChange={event => change('password', event.target.value)} />
-        <Field id="invite_code" name="invite_code" label="Код приглашения"
-          aria-describedby="invite-code-help"
-          value={values.invite_code} error={errors.invite_code}
-          onChange={event => change('invite_code', event.target.value)} />
-        <p id="invite-code-help" className="field-hint">Оставьте пустым, если код не выдал организатор пилота.</p>
         <label className="legal-choice"><input type="checkbox" checked={termsAccepted}
           onChange={event => setTermsAccepted(event.target.checked)} /> <span>Принимаю <a href="/terms?from=registration" target="_blank" rel="noreferrer">условия учебного пилота <ExternalLinkIcon /></a></span></label>
         <label className="legal-choice"><input type="checkbox" checked={privacyAccepted}
