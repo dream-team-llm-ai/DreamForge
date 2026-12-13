@@ -1194,7 +1194,7 @@ async def test_tool_registry_get_materials_get_artifact_and_validation(tmp_path:
         # 1) Ошибка валидации args -> структурированный error (не AppError 502)
         bad_args = await registry.dispatch(
             "get_materials",
-            {"source_ids": ["M01"], "max_chars_per_source": 50},
+            {"source_ids": ["M01"], "max_chars_per_source": 0},
             ctx,
         )
         assert bad_args.status == "error"
@@ -5900,5 +5900,95 @@ async def test_smarter_draft_violation_question_and_ready_variant_guard(tmp_path
             _draft_violation(praise_without_draft, req_theory_question, ctx, skip_required=False)
             is None
         )
+    finally:
+        await engine.dispose()
+
+
+async def test_get_materials_clamps_short_and_long_max_chars_per_source(tmp_path: Any) -> None:
+    """get_materials зажимает max_chars_per_source >= 1 в [300, 1800] и отклоняет <= 0."""
+    from app.agent.tools import ToolContext, create_step12_tool_registry
+    from app.storage.database import begin_immediate, create_engine_and_factory, init_db
+    from app.storage.models import Material, Project, ProjectMember, User
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'clamp.sqlite'}"
+    engine, session_factory = create_engine_and_factory(db_url)
+    await init_db(engine)
+    try:
+        short_text = "Короткая заметка: студент теряет мелкие списания (86 символов)."
+        long_text = "Длинный текст интервью. " * 120
+        async with begin_immediate(session_factory) as session:
+            session.add(
+                User(
+                    id="u1",
+                    email="u1@example.com",
+                    name="User One",
+                    password_hash="x",
+                )
+            )
+            await session.flush()
+            session.add(
+                Project(id="p1", owner_id="u1", title="P1", description="D", onboarding_json={})
+            )
+            await session.flush()
+            session.add(ProjectMember(project_id="p1", user_id="u1", role="owner"))
+            session.add(
+                Material(
+                    id="m1",
+                    project_id="p1",
+                    code="M01",
+                    title="Short",
+                    kind="note",
+                    status="conducted",
+                    content=short_text,
+                )
+            )
+            session.add(
+                Material(
+                    id="m2",
+                    project_id="p1",
+                    code="R01",
+                    title="Long",
+                    kind="interview",
+                    status="conducted",
+                    content=long_text,
+                )
+            )
+
+        registry = create_step12_tool_registry()
+        ctx = ToolContext(
+            session_factory=session_factory,
+            project_id="p1",
+            owner_id="u1",
+            turn_nonce="nonce-clamp-1",
+            max_material_chars_per_source=8000,
+            remaining_material_chars=32000,
+        )
+
+        short_res = await registry.dispatch(
+            "get_materials",
+            {"source_ids": ["M01"], "max_chars_per_source": 86},
+            ctx,
+        )
+        assert short_res.status == "ok"
+        assert ctx.read_source_slices["M01"] == short_text
+
+        long_res = await registry.dispatch(
+            "get_materials",
+            {"source_ids": ["R01"], "max_chars_per_source": 5000},
+            ctx,
+        )
+        assert long_res.status == "ok"
+        assert len(ctx.read_source_slices["R01"]) == 1800
+        long_payload = json.loads(long_res.content_json)
+        assert long_payload["materials"][0]["truncated"] is True
+
+        for invalid_val in (0, -5):
+            bad_res = await registry.dispatch(
+                "get_materials",
+                {"source_ids": ["M01"], "max_chars_per_source": invalid_val},
+                ctx,
+            )
+            assert bad_res.status == "error"
+            assert bad_res.error_code == "INVALID_TOOL_ARGS"
     finally:
         await engine.dispose()
