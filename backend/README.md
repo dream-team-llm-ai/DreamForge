@@ -4,9 +4,9 @@
 > Рабочая папка роли `backend` (@Gupkagrop) в ветке `dev/backend`. Правила для ИИ-агента — в [AGENTS.md](AGENTS.md).
 
 - **Задачи:** [Доска Miro](https://miro.com/app/board/uXjVEHRi8WA=/)
-- **Документация и контракты:** [план и архитектура](docs/backend-architecture-and-plan.md) · [пакет AI-агента](docs/ai-engineer-package-v2.md) · [contracts/backend-ai.md](../contracts/backend-ai.md) · [contracts/openapi.json](../contracts/openapi.json) (`46` операций — **Backend API Freeze**) · [ADR 0002](../docs/decisions/0002-backend-stack.md) · [ADR 0005](../docs/decisions/0005-llm-json-contract-and-providers.md) · [VPS-деплой (отложено)](../deploy/README.md)
+- **Документация и контракты:** [план и архитектура](docs/backend-architecture-and-plan.md) · [пакет AI-агента](docs/ai-engineer-package-v2.md) · [contracts/backend-ai.md](../contracts/backend-ai.md) · [contracts/openapi.json](../contracts/openapi.json) (`72` операции на `54` путях) · [ADR 0002](../docs/decisions/0002-backend-stack.md) · [ADR 0005](../docs/decisions/0005-llm-json-contract-and-providers.md) · [VPS-деплой](../deploy/README.md)
 
-## Быстрый старт (локальный контур для Шагов `2.3`–`2.4`, до `14.12` Freeze)
+## Быстрый старт (локальный контур)
 
 1. Подготовь `backend/.env` из [`.env.example`](.env.example): `JWT_SECRET >= 32` байт (без `change-me*`), `LLM_PROVIDER=mock` (или `gigachat` + `GIGACHAT_AUTH_KEY`), `LLM_ENV=dev`. При `LLM_PROVIDER=gigachat` приложение всегда запрашивает `GigaChat-2-Pro`. Для сравнения моделей в изолированных eval используй `--models`.
 2. Примени миграции, прогони идемпотентный сид («Сканер подписок» + `M01`) и запусти сервер **из папки `backend/`**:
@@ -20,6 +20,6 @@
    - `.\backend\.venv\Scripts\ruff.exe format --check backend`
    - `.\backend\.venv\Scripts\ruff.exe check backend`
    - `.\backend\.venv\Scripts\mypy.exe --config-file backend\pyproject.toml backend\app backend\scripts\load_test_3_accounts.py backend\scripts\run_evals.py`
-   - `.\backend\.venv\Scripts\pytest.exe backend\tests -q` (`172 passed`)
+   - `.\backend\.venv\Scripts\pytest.exe backend\tests -q` (`216 passed`)
    - `.\backend\.venv\Scripts\python.exe backend\scripts\run_evals.py --provider mock --cases E01,E02,E03,E04,E05,E06,E07,E08,E11,E12`
    - `hurl --test backend\tests\smoke.hurl` (`20/20`) + `alembic upgrade head && alembic check` + `.\scripts\check-scope.ps1`

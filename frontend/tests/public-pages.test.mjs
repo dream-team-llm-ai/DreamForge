@@ -9,10 +9,10 @@ const root = fileURLToPath(new URL('..', import.meta.url))
 const vite = await createServer({ root, configFile: false, server: { middlewareMode: true, hmr: false } })
 after(() => vite.close())
 
-test('Правовые страницы сохраняют статус проекта и ссылку к регистрации', async () => {
+test('Правовые страницы показывают базовую редакцию для хакатонного пилота и ссылку к регистрации', async () => {
   const { LegalPage } = await vite.ssrLoadModule('/src/Legal.tsx')
   const html = renderToStaticMarkup(createElement(LegalPage, { document: 'consent' }))
-  assert.match(html, /Проект документа для утверждения перед публичным запуском/)
+  assert.match(html, /Базовая редакция для учебного хакатонного пилота/)
   assert.match(html, /Редакция pilot-2026-12/)
   assert.match(html, /href="\/register"[^>]*>К регистрации/)
   assert.match(html, /href="\/consent"[^>]*>Согласие/)
