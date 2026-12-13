@@ -952,7 +952,7 @@ def _validate_draft(
 class EvidenceQuoteMismatch(AppError):
     """Хранит код источника для repair отдельно от публичных деталей ошибки."""
 
-    def __init__(self, source_id: str) -> None:
+    def __init__(self, source_id: str, cited_source_ids: list[str]) -> None:
         super().__init__(
             code="LLM_INVALID_JSON",
             message="Цитата не найдена дословно в прочитанном фрагменте материала",
@@ -963,6 +963,7 @@ class EvidenceQuoteMismatch(AppError):
             },
         )
         self.source_id = source_id
+        self.cited_source_ids = cited_source_ids
 
 
 def _validate_evidence_quotes(
@@ -983,7 +984,7 @@ def _validate_evidence_quotes(
         if read_source_slices is not None:
             slice_text = read_source_slices.get(quote_item.source_id)
             if slice_text is None or norm_quote not in normalize_quote_text(slice_text):
-                raise EvidenceQuoteMismatch(quote_item.source_id)
+                raise EvidenceQuoteMismatch(quote_item.source_id, envelope.cited_source_ids)
         quoted_source_ids.add(quote_item.source_id)
 
     if read_source_slices is not None:

@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react'
 import eyeIcon from '../registration-eye.svg'
+import { EmailCodeForm } from './EmailCodeForm'
 import { accountApi, type Profile } from './api/account'
 import { errorMessage } from './api/client'
 import type { AuthTokenResponse } from './api/types'
 import { Field } from './ui'
 import { LegalLinks } from './Legal'
 
-type SettingsTabId = 'profile' | 'password' | 'danger'
+type SettingsTabId = 'profile' | 'email' | 'password' | 'danger'
 const profileTabs = [{ id: 'profile', label: 'Профиль' }, { id: 'password', label: 'Пароль' }] as const
-const settingsTabs = [...profileTabs, { id: 'danger', label: 'Удаление аккаунта' }] as const
 
 export function AccountAvatar({
   name,
@@ -94,7 +94,11 @@ function AccountSettingsContent({
   onProfileChange?: (next: AuthTokenResponse) => void
   onAccountDeleted?: () => void
 }) {
-  const tabs = profile.is_admin ? profileTabs : settingsTabs
+  const tabs = [
+    ...profileTabs,
+    ...(profile.email_codes_enabled ? [{ id: 'email', label: 'Почта' } as const] : []),
+    ...(profile.is_admin ? [] : [{ id: 'danger', label: 'Удаление аккаунта' } as const]),
+  ]
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>(tabs[0]?.id ?? 'profile')
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
@@ -109,6 +113,9 @@ function AccountSettingsContent({
   const [profileBusy, setProfileBusy] = useState(false)
   const [profileError, setProfileError] = useState('')
   const [profileNotice, setProfileNotice] = useState('')
+  const [emailBusy, setEmailBusy] = useState(false)
+  const [emailNotice, setEmailNotice] = useState('')
+  const [emailChanging, setEmailChanging] = useState(false)
 
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -122,14 +129,14 @@ function AccountSettingsContent({
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [deleteError, setDeleteError] = useState('')
 
-  const anyBusy = avatarBusy || profileBusy || passwordBusy || deleteBusy
+  const anyBusy = avatarBusy || profileBusy || passwordBusy || deleteBusy || emailBusy
 
   useEffect(() => {
     onBusyChange(anyBusy)
     return () => onBusyChange(false)
   }, [anyBusy, onBusyChange])
 
-  const identityChanged = email.trim().toLowerCase() !== profile.email ||
+  const identityChanged = (!profile.email_codes_enabled && email.trim().toLowerCase() !== profile.email) ||
     username.trim().toLowerCase() !== (profile.username ?? '')
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -178,7 +185,11 @@ function AccountSettingsContent({
     try {
       const updated = await accountApi.updateProfile({
         name: trimmed, avatar_url: avatarDraft,
-        ...(identityChanged ? { email: email.trim(), username: username.trim().toLowerCase() || null, current_password: profilePassword } : {}),
+        ...(identityChanged ? {
+          ...(!profile.email_codes_enabled ? { email: email.trim() } : {}),
+          username: username.trim().toLowerCase() || null,
+          current_password: profilePassword,
+        } : {}),
       })
       setName(updated.user.name)
       setEmail(updated.user.email)
@@ -338,8 +349,8 @@ function AccountSettingsContent({
                     setProfileNotice('')
                   }}
                 />
-              <Field id="account-profile-email" name="email" label="Электронная почта" type="email" required
-                disabled={anyBusy} value={email} onChange={event => setEmail(event.target.value)} />
+              {!profile.email_codes_enabled && <Field id="account-profile-email" name="email" label="Электронная почта" type="email" required
+                disabled={anyBusy} value={email} onChange={event => setEmail(event.target.value)} />}
               <Field id="account-profile-username" name="username" label="Логин" autoComplete="username" maxLength={32}
                 disabled={anyBusy} value={username} onChange={event => setUsername(event.target.value)} />
               {identityChanged && <ModalPasswordField id="account-identity-password" label="Текущий пароль для подтверждения"
@@ -355,6 +366,29 @@ function AccountSettingsContent({
                 </button>
               </div>
             </form>
+          </div>
+        )}
+
+        {activeTab === 'email' && (
+          <div id="account-panel-email" role="tabpanel" aria-labelledby="account-tab-email">
+            <p>{profile.email} · {profile.email_verified ? 'Подтверждена' : 'Ожидает подтверждения'}</p>
+            {!emailChanging && !profile.email_verified && <EmailCodeForm address={profile.email}
+              onBusyChange={setEmailBusy} onComplete={updated => {
+                onProfileChange?.(updated)
+                setEmailNotice('Почта подтверждена.')
+              }} />}
+            {emailChanging && <EmailCodeForm key={profile.email} address={profile.email} change
+              onBusyChange={setEmailBusy} onComplete={updated => {
+                setEmail(updated.user.email)
+                onProfileChange?.(updated)
+                setEmailChanging(false)
+                setEmailNotice('Новая почта подтверждена.')
+              }} />}
+            <button type="button" className="text-button" disabled={emailBusy} onClick={() => {
+              setEmailNotice('')
+              setEmailChanging(value => !value)
+            }}>{emailChanging ? 'Отменить смену почты' : 'Изменить адрес'}</button>
+            {emailNotice && <p className="account-settings-notice" role="status">{emailNotice}</p>}
           </div>
         )}
 

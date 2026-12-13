@@ -31,6 +31,7 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
           onOpen={tool => actions.openTool(tool, panel.id)}
           onOpenTrainer={() => actions.openTool('trainer', panel.id)}
           onSave={actions.updateProject}
+          onRestore={actions.restoreArtifactVersion}
         />
       )
     case 'ikr':

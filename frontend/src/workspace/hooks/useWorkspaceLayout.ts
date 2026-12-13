@@ -363,6 +363,8 @@ export function useWorkspaceSync(params: {
   persistedDialogIds: ReadonlySet<string>
   activeSprintId: string | null
   enqueue: EnqueueFn
+  trainerDraft: string
+  materialDraft: WorkspaceState['material_draft']
 }) {
   const {
     projectId,
@@ -390,7 +392,11 @@ export function useWorkspaceSync(params: {
   const persistedActiveDialog =
     rawActiveDialog && persistedDialogIds.has(rawActiveDialog) ? rawActiveDialog : null
   const snapshot = { layout, split, collapsed, projectExpanded: true, historyOpen, activeDialogs, activeSprintId }
-  const state = workspaceDocument(snapshot, persistedActiveDialog, layout.visited.map(stageToModuleKey))
+  const state: WorkspaceState = {
+    ...workspaceDocument(snapshot, persistedActiveDialog, layout.visited.map(stageToModuleKey)),
+    trainer_draft: params.trainerDraft || null,
+    material_draft: params.materialDraft ?? null,
+  }
   const fingerprint = JSON.stringify(state)
   const latest = useRef({ state, fingerprint })
   const localBaseline = useRef(latest.current)
@@ -433,7 +439,7 @@ export function useWorkspaceSync(params: {
           setWorkspaceError('')
         } catch (error) {
           if (!(error instanceof ApiError && error.status === 401)) {
-            setWorkspaceError(errorMessage(error, 'Не удалось сохранить раскладку рабочего пространства.'))
+            setWorkspaceError(errorMessage(error, 'Не удалось сохранить рабочее пространство и черновики.'))
           }
           throw error
         }
@@ -479,5 +485,12 @@ export function useWorkspaceSync(params: {
     return clearTimer
   }, [fingerprint, projectId])
 
+  const flushRef = useRef(flush)
+  flushRef.current = flush
+  useEffect(() => {
+    const retry = () => { void flushRef.current().catch(() => undefined) }
+    window.addEventListener('online', retry)
+    return () => window.removeEventListener('online', retry)
+  }, [])
   return { workspaceError, flush, hasUnsaved: () => hasChanges() || inFlight.current !== null }
 }

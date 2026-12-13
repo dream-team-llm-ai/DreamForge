@@ -116,6 +116,7 @@ function draftPanelModule(draftItem: DraftOut): string {
 
 /** Управляет диалогами с ИИ-тренером, отправкой ходов, polling при 409 и HITL apply/dismiss черновиков. */
 export function useWorkspaceTrainer(params: {
+  initialDraft?: string | null
   projectId: string
   authorName: string
   initialDialogs: DialogOut[]
@@ -175,7 +176,7 @@ export function useWorkspaceTrainer(params: {
   const persistedDialogIdsRef = useRef(new Set(initialDialogs.map(dialog => dialog.id)))
   const pendingNewDialogIdRef = useRef<string | null>(null)
   const [activeDialogs, setActiveDialogs] = useState<DialogSelection>(initialActiveDialogs)
-  const [draft, setDraft] = useState('')
+  const [draft, setDraft] = useState(params.initialDraft ?? '')
   const [materialIds, setMaterialIds] = useState<string[]>([])
   const [draftErrors, setDraftErrors] = useState<Record<string, string>>({})
   const [draftOperations, setDraftOperations] = useState<ReadonlyMap<string, DraftOperation>>(new Map())

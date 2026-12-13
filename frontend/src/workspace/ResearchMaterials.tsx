@@ -1,4 +1,4 @@
-import { useImperativeHandle, useRef, useState, type Dispatch, type FormEvent, type Ref, type SetStateAction } from 'react'
+import { useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
 import {
   HYPOTHESIS_VERDICT_LABELS,
   MATERIAL_KIND_LABELS,
@@ -12,6 +12,7 @@ import { errorMessage, pythonJsonByteLength } from '../api/client'
 import type {
   HypothesisVerdict,
   MaterialCreate,
+  MaterialDraftState,
   MaterialUpdate,
   MaterialKind,
   MaterialOut,
@@ -24,15 +25,7 @@ const MATERIAL_KINDS: MaterialKind[] = ['note', 'interview', 'survey']
 const MATERIAL_STATUSES: MaterialStatus[] = ['conducted', 'planned']
 const VERDICT_OPTIONS: HypothesisVerdict[] = ['confirmed', 'refuted', 'inconclusive', 'unverified']
 
-type MaterialDraft = {
-  id: string | null
-  title: string
-  kind: MaterialKind
-  status: MaterialStatus
-  conducted_at: string
-  plan_action_ref: string
-  content: string
-}
+type MaterialDraft = MaterialDraftState
 
 export type MaterialEditorState = {
   draft: MaterialDraft | null
@@ -63,6 +56,7 @@ function toDraft(item: MaterialOut): MaterialDraft {
     conducted_at: item.conducted_at ? item.conducted_at.slice(0, 10) : '',
     plan_action_ref: item.plan_action_ref ?? '',
     content: item.content,
+    updated_at: item.updated_at,
   }
 }
 
@@ -91,6 +85,7 @@ export function materialPayload(draft: MaterialDraft, original?: MaterialOut | M
       ? draft.conducted_at ? draft.conducted_at + 'T12:00:00Z' : new Date().toISOString()
       : null
   }
+  if (Object.keys(patch).length && original.updated_at) patch.expected_updated_at = original.updated_at
   return patch as MaterialCreate & MaterialUpdate
 }
 
@@ -118,21 +113,17 @@ function formatDateRu(iso: string | null): string {
   return year && month && day ? `${day}.${month}.${year}` : datePart
 }
 
-export type MaterialNavigation = { navigate: (transition: () => void) => void }
-
 export function hasMaterialChanges(draft: MaterialDraft | null, initial: MaterialDraft | null) {
   return draft !== null && JSON.stringify(draft) !== JSON.stringify(initial)
 }
 
 export function ResearchMaterialsView({
-  ref,
   materials,
   editor,
   setEditor,
   onSave,
   onAnalyze,
 }: {
-  ref?: Ref<MaterialNavigation>
   materials: MaterialOut[]
   editor: MaterialEditorState
   setEditor: MaterialEditorDispatch
@@ -170,8 +161,6 @@ export function ResearchMaterialsView({
     if (dirty) setPendingTransition(() => transition)
     else transition()
   }
-
-  useImperativeHandle(ref, () => ({ navigate }))
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -419,7 +408,7 @@ export function ResearchMaterialsView({
       ) : (
         <ul className="research-material-list" aria-label="Материалы исследования">
           {filtered.map(item => (
-            <li key={item.id} className="research-material-card">
+            <li key={item.id} id={`search-item-${item.id}`} tabIndex={-1} className="research-material-card">
               <div className="research-material-top">
                 <span className="research-code-badge">{item.code}</span>
                 <strong className="research-material-title">{item.title}</strong>

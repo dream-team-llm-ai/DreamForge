@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { apiRequest, errorMessage } from './api/client'
 import { LegalLinks } from './Legal'
+import { AdminMetrics, AnnouncementEditor } from './AdminMetrics'
 
 type Account = {
   id: string
@@ -86,6 +87,8 @@ export default function Admin() {
       <section className="project-card admin-panel" aria-labelledby="admin-heading">
         <a href="/projects">К проектам</a>
         <h1 id="admin-heading">Администрирование</h1>
+        <AdminMetrics />
+        <AnnouncementEditor />
         <p>Показаны запросы и измеренные токены GigaChat. Старые ходы без счётчиков не входят в сумму токенов.</p>
         {error ? <p role="alert">{error}</p> : null}
         {actionError ? <p role="alert">{actionError}</p> : null}

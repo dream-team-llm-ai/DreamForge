@@ -89,7 +89,7 @@ async def put_workspace(
                 details={
                     "expected_revision": payload.expected_revision,
                     "current_revision": current_revision,
-                    "current_state": current_state.model_dump(),
+                    "current_state": current_state.model_dump(mode="json"),
                 },
             )
 
@@ -103,7 +103,7 @@ async def put_workspace(
                 message=f"Превышен лимит записей trainer_seen_tools (максимум {MAX_SEEN_TOOLS})",
                 status_code=422,
             )
-        state_dump = {**payload.state.model_dump(), "trainer_seen_tools": merged_seen}
+        state_dump = {**payload.state.model_dump(mode="json"), "trainer_seen_tools": merged_seen}
         merged_state = WorkspaceState.model_validate(state_dump)
         now = utc_now()
         new_revision = current_revision + 1

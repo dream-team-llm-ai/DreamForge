@@ -14,12 +14,27 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
     ("PATCH", "/api/v1/auth/me"),
     ("DELETE", "/api/v1/auth/me"),
     ("POST", "/api/v1/auth/me/password"),
+    ("POST", "/api/v1/auth/password-reset/request"),
+    ("POST", "/api/v1/auth/password-reset/confirm"),
+    ("POST", "/api/v1/auth/me/email-verification/request"),
+    ("POST", "/api/v1/auth/me/email-verification/confirm"),
+    ("POST", "/api/v1/auth/me/email-change/request"),
+    ("POST", "/api/v1/auth/me/email-change/confirm"),
     ("GET", "/api/v1/admin/users"),
+    ("GET", "/api/v1/admin/metrics"),
+    ("POST", "/api/v1/admin/announcements"),
+    ("GET", "/api/v1/notifications"),
+    ("PUT", "/api/v1/notifications/{announcement_id}/read"),
+    ("GET", "/api/v1/search"),
     ("PUT", "/api/v1/admin/users/{user_id}/ban"),
     ("DELETE", "/api/v1/admin/users/{user_id}/ban"),
     ("DELETE", "/api/v1/admin/users/{user_id}"),
     ("GET", "/api/v1/projects"),
     ("POST", "/api/v1/projects"),
+    ("POST", "/api/v1/projects/demo"),
+    ("POST", "/api/v1/projects/{project_id}/invite"),
+    ("DELETE", "/api/v1/projects/{project_id}/invite"),
+    ("POST", "/api/v1/project-invites/join"),
     ("GET", "/api/v1/projects/{project_id}"),
     ("PATCH", "/api/v1/projects/{project_id}"),
     ("PUT", "/api/v1/projects/{project_id}/onboarding"),
@@ -52,6 +67,9 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
     ("PATCH", "/api/v1/projects/{project_id}/materials/{material_id}"),
     ("GET", "/api/v1/projects/{project_id}/artifacts/{module}"),
     ("PUT", "/api/v1/projects/{project_id}/artifacts/{module}"),
+    ("GET", "/api/v1/projects/{project_id}/artifacts/{module}/versions"),
+    ("GET", "/api/v1/projects/{project_id}/artifacts/{module}/versions/{version}"),
+    ("POST", "/api/v1/projects/{project_id}/artifacts/{module}/versions/{version}/restore"),
     ("GET", "/api/v1/projects/{project_id}/dialogs"),
     ("POST", "/api/v1/projects/{project_id}/dialogs"),
     ("POST", "/api/v1/projects/{project_id}/dialogs/first-message"),
@@ -182,5 +200,5 @@ def test_openapi_matches_committed_snapshot(app: FastAPI) -> None:
         for method in methods
         if method.lower() in {"get", "post", "put", "patch", "delete"}
     }
-    assert len(actual_endpoints) == 53
+    assert len(actual_endpoints) == 71
     assert actual_endpoints == _EXPECTED_ENDPOINTS
