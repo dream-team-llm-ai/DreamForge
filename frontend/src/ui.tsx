@@ -45,6 +45,7 @@ export function AppHeader({
       {!workspace && <Brand compact />}
       {typeof workspace !== 'boolean' && workspace}
       <div className="project-header-actions">
+        <a className="text-button" href="/search" target={workspace ? '_blank' : undefined} rel="noopener">Поиск</a>
         <AccountMenu
           profile={profile}
           onProjects={onProjects}

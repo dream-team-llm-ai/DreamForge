@@ -406,6 +406,7 @@ async def test_quote_repair_is_bound_to_read_source(
     repair = captured[-1].messages[-1]["content"]
     assert "дословно" in repair and "AIEnvelope" in repair and "draft" in repair
     assert "source_id=R01" in repair
+    assert "source_id=R03" not in repair
     json_fragment = repair.splitlines()[-2]
     assert json.loads(json_fragment) == exact_quote
     assert "Заметил поздно" not in repair
@@ -3421,7 +3422,10 @@ async def test_redaction_steps_errors_responses_and_httpx_httpcore_logs(
                 },
             )
             assert err_inv.status_code == 502
-            inv_json_text = json.dumps(err_inv.json(), ensure_ascii=False)
+            assert err_inv.headers["content-type"].split(";")[0] == "application/json"
+            inv_json = err_inv.json()
+            assert inv_json["error"]["code"] == "LLM_INVALID_JSON"
+            inv_json_text = json.dumps(inv_json, ensure_ascii=False)
             assert "raw_secret_key_xyz" not in inv_json_text
             assert "сырой-текст-утечки" not in inv_json_text
             assert "<key>" in inv_json_text

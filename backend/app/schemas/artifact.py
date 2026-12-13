@@ -3,6 +3,7 @@
 import json
 import math
 from collections.abc import Iterable
+from datetime import datetime
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
@@ -301,6 +302,22 @@ class ResearchAnalysisData(BaseModel):
         """Гарантирует уникальность id среди выводов исследования."""
         _ensure_unique_ids((item.id for item in self.findings), "findings")
         return self
+
+
+class ArtifactVersionInfo(BaseModel):
+    version: int
+    author_name: str | None
+    source: str
+    created_at: datetime
+
+
+class ArtifactVersionDetail(ArtifactVersionInfo):
+    data: dict[str, Any]
+
+
+class ArtifactRestoreRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
 
 
 class ArtifactPutRequest(BaseModel):

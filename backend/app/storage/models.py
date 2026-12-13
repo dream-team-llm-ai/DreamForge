@@ -87,6 +87,7 @@ class User(Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     # Хранится строго в нижнем регистре для регистронезависимого поиска.
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
+    email_verified_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     username: Mapped[str | None] = mapped_column(String(32), unique=True, index=True, nullable=True)
     avatar_url: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -99,6 +100,46 @@ class User(Base):
     privacy_version: Mapped[str | None] = mapped_column(String(24), nullable=True)
     legal_accepted_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+
+
+class EmailCode(Base):
+    """Одноразовый код с ограничением срока и попыток для одного действия."""
+
+    __tablename__ = "email_codes"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    purpose: Mapped[str] = mapped_column(String(16), primary_key=True)
+    nonce: Mapped[str] = mapped_column(String(36), nullable=False)
+    email: Mapped[str] = mapped_column(String(320), nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    auth_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+
+
+class Announcement(Base):
+    """Объявление для всех вошедших пользователей."""
+
+    __tablename__ = "announcements"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    title: Mapped[str] = mapped_column(String(100), nullable=False)
+    text: Mapped[str] = mapped_column(String(2000), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+
+
+class AnnouncementRead(Base):
+    """Отметка прочтения конкретного объявления пользователем."""
+
+    __tablename__ = "announcement_reads"
+    announcement_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("announcements.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
 
 
 class ModerationEvent(Base):
@@ -175,6 +216,21 @@ class ProjectWorkspace(Base):
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
     )
+
+
+class ProjectInvite(Base):
+    """Действующее приглашение в проект. Хранится только хеш ссылки."""
+
+    __tablename__ = "project_invites"
+
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    token_digest: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
 
 
 class UserPreference(Base):
@@ -258,6 +314,13 @@ class Material(Base):
     )
     content: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(),
+        default=utc_now,
+        onupdate=utc_now,
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
 
 
 class Dialog(Base):

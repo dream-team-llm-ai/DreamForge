@@ -17,6 +17,7 @@ from app.services.project import (
     get_project,
     get_project_overview,
     list_projects,
+    open_demo_project,
     update_onboarding,
     update_project,
 )
@@ -57,6 +58,13 @@ async def get_project_detail(
 ) -> ProjectOut:
     """Возвращает детальную информацию о проекте текущего пользователя."""
     return await get_project(session=session, project_id=project_id, owner_id=current_user.id)
+
+
+@router.post("/demo")
+async def post_demo_project(
+    user: CurrentUserDep, factory: SessionFactoryDep, settings: SettingsDep
+) -> ProjectOut:
+    return await open_demo_project(factory, user.id, settings)
 
 
 @router.patch("/{project_id}")

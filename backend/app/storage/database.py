@@ -38,6 +38,12 @@ def create_engine_and_factory(
 
         @event.listens_for(engine.sync_engine, "connect")
         def _configure_sqlite_connection(dbapi_connection: Any, _connection_record: Any) -> None:
+            dbapi_connection.create_function(
+                "unicode_casefold",
+                1,
+                lambda value: value.casefold() if isinstance(value, str) else "",
+                deterministic=True,
+            )
             # Порядок важен: сначала таймаут ожидания блокировок, затем внешние ключи.
             cursor = dbapi_connection.cursor()
             try:

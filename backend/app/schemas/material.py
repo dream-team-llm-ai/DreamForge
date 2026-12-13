@@ -67,6 +67,7 @@ class MaterialUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    expected_updated_at: datetime | None = Field(default=None, json_schema_extra=_drop_default)
     title: Annotated[
         str | None,
         WithJsonSchema({"type": "string", "minLength": 1, "maxLength": 255, "title": "Title"}),
@@ -96,7 +97,7 @@ class MaterialUpdate(BaseModel):
         """Удаляет крайние пробелы у строковых полей."""
         return value.strip() if isinstance(value, str) else value
 
-    @field_validator("conducted_at", mode="after")
+    @field_validator("conducted_at", "expected_updated_at", mode="after")
     @classmethod
     def ensure_conducted_at_utc(cls, value: datetime | None) -> datetime | None:
         """Нормализует дату проведения к часовому поясу UTC."""
@@ -127,8 +128,9 @@ class MaterialOut(BaseModel):
     created_by: str | None = None
     content: str
     created_at: datetime
+    updated_at: datetime | None = None
 
-    @field_validator("conducted_at", "created_at", mode="after")
+    @field_validator("conducted_at", "created_at", "updated_at", mode="after")
     @classmethod
     def normalize_timestamps(cls, value: datetime | None) -> datetime | None:
         """Гарантирует tzinfo=UTC у всех дат ответа API."""

@@ -42,6 +42,24 @@ class TheoryPosition(BaseModel):
     scroll_y: int = Field(default=0, ge=0, le=1_000_000)
 
 
+class MaterialDraftState(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str | None = Field(default=None, max_length=64)
+    title: str = Field(max_length=255)
+    kind: Literal["note", "interview", "survey"]
+    status: Literal["conducted", "planned"]
+    conducted_at: str = Field(max_length=10)
+    plan_action_ref: str = Field(max_length=255)
+    content: str = Field(max_length=100_000)
+    updated_at: datetime | None = None
+
+
+class PersonalMaterialDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    draft: MaterialDraftState
+    initial: MaterialDraftState | None = None
+
+
 class WorkspaceState(BaseModel):
     """Состояние раскладки 320:3 для пары (проект, пользователь)."""
 
@@ -52,6 +70,8 @@ class WorkspaceState(BaseModel):
     maximized_panel_id: str | None = Field(default=None, max_length=64)
     sidebar_collapsed: bool = False
     active_dialog_id: str | None = Field(default=None, max_length=64)
+    trainer_draft: str | None = Field(default=None, max_length=4000)
+    material_draft: PersonalMaterialDraft | None = None
     theory_positions: dict[str, TheoryPosition] = Field(default_factory=dict)
     trainer_seen_tools: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(
         default_factory=list, max_length=MAX_SEEN_TOOLS

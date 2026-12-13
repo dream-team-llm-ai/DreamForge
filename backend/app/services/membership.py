@@ -105,42 +105,41 @@ async def add_project_member(
                 message="Пользователь с таким email не найден",
                 status_code=404,
             )
+        return await join_project(session, project_id, target_user)
 
-        existing = await session.scalar(
-            select(ProjectMember).where(
-                ProjectMember.project_id == project_id,
-                ProjectMember.user_id == target_user.id,
-            )
-        )
-        if existing is not None:
-            return _to_member_out(existing, target_user), False
 
-        current_count = int(
-            (
-                await session.scalar(
-                    select(func.count(ProjectMember.id)).where(
-                        ProjectMember.project_id == project_id
-                    )
-                )
-            )
-            or 0
+async def join_project(
+    session: AsyncSession, project_id: str, target_user: User
+) -> tuple[ProjectMemberOut, bool]:
+    """Добавляет участника после проверки права на вступление в транзакции записи."""
+    existing = await session.scalar(
+        select(ProjectMember).where(
+            ProjectMember.project_id == project_id,
+            ProjectMember.user_id == target_user.id,
         )
-        if current_count >= MAX_PROJECT_MEMBERS:
-            raise AppError(
-                code="PROJECT_MEMBER_LIMIT_EXCEEDED",
-                message="В проекте не может быть более 7 участников",
-                status_code=409,
-                details={"limit": MAX_PROJECT_MEMBERS},
-            )
+    )
+    if existing is not None:
+        return _to_member_out(existing, target_user), False
 
-        member = ProjectMember(
-            project_id=project_id,
-            user_id=target_user.id,
-            role="member",
+    current_count = await session.scalar(
+        select(func.count(ProjectMember.id)).where(ProjectMember.project_id == project_id)
+    )
+    if (current_count or 0) >= MAX_PROJECT_MEMBERS:
+        raise AppError(
+            code="PROJECT_MEMBER_LIMIT_EXCEEDED",
+            message="В проекте не может быть более 7 участников",
+            status_code=409,
+            details={"limit": MAX_PROJECT_MEMBERS},
         )
-        session.add(member)
-        await session.flush()
-        return _to_member_out(member, target_user), True
+
+    member = ProjectMember(
+        project_id=project_id,
+        user_id=target_user.id,
+        role="member",
+    )
+    session.add(member)
+    await session.flush()
+    return _to_member_out(member, target_user), True
 
 
 async def remove_project_member(

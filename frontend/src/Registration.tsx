@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { AccountLayout, PasswordField, validAccountEmail } from './AccountLayout'
+import { EmailCodeForm } from './EmailCodeForm'
 import { LegalLinks, PILOT_DOCUMENT_VERSION } from './Legal'
 import { accountApi, type Profile } from './api/account'
 import { errorMessage } from './api/client'
@@ -40,6 +41,8 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
   const [notice, setNotice] = useState('')
   const [termsAccepted, setTermsAccepted] = useState(false)
   const [privacyAccepted, setPrivacyAccepted] = useState(false)
+  const [created, setCreated] = useState<AuthTokenResponse | null>(null)
+  const [verifying, setVerifying] = useState(false)
   const attempt = useRef<AbortController | null>(null)
   useLayoutEffect(() => () => attempt.current?.abort(), [])
   const errors = submitted ? validate(values) : {}
@@ -73,7 +76,12 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
         ...values, invite_code: values.invite_code.trim() || null,
         terms_version: PILOT_DOCUMENT_VERSION, privacy_version: PILOT_DOCUMENT_VERSION,
       }, controller.signal)
-      if (isCurrent()) onComplete(session)
+      if (isCurrent()) {
+        if (session.user.email_codes_enabled) {
+          setCreated(session)
+          change('password', '')
+        } else onComplete(session)
+      }
     } catch (error) {
       if (isCurrent()) setNotice(errorMessage(error, 'Не удалось создать аккаунт. Попробуйте ещё раз.'))
     } finally {
@@ -83,6 +91,15 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
       }
     }
   }
+
+  if (created) return (
+    <AccountLayout title="Аккаунт создан">
+      <EmailCodeForm address={created.user.email} onBusyChange={setVerifying} onComplete={onComplete} />
+      <button className="text-button" type="button" disabled={verifying} onClick={() => onComplete(created)}>
+        Подтвердить позже в настройках
+      </button>
+    </AccountLayout>
+  )
 
   return (
     <AccountLayout title="Создайте аккаунт">

@@ -1,10 +1,11 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { AppHeader, SkipLink } from '../ui'
 import { TeamMembersModal } from './TeamMembersModal'
 import { WorkspaceProvider, useWorkspaceContext, type WorkspaceProps } from './WorkspaceContext'
 import { WorkspacePanel } from './WorkspacePanel'
 import { WorkspaceSidebar } from './WorkspaceSidebar'
 import { useWorkspaceInitialData } from './hooks/useWorkspaceData'
+import { stageIds } from './panels'
 import './workspace.css'
 
 export type { WorkspaceProps }
@@ -79,8 +80,32 @@ function WorkspaceErrorView({
 
 function WorkspaceShell() {
   const { state, actions, meta } = useWorkspaceContext()
-  const { closeMobileNav } = actions
+  const { closeMobileNav, openTool, setResearchTab } = actions
   const desktopCollapsed = !state.isCompactViewport && state.collapsed
+  const searchTarget = useRef<string | null>(null)
+  const openedSearchResult = useRef(false)
+
+  useEffect(() => {
+    if (openedSearchResult.current) return
+    openedSearchResult.current = true
+    const params = new URLSearchParams(window.location.search)
+    const tool = stageIds.find(stage => stage === params.get('tool'))
+    if (!tool) return
+    openTool(tool)
+    const section = params.get('section')
+    if (tool === 'research' && (section === 'plan' || section === 'analysis' || section === 'materials')) {
+      setResearchTab(section)
+    }
+    searchTarget.current = params.get('item')
+  }, [openTool, setResearchTab])
+
+  useEffect(() => {
+    const item = searchTarget.current && document.getElementById(`search-item-${searchTarget.current}`)
+    if (!item) return
+    searchTarget.current = null
+    item.focus({ preventScroll: true })
+    item.scrollIntoView({ block: 'center' })
+  }, [state.layout, state.researchTab])
 
   useEffect(() => {
     if (!state.mobileNavOpen) return
@@ -209,6 +234,7 @@ function WorkspaceShell() {
       </main>
       <TeamMembersModal
         open={state.teamModalOpen}
+        projectId={state.project.id}
         projectName={state.project.title}
         members={state.members}
         currentUserId={state.profile.id}

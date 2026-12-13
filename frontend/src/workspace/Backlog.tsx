@@ -559,6 +559,8 @@ export function Backlog({
                   return (
                     <tr
                       key={item.id}
+                      id={`search-item-${item.id}`}
+                      tabIndex={-1}
                       draggable
                       className={[
                         'backlog-row',

@@ -179,7 +179,11 @@ async def login_user(
 
 def account_profile(user: User, settings: Settings) -> UserOut:
     return UserOut.model_validate(user).model_copy(
-        update={"is_admin": user.id in settings.admin_user_id_set}
+        update={
+            "is_admin": user.id in settings.admin_user_id_set,
+            "email_verified": user.email_verified_at is not None,
+            "email_codes_enabled": settings.email_codes_enabled,
+        }
     )
 
 

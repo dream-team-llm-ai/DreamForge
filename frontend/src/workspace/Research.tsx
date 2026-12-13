@@ -1,8 +1,7 @@
-import { useRef } from 'react'
 import { researchMethods, type Hypothesis, type ResearchItem, type ResearchPlan, type ResearchTask } from '../api/artifacts'
 import type { MaterialCreate, MaterialOut, MaterialUpdate, ResearchAnalysisData } from '../api/types'
 import { IconButton } from './Icon'
-import { ResearchAnalysisView, ResearchMaterialsView, type MaterialEditorDispatch, type MaterialEditorState, type MaterialNavigation } from './ResearchMaterials'
+import { ResearchAnalysisView, ResearchMaterialsView, type MaterialEditorDispatch, type MaterialEditorState } from './ResearchMaterials'
 import './research.css'
 
 export type ResearchSubtab = 'plan' | 'materials' | 'analysis'
@@ -82,13 +81,8 @@ export function Research({
   onFieldFocus?: (field: string) => void
   onAnalyzeMaterial?: (code: string) => void
 }) {
-  const materialNavigation = useRef<MaterialNavigation>(null)
-
   function changeTab(tab: ResearchSubtab) {
-    if (tab === activeTab) return
-    const transition = () => onTabChange?.(tab)
-    if (materialNavigation.current) materialNavigation.current.navigate(transition)
-    else transition()
+    if (tab !== activeTab) onTabChange?.(tab)
   }
 
   function editHypothesis(id: string, change: Partial<Hypothesis>) {
@@ -144,7 +138,6 @@ export function Research({
 
       {activeTab === 'materials' && onSaveMaterial ? (
         <ResearchMaterialsView
-          ref={materialNavigation}
           materials={materials}
           editor={materialEditor}
           setEditor={setMaterialEditor}

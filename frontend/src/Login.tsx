@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { AccountLayout, PasswordField, validAccountEmail } from './AccountLayout'
 import { LegalLinks } from './Legal'
+import { PasswordReset } from './PasswordReset'
 import { accountApi } from './api/account'
 import { errorMessage } from './api/client'
 import type { AuthTokenResponse } from './api/types'
@@ -13,6 +14,7 @@ export function Login({ onComplete }: { onComplete: (session: AuthTokenResponse)
   const [submitted, setSubmitted] = useState(false)
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState('')
+  const [resetting, setResetting] = useState(false)
   const attempt = useRef<AbortController | null>(null)
   useLayoutEffect(() => () => attempt.current?.abort(), [])
   const identifier = email.trim().toLowerCase()
@@ -51,6 +53,8 @@ export function Login({ onComplete }: { onComplete: (session: AuthTokenResponse)
     }
   }
 
+  if (resetting) return <PasswordReset initialEmail={validAccountEmail(identifier) ? identifier : ''} onBack={() => setResetting(false)} />
+
   return (
     <AccountLayout title="Войдите в аккаунт">
       <form className="registration-form" noValidate onSubmit={submit}>
@@ -69,6 +73,11 @@ export function Login({ onComplete }: { onComplete: (session: AuthTokenResponse)
         <div className="registration-submit">
           <PrimaryButton type="submit" disabled={saving} aria-busy={saving}>{saving ? 'Входим…' : 'Войти'}</PrimaryButton>
         </div>
+        <button className="text-button" type="button" disabled={saving} onClick={() => {
+          setPassword('')
+          setNotice('')
+          setResetting(true)
+        }}>Забыли пароль?</button>
       </form>
       <p className="registration-login">
         Нет аккаунта? <a className="text-button" href="/register" onClick={event => {
