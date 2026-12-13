@@ -82,6 +82,17 @@ export function ProjectOverview({ project, members, overview, onOpenTeam, onOpen
             setDraft({ ...project })
           }} disabled={Boolean(draft)}>Редактировать</button>
       </header>
+      <section className="overview-recommendation" aria-labelledby="overview-next-step">
+        <span className="overview-step-icon" aria-hidden="true"><Icon name="overview-recommendation" /></span>
+        <div className="overview-step-copy">
+          <p>Рекомендованный шаг</p>
+          <h2 id="overview-next-step">{stepCopy.title}</h2>
+          <p>{stepCopy.hint}</p>
+        </div>
+        <PrimaryButton type="button" onClick={handleRecommendedAction}>
+          {stepCopy.ctaLabel} <Icon name="overview-arrow" />
+        </PrimaryButton>
+      </section>
       <div className="projects-actions">
         {onRestore && <button className="overview-secondary" type="button" onClick={() => setHistoryOpen(true)}>История изменений</button>}
         <a className="text-button" target="_blank" rel="noopener" href={`/projects/${encodeURIComponent(project.id)}/export`}>Экспорт проекта</a>
@@ -134,17 +145,6 @@ export function ProjectOverview({ project, members, overview, onOpenTeam, onOpen
         <button type="button" className="overview-secondary" onClick={onOpenTeam}>
           Участники
         </button>
-      </section>
-      <section className="overview-recommendation" aria-labelledby="overview-next-step">
-        <span className="overview-step-icon" aria-hidden="true"><Icon name="overview-recommendation" /></span>
-        <div className="overview-step-copy">
-          <p>Рекомендованный шаг</p>
-          <h2 id="overview-next-step">{stepCopy.title}</h2>
-          <p>{stepCopy.hint}</p>
-        </div>
-        <PrimaryButton type="button" onClick={handleRecommendedAction}>
-          {stepCopy.ctaLabel} <Icon name="overview-arrow" />
-        </PrimaryButton>
       </section>
       <section className="overview-route" aria-labelledby="overview-route-title">
         <h2 id="overview-route-title">Маршрут проекта</h2>

@@ -459,10 +459,21 @@ export function WorkspaceProvider({
   }, [layoutState.overviewVisible, refreshOverview])
 
   const [teamModalOpen, setTeamModalOpenState] = useState(false)
+  const teamOpenedFromMobileNavRef = useRef(false)
   const setTeamModalOpen = useCallback((open: boolean) => {
-    if (open) layoutState.setMobileNavOpen(false)
-    setTeamModalOpenState(open)
-  }, [layoutState.setMobileNavOpen])
+    if (open) {
+      teamOpenedFromMobileNavRef.current = layoutState.isCompactViewport && layoutState.mobileNavOpen
+      layoutState.setMobileNavOpen(false)
+      setTeamModalOpenState(true)
+      return
+    }
+    const restoreMobileTrigger = teamOpenedFromMobileNavRef.current
+    teamOpenedFromMobileNavRef.current = false
+    setTeamModalOpenState(false)
+    if (restoreMobileTrigger) {
+      requestAnimationFrame(() => layoutState.mobileNavTriggerRef.current?.focus())
+    }
+  }, [layoutState.isCompactViewport, layoutState.mobileNavOpen, layoutState.mobileNavTriggerRef, layoutState.setMobileNavOpen])
 
   const updateProject = useCallback(
     async (next: { title?: string; description?: string }) => {

@@ -275,3 +275,9 @@
 @media (min-width: 1600px) {
   .artifact.canvas { padding-inline: max(20px, calc((100% - 1440px) / 2)); }
 }
+
+.canvas-start { margin: 0 0 4px; color: var(--workspace-muted); }
+.canvas-block--empty { min-height: 0; }
+@media (min-width: 1024px) { .canvas-top-grid { grid-template-rows: repeat(2, minmax(150px, auto)); } }
+.canvas-block--problem.canvas-block--empty, .canvas-block--uvp.canvas-block--empty, .canvas-block--customer-segments.canvas-block--empty { min-height: 0; }
+.canvas-block--problem.canvas-block--empty, .canvas-block--customer-segments.canvas-block--empty { border-color: var(--accent); }

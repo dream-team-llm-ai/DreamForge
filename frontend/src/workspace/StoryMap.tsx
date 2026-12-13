@@ -232,9 +232,9 @@ export function StoryMap({ value: data, onChange, error, onFieldFocus }: {
               Лимит {totalNodes}/{MAX_STORY_MAP_NODES} узлов
             </span>
           )}
-          <button type="button" className="story-map-btn-soft" onClick={handleAddRole} disabled={!canAddRole}>
+          {activeRole && <button type="button" className="story-map-btn-soft" onClick={handleAddRole} disabled={!canAddRole}>
             + Добавить роль
-          </button>
+          </button>}
         </div>
       </header>
 

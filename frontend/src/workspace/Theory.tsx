@@ -68,8 +68,9 @@ export function Theory({ section, scrollTop, onPosition, onOpenTab }: {
 
   return (
     <div className="theory">
-      <nav className="theory-nav" aria-label="Содержание теории">
-        <h2>Содержание</h2>
+      <details className="theory-nav" open>
+        <summary>Содержание</summary>
+        <nav aria-label="Содержание теории">
         {groups.map(group => (
           <div className="theory-nav-group" key={group.label}>
             <h3>{group.label}</h3>
@@ -91,7 +92,8 @@ export function Theory({ section, scrollTop, onPosition, onOpenTab }: {
             ))}
           </div>
         ))}
-      </nav>
+        </nav>
+      </details>
       <article ref={article} className="theory-article" aria-label="Теория разработки продукта"
         tabIndex={0} onScroll={updateSection}>
         {sections.map(({ id, title, blocks }) => (

@@ -1,0 +1,8 @@
+.search-card form .primary-button {
+  width: auto;
+  min-width: 120px;
+  padding-inline: 24px;
+  justify-self: start;
+}
+
+.search-card .support-results li p { margin: 6px 0 0; }

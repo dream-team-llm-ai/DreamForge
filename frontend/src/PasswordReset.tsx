@@ -3,6 +3,7 @@ import { AccountLayout, PasswordField, validAccountEmail } from './AccountLayout
 import { accountApi } from './api/account'
 import { errorMessage } from './api/client'
 import { Field, PrimaryButton } from './ui'
+import { LegalLinks } from './Legal'
 
 export function PasswordReset({ initialEmail, onBack }: { initialEmail: string; onBack: () => void }) {
   const [email, setEmail] = useState(initialEmail)
@@ -52,7 +53,7 @@ export function PasswordReset({ initialEmail, onBack }: { initialEmail: string; 
 
   return (
     <AccountLayout title="Восстановление пароля">
-      {!codeSent && !done && <p>Введите подтверждённый адрес почты вашего аккаунта.</p>}
+      {!codeSent && !done && <p className="reset-help">Введите подтверждённый адрес почты вашего аккаунта. <a href="/faq">Помощь с доступом</a></p>}
       {!done && <form className="registration-form" onSubmit={submit}>
         <Field id="reset-email" name="email" label="Электронная почта" type="email" autoComplete="email"
           value={email} required disabled={busy || codeSent}
@@ -76,7 +77,8 @@ export function PasswordReset({ initialEmail, onBack }: { initialEmail: string; 
       </form>}
       {notice && <p className="registration-notice" role="status">{notice}</p>}
       {error && <p className="registration-notice" role="alert">{error}</p>}
-      <button className="text-button" type="button" onClick={onBack}>Вернуться ко входу</button>
+      <div className="registration-login"><button className="text-button" type="button" onClick={onBack}>Вернуться ко входу</button></div>
+      <LegalLinks />
     </AccountLayout>
   )
 }

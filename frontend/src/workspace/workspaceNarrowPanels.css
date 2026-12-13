@@ -1,0 +1,32 @@
+.workspace-panel-slot[hidden] { display: none; }
+
+.workspace-narrow-panels {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 6px 10px 0;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--workspace-strip);
+}
+
+.workspace-narrow-panels .workspace-mobile-panel-btn {
+  flex: 1;
+  min-width: 90px;
+  min-height: 36px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--workspace-muted);
+  font: inherit;
+  font-size: 13px;
+}
+
+.workspace-narrow-panels .workspace-mobile-panel-btn--active {
+  background: var(--surface);
+  color: var(--accent);
+  font-weight: 600;
+}

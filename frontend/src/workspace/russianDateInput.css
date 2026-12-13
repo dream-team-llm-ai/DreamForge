@@ -1,0 +1,6 @@
+.russian-date-input { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; min-width: 0; }
+.russian-date-input > input { flex: 1 1 8rem; min-width: 0; }
+.russian-date-input > small { flex: 1 0 100%; color: #b42318; }
+.russian-date-calendar { position: relative; }
+.russian-date-calendar > input { position: absolute; width: 1px; height: 1px; opacity: 0; left: 0; bottom: 0; }
+.russian-date-button { min-width: 40px; min-height: 40px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); cursor: pointer; }
