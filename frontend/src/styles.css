@@ -567,6 +567,17 @@ a.projects-item,
   box-shadow: 0 6px 24px #1e293b22;
 }
 .cookie-notice p { margin: 0 0 8px; }
+#root:has(> .registration + .cookie-notice) {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  min-height: 100dvh;
+}
+.registration:has(+ .cookie-notice) { min-height: 0; }
+.registration + .cookie-notice {
+  position: static;
+  justify-self: end;
+  margin: 0 max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) 16px;
+}
 .admin-panel { max-width: 1060px; }
 .admin-table-wrap { overflow-x: auto; margin-block: 12px; }
 .admin-table { border-collapse: collapse; width: 100%; }
