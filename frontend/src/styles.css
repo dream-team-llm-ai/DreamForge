@@ -284,6 +284,19 @@ h1, h2 { text-wrap: balance; }
 .projects-item-copy small { display: block; margin-top: 2px; color: var(--muted); font-size: 12.5px; }
 .projects-item-status { flex: none; color: var(--accent); font-size: 12.5px; font-weight: 500; }
 .projects-actions { margin-top: 20px; }
+.project-action-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.projects-item-status time { display: block; margin-top: 4px; font-size: 12px; color: var(--muted); }
+.support-card { width: min(100%, 760px); overflow-wrap: anywhere; }
+.support-card > a, .legal-document a { color: var(--accent); }
+.support-card > h1 { margin-block: 12px 20px; }
+.support-results { padding-inline-start: 1.4rem; }
+.support-results li { padding-block: 8px; }
+.faq-card details { border-bottom: 1px solid var(--border); }
+.faq-card summary { min-height: 44px; padding-block: 12px; cursor: pointer; font-weight: 600; }
+.account-menu-item { text-decoration: none; }
+@media (pointer: coarse) {
+  .project-action-row :is(button, a), .account-menu-item { min-height: 44px; }
+}
 .project-header--workspace { justify-content: flex-end; border-bottom: 0; }
 .project-header--workspace .project-profile { font-size: 12.339px; font-weight: 500; color: #475569; }
 .project-header--workspace .project-avatar { color: var(--accent); font-size: 11.511px; font-weight: 600; }

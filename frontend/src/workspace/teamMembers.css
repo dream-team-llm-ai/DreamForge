@@ -98,6 +98,16 @@
   gap: 8px;
 }
 
+.team-invite-section { display: grid; gap: 8px; }
+.team-invite-section + .team-invite-section { border-top: 1px solid var(--border); padding-top: 14px; }
+.team-invite-section :is(h3, p) { margin: 0; }
+.team-invite-section h3 { font-size: 14px; }
+.team-invite-section p { color: var(--workspace-muted); font-size: 12.5px; }
+.team-invite-section > input { width: 100%; }
+@media (pointer: coarse) {
+  .team-modal :is(.team-add-input, .team-add-btn, .team-remove-btn) { min-height: 44px; }
+}
+
 .team-add-input {
   flex: 1;
   min-width: 0;

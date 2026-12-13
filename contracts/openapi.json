@@ -540,6 +540,17 @@
             "title": "Data",
             "type": "object"
           },
+          "rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rationale"
+          },
           "source": {
             "title": "Source",
             "type": "string"
@@ -576,6 +587,17 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rationale"
           },
           "source": {
             "title": "Source",
@@ -1394,6 +1416,17 @@
       "DraftOut": {
         "description": "Представление черновика ИИ в ответе диалога.",
         "properties": {
+          "applied_rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applied Rationale"
+          },
           "artifact_type": {
             "enum": [
               "ikr",
@@ -2494,6 +2527,27 @@
           "expires_at"
         ],
         "title": "ProjectInviteOut",
+        "type": "object"
+      },
+      "ProjectInviteStatusOut": {
+        "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          }
+        },
+        "required": [
+          "expires_at"
+        ],
+        "title": "ProjectInviteStatusOut",
         "type": "object"
       },
       "ProjectMemberAddRequest": {
@@ -4216,6 +4270,29 @@
               }
             ],
             "title": "Trainer Draft"
+          },
+          "trainer_draft_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "general",
+                  "ikr",
+                  "research_plan",
+                  "research_analysis",
+                  "smarter",
+                  "canvas",
+                  "story_map",
+                  "backlog",
+                  "sprint",
+                  "team_review"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trainer Draft Mode"
           },
           "trainer_seen_tools": {
             "items": {
@@ -12250,6 +12327,169 @@
           }
         ],
         "summary": "Revoke Project Invite",
+        "tags": [
+          "members"
+        ]
+      },
+      "get": {
+        "operationId": "members_get_project_invite_status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectInviteStatusOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Некорректный запрос"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Ошибка аутентификации"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Доступ запрещён"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Ресурс не найден"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Метод не разрешён"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Конфликт состояния или версии"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Превышен размер тела запроса"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Ошибка валидации входных данных"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Сервис перегружен, повторите позже",
+            "headers": {
+              "Retry-After": {
+                "description": "Рекомендуемая задержка перед повтором запроса в секундах",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Внутренняя ошибка сервера"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Ошибка внешнего провайдера LLM"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Превышен таймаут ответа LLM"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Project Invite Status",
         "tags": [
           "members"
         ]

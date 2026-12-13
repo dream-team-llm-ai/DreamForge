@@ -202,6 +202,7 @@ export interface WorkspaceState {
   sidebar_collapsed: boolean
   active_dialog_id: string | null
   trainer_draft?: string | null
+  trainer_draft_mode?: TrainerMode | null
   material_draft?: { draft: MaterialDraftState; initial: MaterialDraftState | null } | null
   theory_positions: Record<string, TheoryPosition>
   trainer_seen_tools: string[]
@@ -723,6 +724,7 @@ export interface AgentStepOut {
 }
 
 export interface DraftOut {
+  applied_rationale?: string | null
   id: string
   status: DraftStatus | (string & {})
   artifact_type: DraftArtifactType

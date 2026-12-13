@@ -8,7 +8,7 @@ import type {
   WorkspaceState as WorkspaceDocument,
   WorkspaceTab,
 } from '../api/types'
-import { initialLayout, isTheoryTab, stageIds, tabLimit, theoryTab, type Layout, type Panel, type StageId, type ToolId } from './panels'
+import { initialLayout, isTheoryTab, stageIds, tabLimit, theoryTab, trainerScope, type Layout, type Panel, type StageId, type ToolId } from './panels'
 import { toolIds } from './tools'
 
 export type DialogSelection = Partial<Record<'general' | StageId, string | null>>
@@ -197,7 +197,7 @@ export function restoreWorkspace(
       collapsed: Boolean(state.sidebar_collapsed),
       projectExpanded: true,
       historyOpen: false,
-      activeDialogs,
+      activeDialogs: state.active_dialog_id ? { ...activeDialogs, general: state.active_dialog_id } : activeDialogs,
     }
   }
 
@@ -254,23 +254,18 @@ export function restoreWorkspace(
     : null
   const rawSplit = rawPanels.length > 1 ? rawPanels[0].width_ratio * 100 : 62
   const split = Number.isFinite(rawSplit) ? Math.max(25, Math.min(75, rawSplit)) : 62
+  const layout = { panels: normalizedPanels, focused, maximized, visited, theorySeen, theory, theoryScroll }
 
   return {
     revision: saved.revision,
-    layout: {
-      panels: normalizedPanels,
-      focused,
-      maximized,
-      visited,
-      theorySeen,
-      theory,
-      theoryScroll,
-    },
+    layout,
     split,
     collapsed: state.sidebar_collapsed,
     projectExpanded: true,
     historyOpen: false,
-    activeDialogs,
+    activeDialogs: state.active_dialog_id
+      ? { ...activeDialogs, [trainerScope(layout)]: state.active_dialog_id }
+      : activeDialogs,
   }
 }
 

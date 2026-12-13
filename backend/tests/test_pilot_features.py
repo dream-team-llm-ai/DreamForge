@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import timedelta
+from uuid import uuid4
 
 from fastapi import FastAPI
 from httpx import AsyncClient
@@ -62,6 +63,7 @@ async def test_demo_history_search_and_personal_autosave(client: AsyncClient) ->
     assert (await client.get(f"{artifact}/versions", headers=owner)).json()[0][
         "source"
     ] == "restore"
+
     for headers, present in [(owner, True), (outsider, False)]:
         search = await client.get("/api/v1/search", headers=headers, params={"q": "фрагмент"})
         assert search.status_code == 200
@@ -128,15 +130,57 @@ async def test_demo_history_search_and_personal_autosave(client: AsyncClient) ->
     )
 
 
+async def test_applied_rationale_available_in_shared_dialog(client: AsyncClient) -> None:
+    owner, _ = await _account(client, 1)
+    member, _ = await _account(client, 2)
+    project = (await client.post("/api/v1/projects/demo", headers=owner)).json()
+    root = f"/api/v1/projects/{project['id']}"
+    dialog_id = str(uuid4())
+    response = await client.post(
+        f"{root}/dialogs/first-message",
+        headers=owner,
+        json={
+            "dialog_id": dialog_id,
+            "client_message_id": str(uuid4()),
+            "module_type": "ikr",
+            "mode": "ikr",
+            "content": "Помоги сформулировать ИКР",
+        },
+    )
+    assert response.status_code == 200
+    draft = response.json()["assistant_message"]["draft"]
+    path = f"{root}/dialogs/{dialog_id}"
+    assert (await client.get(path, headers=member)).status_code == 404
+    applied = await client.post(
+        f"{root}/drafts/{draft['id']}/apply", headers=owner, json={"rationale": "Обсудили"}
+    )
+    assert applied.status_code == 200
+    assert applied.json()["rationale"] == "Обсудили"
+    invite = (await client.post(f"{root}/invite", headers=owner)).json()
+    joined = await client.post(
+        "/api/v1/project-invites/join", headers=member, json={"token": invite["token"]}
+    )
+    assert joined.status_code == 200
+    for headers in (owner, member):
+        response = await client.get(path, headers=headers)
+        assert response.status_code == 200
+        read_draft = response.json()["turns"][0]["assistant_message"]["draft"]
+        assert read_draft["id"] == draft["id"]
+        assert read_draft["applied_rationale"] == "Обсудили"
+
+
 async def test_invite_expiry_revoke_and_limits(app: FastAPI, client: AsyncClient) -> None:
     members = [await _account(client, index) for index in range(9)]
     owner = members[0][0]
     project = (await client.post("/api/v1/projects/demo", headers=owner)).json()
     url = f"/api/v1/projects/{project['id']}/invite"
     join = "/api/v1/project-invites/join"
+    assert (await client.get(url, headers=owner)).json() == {"expires_at": None}
     invite = (await client.post(url, headers=owner)).json()
+    assert (await client.get(url, headers=owner)).json() == {"expires_at": invite["expires_at"]}
     assert (await client.post(join, json={"token": invite["token"]})).status_code == 401
     assert (await client.delete(url, headers=owner)).status_code == 204
+    assert (await client.get(url, headers=owner)).json() == {"expires_at": None}
     assert (
         await client.post(join, headers=members[1][0], json={"token": invite["token"]})
     ).status_code == 404
@@ -145,6 +189,7 @@ async def test_invite_expiry_revoke_and_limits(app: FastAPI, client: AsyncClient
         record = await session.get(ProjectInvite, project["id"])
         assert record is not None
         record.expires_at = utc_now() - timedelta(seconds=1)
+    assert (await client.get(url, headers=owner)).json() == {"expires_at": None}
     assert (
         await client.post(join, headers=members[1][0], json={"token": invite["token"]})
     ).status_code == 404
@@ -162,6 +207,7 @@ async def test_invite_expiry_revoke_and_limits(app: FastAPI, client: AsyncClient
         if result.status_code == 200
     )
     assert (await client.delete(url, headers=joined_headers)).status_code == 403
+    assert (await client.get(url, headers=joined_headers)).status_code == 403
     assert (
         await client.post(join, headers=joined_headers, json={"token": invite["token"]})
     ).status_code == 200

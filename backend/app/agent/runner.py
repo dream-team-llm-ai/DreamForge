@@ -313,6 +313,7 @@ class AgentRunner:
                 functions=functions,
                 max_tokens=self._settings.llm_max_tokens,
                 response_format=response_format_none if desired_fc == "none" else None,
+                temperature=0.1 if llm_request.mode == "research_analysis" else None,
             )
 
             def _before_physical_send(

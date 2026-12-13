@@ -380,6 +380,14 @@ export function App() {
         <main className="project-main" id="main-content" tabIndex={-1}>
           <section className="project-card" aria-labelledby="projects-title">
             <h1 id="projects-title">Проекты</h1>
+            <div className="projects-actions project-action-row">
+              {route.name === 'projects'
+                ? projectLink('/projects/new', 'Создать проект', 'primary-button')
+                : projectLink('/projects', 'К списку проектов')}
+              {route.name === 'projects' && <button className="text-button" type="button" disabled={demoBusy}
+                onClick={() => void openDemo()}>{demoBusy ? 'Открываем…' : 'Открыть демопроект'}</button>}
+            </div>
+            {demoError && <p role="alert">{demoError}</p>}
             {!result ? (
               <p role="status">Загрузка…</p>
             ) : result.error ? (
@@ -402,21 +410,16 @@ export function App() {
                       {item.description.trim() && <small>{item.description}</small>}
                     </span>
                     <span className="projects-item-status">
-                      {item.onboarding_completed ? 'Открыть' : 'Завершить онбординг'}
+                      {item.onboarding_completed ? 'Рабочая область' : 'Онбординг'}
+                      <time dateTime={item.updated_at}>{new Date(item.updated_at).toLocaleString('ru-RU', {
+                        dateStyle: 'short', timeStyle: 'short',
+                      })}</time>
                     </span>
                   </a>
                 ))}
                 {!result.projects.length && <p className="project-intro">Проектов пока нет.</p>}
               </div>
             )}
-            <div className="projects-actions">
-              {route.name === 'projects'
-                ? projectLink('/projects/new', 'Создать проект', 'primary-button')
-                : projectLink('/projects', 'К списку проектов')}
-              {route.name === 'projects' && <button className="text-button" type="button" disabled={demoBusy}
-                onClick={() => void openDemo()}>{demoBusy ? 'Открываем…' : 'Открыть демопроект'}</button>}
-            </div>
-            {demoError && <p role="alert">{demoError}</p>}
           </section>
         </main>
       </div>

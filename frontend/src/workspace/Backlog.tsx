@@ -999,8 +999,8 @@ export function Backlog({
             ) : activeBrief && (
               <>
                 <div className="backlog-brief-section">
-                  <h3>Контекст задачи</h3>
-                  <p>{activeBrief.context_summary}</p>
+                  <h3>Что сделать</h3>
+                  <p>{activeBrief.title}</p>
                 </div>
 
                 <div className="backlog-brief-section">
@@ -1016,11 +1016,6 @@ export function Backlog({
                   )}
                 </div>
 
-                <div className="backlog-brief-section">
-                  <h3>Бриф (Markdown)</h3>
-                  <pre className="backlog-brief-markdown">{activeBrief.brief_markdown}</pre>
-                </div>
-
                 <div className="backlog-modal-actions">
                   <button
                     type="button"
@@ -1034,6 +1029,11 @@ export function Backlog({
                     Закрыть
                   </button>
                 </div>
+                <details className="backlog-brief-section">
+                  <summary>Контекст и полный Markdown</summary>
+                  <p>{activeBrief.context_summary}</p>
+                  <pre className="backlog-brief-markdown">{activeBrief.brief_markdown}</pre>
+                </details>
               </>
             )}
           </div>

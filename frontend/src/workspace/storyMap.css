@@ -511,3 +511,4 @@
 @media (min-width: 1600px) {
   .artifact.story-map { padding-inline: max(20px, calc((100% - 1440px) / 2)); }
 }
+.story-map-route { margin: 0; color: var(--workspace-muted); overflow-wrap: anywhere; }

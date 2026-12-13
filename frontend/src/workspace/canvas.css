@@ -251,7 +251,7 @@
 
   .canvas-top-grid .canvas-block,
   .canvas-bottom-grid .canvas-block {
-    min-height: 140px;
+    min-height: 0;
   }
 }
 
@@ -260,7 +260,7 @@
 }
 
 @media (pointer: coarse) {
-  .canvas-add-btn { min-height: 40px; height: auto; padding-block: 6px; }
+  .canvas-add-btn { min-height: 44px; height: auto; padding-block: 6px; }
   .canvas-item .workspace-icon-button {
     width: 38px;
     height: 38px;

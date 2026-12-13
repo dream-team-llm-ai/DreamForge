@@ -55,11 +55,12 @@ export function Ikr({ value, onChange, error, onFieldFocus }: {
       <section className="ikr-funnel" aria-labelledby="ikr-funnel">
         <header>
           <h2 id="ikr-funnel">Воронка ИКР</h2>
-          <IconButton icon="ikr-add" label="Добавить уровень" disabled={value.funnel.length >= 20} onClick={() => {
+          <button type="button" className="text-button" disabled={value.funnel.length >= 20} onClick={() => {
             const level = { id: crypto.randomUUID(), text: '' }
             updateFunnel([...value.funnel, level])
-          }} />
+          }}>Добавить уровень</button>
         </header>
+        {!value.funnel.length && <p>Например: выполнить вручную → получить подсказку → автоматизировать.</p>}
         <ol>
           {value.funnel.map((level, index) => (
             <li key={level.id} className={dragged === level.id ? 'ikr-funnel-dragged' : undefined}

@@ -37,8 +37,28 @@ export function TeamMembersModal({
   const [formError, setFormError] = useState('')
   const [busy, setBusy] = useState(false)
   const [invite, setInvite] = useState<{ url: string; expires_at: string } | null>(null)
+  const [expiresAt, setExpiresAt] = useState<string | null>()
   const [inviteNotice, setInviteNotice] = useState('')
   const role = members.find(member => member.user_id === currentUserId)?.role
+  const invitePath = `/projects/${encodeURIComponent(projectId)}/invite`
+
+  useEffect(() => {
+    if (!open || role !== 'owner') return
+    const controller = new AbortController()
+    setExpiresAt(undefined)
+    void apiRequest<{ expires_at: string | null }>(invitePath, { signal: controller.signal }).then(result => {
+      if (controller.signal.aborted) return
+      setExpiresAt(result.expires_at)
+      setInvite(current => current?.expires_at === result.expires_at ? current : null)
+    }).catch(reason => {
+      if (!controller.signal.aborted) {
+        setExpiresAt(null)
+        setInvite(null)
+        setInviteNotice(errorMessage(reason, 'Не удалось проверить состояние ссылки.'))
+      }
+    })
+    return () => controller.abort()
+  }, [invitePath, open, role])
 
   useEffect(() => {
     const dialog = dialogRef.current
@@ -46,6 +66,7 @@ export function TeamMembersModal({
     if (open && !dialog.open) {
       setEmail('')
       setFormError('')
+      setInviteNotice('')
       dialog.showModal()
       requestAnimationFrame(() => emailInputRef.current?.focus())
     } else if (!open && dialog.open) {
@@ -61,14 +82,15 @@ export function TeamMembersModal({
     setFormError('')
     setInviteNotice('')
     try {
-      const path = `/projects/${encodeURIComponent(projectId)}/invite`
       if (revoke) {
-        await apiRequest(path, { method: 'DELETE' })
+        await apiRequest(invitePath, { method: 'DELETE' })
         setInvite(null)
+        setExpiresAt(null)
         setInviteNotice('Ссылка отозвана.')
       } else {
-        const result = await apiRequest<{ token: string; expires_at: string }>(path, { method: 'POST' })
+        const result = await apiRequest<{ token: string; expires_at: string }>(invitePath, { method: 'POST' })
         setInvite({ url: `${window.location.origin}/invite#${result.token}`, expires_at: result.expires_at })
+        setExpiresAt(result.expires_at)
       }
     } catch (reason) {
       setFormError(errorMessage(reason, 'Не удалось изменить приглашение.'))
@@ -150,7 +172,9 @@ export function TeamMembersModal({
           участников. Новые участники получают доступ ко всем артефактам и бэклогу.
         </p>
 
-        {role === 'owner' && <form className="team-add-form" onSubmit={handleAdd} noValidate>
+        {role === 'owner' && <section className="team-invite-section">
+          <h3>Добавить по почте</h3>
+          <form className="team-add-form" onSubmit={handleAdd} noValidate>
           <input
             ref={emailInputRef}
             name="email"
@@ -172,24 +196,25 @@ export function TeamMembersModal({
           <button type="submit" className="team-add-btn" disabled={atLimit || busy}>
             Добавить
           </button>
-        </form>}
+          </form>
+        </section>}
 
-        {role === 'owner' && <section aria-label="Приглашение по ссылке">
-          <div className="projects-actions">
-            <button type="button" className="text-button" disabled={atLimit || busy}
-              onClick={() => void configureInvite(false)}>Создать новую ссылку</button>
-            <button type="button" className="text-button" disabled={busy}
-              onClick={() => void configureInvite(true)}>Отозвать ссылку</button>
-          </div>
-          {invite && <>
-            <label>Ссылка действует до {new Date(invite.expires_at).toLocaleString('ru-RU')}
-              <input aria-label="Ссылка на приглашение" readOnly value={invite.url}
-                onFocus={event => event.currentTarget.select()} />
-            </label>
-            <button type="button" className="text-button" onClick={() => void navigator.clipboard.writeText(invite.url)
+        {role === 'owner' && <section className="team-invite-section">
+          <h3>Ссылка-приглашение</h3>
+          {expiresAt === undefined && <p role="status">Проверяем ссылку…</p>}
+          {expiresAt && <p>Действует до {new Date(expiresAt).toLocaleString('ru-RU')}.</p>}
+          {expiresAt && !invite && <p>Чтобы получить ссылку для копирования, создайте новую.</p>}
+          {invite && <input className="team-add-input" aria-label="Ссылка на приглашение" readOnly value={invite.url}
+            onFocus={event => event.currentTarget.select()} />}
+          <div className="project-action-row">
+            {invite && <button type="button" className="team-add-btn" onClick={() => void navigator.clipboard.writeText(invite.url)
               .then(() => setInviteNotice('Ссылка скопирована.'))
-              .catch(() => setInviteNotice('Скопируйте ссылку из поля.'))}>Скопировать</button>
-          </>}
+              .catch(() => setInviteNotice('Скопируйте ссылку из поля.'))}>Скопировать</button>}
+            {!invite && <button type="button" className="team-add-btn" disabled={atLimit || busy || expiresAt === undefined}
+              onClick={() => void configureInvite(false)}>{expiresAt ? 'Заменить ссылку' : 'Создать ссылку'}</button>}
+            {expiresAt && <button type="button" className="text-button" disabled={busy}
+              onClick={() => void configureInvite(true)}>Отозвать ссылку</button>}
+          </div>
           {inviteNotice && <p role="status">{inviteNotice}</p>}
         </section>}
 

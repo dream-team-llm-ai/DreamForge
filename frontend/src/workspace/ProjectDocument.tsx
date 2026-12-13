@@ -17,9 +17,19 @@ const fieldLabels: Record<string, string> = {
   level_3_no_need: 'Устранение потребности', funnel_levels: 'Уровни воронки', activities: 'Действия',
   specific: 'Конкретность', measurable: 'Измеримость', achievable: 'Достижимость',
   relevant: 'Актуальность', time_bound: 'Срок', evaluated: 'Оценка', reviewed: 'Пересмотр',
+  research_questions: 'Вопросы исследования', expected_results: 'Ожидаемые результаты',
+  methods: 'Методы', roles: 'Роли', name: 'Название', status: 'Статус', description: 'Описание',
+  stories: 'Пользовательские истории', success_criterion: 'Критерий успеха',
+  verification_method: 'Способ проверки', statement: 'Формулировка',
+  action: 'Действие', expected_outcome: 'Ожидаемый результат', priority: 'Приоритет',
 }
 
 const hiddenFields = new Set(['id', 'project_id', 'user_id', 'created_by', 'order', 'position'])
+const enumLabels: Record<string, Record<string, string>> = {
+  status: { draft: 'Черновик', active: 'Активен', completed: 'Завершён', todo: 'К выполнению', in_progress: 'В работе', done: 'Готово' },
+  verdict: { confirmed: 'Подтверждена', refuted: 'Опровергнута', inconclusive: 'Недостаточно данных', unverified: 'Не проверена' },
+  priority: { low: 'Низкий', medium: 'Средний', high: 'Высокий', critical: 'Критический' },
+}
 
 export function ProjectDocument({ value }: { value: unknown }) {
   if (value == null || value === '') return null
@@ -32,6 +42,7 @@ export function ProjectDocument({ value }: { value: unknown }) {
     !hiddenFields.has(key) && item != null && item !== '' && (!Array.isArray(item) || item.length > 0),
   )
   return entries.length ? <dl>{entries.map(([key, item]) =>
-    <div key={key}><dt>{fieldLabels[key] ?? key.replaceAll('_', ' ')}</dt><dd><ProjectDocument value={item} /></dd></div>,
+    <div key={key}><dt>{fieldLabels[key] ?? key.replaceAll('_', ' ')}</dt>
+      <dd><ProjectDocument value={typeof item === 'string' ? enumLabels[key]?.[item] ?? item : item} /></dd></div>,
   )}</dl> : null
 }

@@ -138,6 +138,7 @@ export function Canvas({ value: data, onChange, error, onFieldFocus }: {
     return (
       <section key={spec.key} className={`canvas-block ${spec.className}`} aria-label={spec.title}>
         <h2 className="canvas-block-title">{spec.title}</h2>
+        {items.length === 0 && <small className="canvas-block-hint">Пока пусто</small>}
         <p className="canvas-block-hint">{spec.hint}</p>
         {items.length > 0 && (
           <ul className="canvas-items">
