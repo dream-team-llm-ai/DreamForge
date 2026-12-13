@@ -14,10 +14,11 @@ import {
 } from 'react'
 import type { Profile } from '../api/account'
 import { backlogApi, type BacklogFilters } from '../api/backlog'
-import { ApiError, errorMessage } from '../api/client'
+import { ApiError, apiRequest, errorMessage } from '../api/client'
 import { projectApi, type Project } from '../api/projects'
 import type {
   AgentBriefOut,
+  ArtifactModule,
   AuthTokenResponse,
   BacklogItemCreate,
   BacklogItemOut,
@@ -41,7 +42,7 @@ import type {
 import type { Ikr as IkrValue, ResearchPlan, SmarterDraft } from '../api/artifacts'
 import type { Dialog, DraftOperation } from '../api/trainer'
 import type { ResearchSubtab } from './Research'
-import { hasMaterialChanges, type MaterialEditorDispatch, type MaterialEditorState } from './ResearchMaterials'
+import type { MaterialEditorDispatch, MaterialEditorState } from './ResearchMaterials'
 import type { SprintsSubtab } from './Sprints'
 import type { PromptId } from './Trainer'
 import type { Layout, LayoutAction, Panel, PanelId, StageId, ToolId } from './panels'
@@ -168,6 +169,7 @@ export interface WorkspaceActions {
   dropTab: (event: DragEvent, panel: PanelId, before?: ToolId) => void
   setTeamModalOpen: (open: boolean) => void
   updateProject: (next: { title?: string; description?: string }) => Promise<void>
+  restoreArtifactVersion: (module: ArtifactModule, version: number, expected: number) => Promise<void>
   setResearchTab: (tab: ResearchSubtab) => void
   setMaterialEditor: MaterialEditorDispatch
   saveMaterial: (id: string | null, payload: MaterialCreate & MaterialUpdate) => Promise<MaterialOut | undefined>
@@ -339,6 +341,7 @@ export function WorkspaceProvider({
 
   const trainer = useWorkspaceTrainer({
     projectId,
+    initialDraft: initialData.workspace.state.trainer_draft,
     authorName: profile.name,
     initialDialogs: initialData.dialogs,
     initialActiveDialog: initialData.activeDialog,
@@ -364,6 +367,10 @@ export function WorkspaceProvider({
     onDraftApplied: notifySaved,
   })
 
+  const [materialEditor, setMaterialEditor] = useState<MaterialEditorState>(() => {
+    const saved = initialData.workspace.state.material_draft
+    return { draft: saved?.draft ?? null, initial: saved?.initial ?? null, saving: false }
+  })
   const layoutSync = useWorkspaceSync({
     projectId,
     initialWorkspace: initialData.workspace,
@@ -376,10 +383,11 @@ export function WorkspaceProvider({
     activeDialogs: trainer.activeDialogs,
     persistedDialogIds: trainer.persistedDialogIds,
     activeSprintId: planning.activeSprintId,
+    trainerDraft: trainer.draft,
+    materialDraft: materialEditor.draft ? { draft: materialEditor.draft, initial: materialEditor.initial } : null,
     enqueue,
   })
 
-  const [materialEditor, setMaterialEditor] = useState<MaterialEditorState>({ draft: null, initial: null, saving: false })
   const materialEditorRef = useRef(materialEditor)
   materialEditorRef.current = materialEditor
   const [navigationError, setNavigationError] = useState('')
@@ -388,8 +396,7 @@ export function WorkspaceProvider({
   const hasPendingAutosaves = () => artifacts.hasUnsavedArtifacts() || planning.sprintEditor.hasUnsaved() ||
     planning.hasUnsavedReviews() || layoutSync.hasUnsaved()
   const hasUnsavedMaterial = () => {
-    const { draft, initial, saving } = materialEditorRef.current
-    return saving || hasMaterialChanges(draft, initial)
+    return materialEditorRef.current.saving
   }
   const hasUnsaved = () => hasPendingAutosaves() || hasUnsavedMaterial()
   const hasUnsavedRef = useRef(hasUnsaved)
@@ -406,7 +413,7 @@ export function WorkspaceProvider({
   }, [])
 
   async function flushAllEditors() {
-    if (hasUnsavedMaterial()) throw new Error('Сохраните или отмените правки в разделе «Материалы» перед выходом из проекта.')
+    if (hasUnsavedMaterial()) throw new Error('Дождитесь сохранения материала перед выходом из проекта.')
     do {
       const results = await Promise.allSettled([
         artifacts.flushArtifacts(),
@@ -597,6 +604,14 @@ export function WorkspaceProvider({
         dropTab: layoutState.dropTab,
         setTeamModalOpen,
         updateProject,
+        restoreArtifactVersion: async (module, version, expected) => {
+          await artifacts.flushArtifact(module)
+          await apiRequest(`/projects/${encodeURIComponent(projectId)}/artifacts/${module}/versions/${version}/restore`, {
+            method: 'POST', body: { expected_version: expected },
+          })
+          await artifacts.reloadArtifact(module)
+          void refreshOverview()
+        },
         setResearchTab: artifacts.setResearchTab,
         setMaterialEditor,
         saveMaterial: artifacts.saveMaterial,
@@ -640,11 +655,13 @@ export function WorkspaceProvider({
       trainerReviewTargetId,
       artifacts.analysisEditor,
       artifacts.canvasEditor,
+      artifacts.flushArtifact,
       artifacts.ikrEditor,
       artifacts.materials,
       materialEditor,
       artifacts.researchEditor,
       artifacts.researchTab,
+      artifacts.reloadArtifact,
       artifacts.saveMaterial,
       artifacts.setResearchTab,
       artifacts.smarterEditor,
@@ -662,6 +679,8 @@ export function WorkspaceProvider({
       planning,
       profile,
       project,
+      projectId,
+      refreshOverview,
       reorderBacklog,
       setTeamModalOpen,
       teamModalOpen,

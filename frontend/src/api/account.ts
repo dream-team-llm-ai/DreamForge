@@ -60,6 +60,30 @@ export const accountApi = {
     return updateSession('/auth/me/password', 'POST', body)
   },
 
+  requestPasswordReset(email: string, signal?: AbortSignal) {
+    return apiRequest<{ accepted: boolean }>('/auth/password-reset/request', {
+      method: 'POST', auth: false, body: { email }, signal,
+    })
+  },
+
+  resetPassword(body: { email: string; code: string; new_password: string }, signal?: AbortSignal) {
+    return apiRequest<{ updated: boolean }>('/auth/password-reset/confirm', {
+      method: 'POST', auth: false, body, signal,
+    })
+  },
+
+  requestEmailCode(change?: { email: string; current_password: string }) {
+    const action = change ? 'email-change' : 'email-verification'
+    return apiRequest<{ accepted: boolean }>(`/auth/me/${action}/request`, {
+      method: 'POST', body: change,
+    })
+  },
+
+  confirmEmailCode(code: string, change = false) {
+    const action = change ? 'email-change' : 'email-verification'
+    return updateSession(`/auth/me/${action}/confirm`, 'POST', { code })
+  },
+
   deleteAccount(body: { current_password: string }): Promise<void> {
     return apiRequest<void>('/auth/me', { method: 'DELETE', body })
   },

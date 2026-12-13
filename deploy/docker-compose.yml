@@ -38,6 +38,8 @@ services:
       - DATABASE_URL=sqlite+aiosqlite:////data/dreamforge.sqlite
       - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET (>=32 bytes)}
       - JWT_EXPIRE_HOURS=${JWT_EXPIRE_HOURS:-24}
+      - RESEND_API_KEY=${RESEND_API_KEY:-}
+      - RESEND_FROM_EMAIL=${RESEND_FROM_EMAIL:-}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://127.0.0.1,http://localhost}
       - LLM_TURN_DEADLINE_S=${LLM_TURN_DEADLINE_S:-60}
       - LLM_QUEUE_WAIT_CAP_S=${LLM_QUEUE_WAIT_CAP_S:-10.0}

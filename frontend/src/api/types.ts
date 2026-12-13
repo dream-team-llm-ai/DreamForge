@@ -75,6 +75,8 @@ export interface UserOut {
   username?: string | null
   avatar_url?: string | null
   is_admin?: boolean
+  email_verified?: boolean
+  email_codes_enabled?: boolean
 }
 
 export interface AuthTokenResponse {
@@ -182,12 +184,25 @@ export interface TheoryPosition {
   scroll_y: number
 }
 
+export interface MaterialDraftState {
+  id: string | null
+  title: string
+  kind: MaterialKind
+  status: MaterialStatus
+  conducted_at: string
+  plan_action_ref: string
+  content: string
+  updated_at?: string | null
+}
+
 export interface WorkspaceState {
   panels: WorkspacePanel[]
   active_panel_id: string | null
   maximized_panel_id: string | null
   sidebar_collapsed: boolean
   active_dialog_id: string | null
+  trainer_draft?: string | null
+  material_draft?: { draft: MaterialDraftState; initial: MaterialDraftState | null } | null
   theory_positions: Record<string, TheoryPosition>
   trainer_seen_tools: string[]
 }
@@ -377,6 +392,7 @@ export interface MaterialCreate {
 }
 
 export interface MaterialUpdate {
+  expected_updated_at?: string
   title?: string
   kind?: MaterialKind
   status?: MaterialStatus
@@ -397,6 +413,7 @@ export interface MaterialOut {
   created_by: string | null
   content: string
   created_at: string
+  updated_at?: string
 }
 
 // --- Backlog (92:842) ---

@@ -1,5 +1,7 @@
 """Сервисный слой управления проектами, онбордингом и вычисляемым обзором фаз."""
 
+from uuid import NAMESPACE_URL, uuid5
+
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -17,12 +19,20 @@ from app.schemas.project import (
     build_project_overview,
 )
 from app.schemas.sprint import compute_sprint_overview_status
+from app.seed import (
+    DEMO_MATERIAL_CONTENT,
+    DEMO_MATERIAL_TITLE,
+    DEMO_ONBOARDING,
+    DEMO_PROJECT_DESCRIPTION,
+    DEMO_PROJECT_TITLE,
+)
 from app.services.membership import get_accessible_project
 from app.storage.database import begin_immediate
 from app.storage.models import (
     Artifact,
     BacklogItem,
     Dialog,
+    Material,
     Project,
     ProjectMember,
     Sprint,
@@ -61,9 +71,16 @@ async def create_project(
     owner_id: str,
     payload: ProjectCreate,
     settings: Settings | None = None,
+    *,
+    demo: bool = False,
 ) -> ProjectOut:
     """Создаёт проект, запись owner в project_members и дефолтный общий чат."""
     async with begin_immediate(session_factory) as session:
+        demo_id = str(uuid5(NAMESPACE_URL, f"dreamforge:demo:{owner_id}")) if demo else None
+        if demo_id:
+            existing = await session.get(Project, demo_id)
+            if existing is not None and existing.owner_id == owner_id:
+                return to_project_out(existing)
         if settings is not None:
             current_projects = int(
                 (
@@ -83,6 +100,7 @@ async def create_project(
 
         now = utc_now()
         project = Project(
+            id=demo_id,
             owner_id=owner_id,
             title=payload.title,
             description=payload.description,
@@ -105,9 +123,37 @@ async def create_project(
             last_activity_at=now,
         )
         session.add(default_dialog)
+        if demo:
+            project.onboarding_json = dict(DEMO_ONBOARDING)
+            project.onboarding_completed = True
+            project.next_material_no = 2
+            session.add(
+                Material(
+                    project_id=project.id,
+                    code="M01",
+                    title=DEMO_MATERIAL_TITLE,
+                    content=DEMO_MATERIAL_CONTENT,
+                    kind="note",
+                    status="conducted",
+                    created_by=owner_id,
+                    conducted_at=now,
+                )
+            )
         await session.flush()
 
     return to_project_out(project)
+
+
+async def open_demo_project(
+    factory: async_sessionmaker[AsyncSession], owner_id: str, settings: Settings
+) -> ProjectOut:
+    return await create_project(
+        factory,
+        owner_id,
+        ProjectCreate(title=f"Демо · {DEMO_PROJECT_TITLE}", description=DEMO_PROJECT_DESCRIPTION),
+        settings,
+        demo=True,
+    )
 
 
 async def get_project(session: AsyncSession, project_id: str, owner_id: str) -> ProjectOut:

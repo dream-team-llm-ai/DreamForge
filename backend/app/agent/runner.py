@@ -134,14 +134,26 @@ def _build_safe_repair_message(error: AppError, ctx: ToolContext, active_field: 
     if isinstance(error, EvidenceQuoteMismatch):
         snippet = ctx.read_source_slices.get(error.source_id, "")[:180]
         if snippet.strip():
-            example = wrap_untrusted_data(
-                error.source_id, json.dumps(snippet, ensure_ascii=False), nonce=ctx.turn_nonce
+            # При повторном синтезе модель может испортить цитату из другого источника.
+            snippets = [
+                (code, text[:180])
+                for code, text in ctx.read_source_slices.items()
+                if code != error.source_id and code in error.cited_source_ids and text[:180].strip()
+            ][:5]
+            snippets.append((error.source_id, snippet))
+            examples = "\n".join(
+                wrap_untrusted_data(
+                    code, json.dumps(text, ensure_ascii=False), nonce=ctx.turn_nonce
+                )
+                for code, text in snippets
             )
             return (
-                "Для evidence_quotes скопируй непрерывный фрагмент строки JSON ниже дословно: "
-                "сохрани буквы, регистр, кавычки и тире. Верни полный JSON-объект AIEnvelope "
-                "с непустой строкой reply, исправленной evidence_quotes и запрошенным draft.\n"
-                f"{example}"
+                "Для evidence_quotes скопируй из текста нужного source_id короткую непрерывную "
+                "фразу дословно. Сохрани буквы, регистр, кавычки и тире. Не добавляй многоточие, "
+                "пунктуацию или другие слова. Проверь каждую цитату по её источнику. "
+                "Верни полный JSON-объект AIEnvelope с непустой строкой reply, "
+                "исправленной evidence_quotes и запрошенным draft.\n"
+                f"{examples}"
             )
     reason = error.details.get("reason") if error.details else None
     if reason == "draft_post_validation" or (active_field and reason == "invalid_patch_keys"):

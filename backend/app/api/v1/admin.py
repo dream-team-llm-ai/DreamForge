@@ -1,11 +1,11 @@
 """Закрытое API администратора для модерации и учёта расходов."""
 
-from datetime import datetime
+from datetime import UTC, datetime, time, timedelta, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import DbSessionDep, SessionFactoryDep, SettingsDep
@@ -13,7 +13,7 @@ from app.core.errors import COMMON_ERROR_RESPONSES, AppError
 from app.core.security import CurrentUserDep
 from app.services.accounts import erase_account
 from app.storage.database import begin_immediate
-from app.storage.models import AgentRun, ModerationEvent, User, utc_now
+from app.storage.models import AgentRun, ModerationEvent, Project, User, utc_now
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"], responses=COMMON_ERROR_RESPONSES)
 
@@ -41,6 +41,27 @@ class AdminAccount(BaseModel):
     measured_turns: int
 
 
+class AdminDayUsage(BaseModel):
+    day: str
+    attempts: int = 0
+    new_requests: int = 0
+    retries: int = 0
+    model_requests: int = 0
+    errors: int = 0
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    measured_attempts: int = 0
+    avg_response_ms: float | None = None
+
+
+class AdminMetrics(BaseModel):
+    timezone: str = "Asia/Yekaterinburg"
+    retained_projects_created: int
+    retained_projects_total: int
+    days: list[AdminDayUsage]
+    errors_by_code: dict[str, int]
+
+
 class BanRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     until: datetime
@@ -50,6 +71,64 @@ class BanRequest(BaseModel):
 class AdminDeleteRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     reason: str = Field(min_length=3, max_length=300)
+
+
+@router.get("/metrics")
+async def admin_metrics(
+    _admin: AdminDep, session: DbSessionDep, days: Annotated[int, Query(ge=1, le=90)] = 14
+) -> AdminMetrics:
+    zone = timezone(timedelta(hours=5))
+    today = utc_now().astimezone(zone).date()
+    first = today - timedelta(days=days - 1)
+    start = datetime.combine(first, time.min, tzinfo=zone).astimezone(UTC)
+    counted = (
+        AgentRun.provider == "gigachat",
+        AgentRun.created_at >= start,
+        AgentRun.model_requests_cnt > 0,
+    )
+    day = func.date(AgentRun.created_at, "+5 hours")
+    failed = AgentRun.status == "failed"
+    rows = (
+        await session.execute(
+            select(
+                day.label("day"),
+                func.count().label("attempts"),
+                func.sum(case((AgentRun.attempt_no == 1, 1), else_=0)).label("new_requests"),
+                func.sum(case((AgentRun.attempt_no > 1, 1), else_=0)).label("retries"),
+                func.sum(AgentRun.model_requests_cnt).label("model_requests"),
+                func.sum(case((failed, 1), else_=0)).label("errors"),
+                func.sum(AgentRun.prompt_tokens).label("prompt_tokens"),
+                func.sum(AgentRun.completion_tokens).label("completion_tokens"),
+                func.count(AgentRun.prompt_tokens).label("measured_attempts"),
+                func.avg(case((AgentRun.total_duration_ms > 0, AgentRun.total_duration_ms))).label(
+                    "avg_response_ms"
+                ),
+            )
+            .where(*counted, AgentRun.status.in_(("succeeded", "failed")))
+            .group_by(day)
+        )
+    ).mappings()
+    by_day = {row["day"]: AdminDayUsage.model_validate(row) for row in rows}
+    error_rows = (
+        await session.execute(
+            select(func.coalesce(AgentRun.error_code, "UNKNOWN"), func.count())
+            .where(*counted, failed)
+            .group_by(AgentRun.error_code)
+        )
+    ).all()
+    return AdminMetrics(
+        retained_projects_created=(
+            await session.scalar(select(func.count(Project.id)).where(Project.created_at >= start))
+        )
+        or 0,
+        retained_projects_total=(await session.scalar(select(func.count(Project.id)))) or 0,
+        days=[
+            by_day.get(date_string, AdminDayUsage(day=date_string))
+            for i in range(days)
+            for date_string in [(first + timedelta(days=i)).isoformat()]
+        ],
+        errors_by_code={code: count for code, count in error_rows},
+    )
 
 
 @router.get("/users")

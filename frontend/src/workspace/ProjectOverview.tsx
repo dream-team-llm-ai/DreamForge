@@ -8,9 +8,10 @@ import {
   type Project,
 } from '../api/projects'
 import { errorMessage } from '../api/client'
-import type { ProjectMemberOut, ProjectOverviewOut, ProjectUpdate } from '../api/types'
+import type { ArtifactModule, ProjectMemberOut, ProjectOverviewOut, ProjectUpdate } from '../api/types'
 import { Field, PrimaryButton } from '../ui'
 import { Icon } from './Icon'
+import { ArtifactHistory } from './ArtifactHistory'
 import type { ToolId } from './panels'
 import './projectOverview.css'
 
@@ -22,15 +23,20 @@ type Props = {
   onOpen: (tool: ToolId) => void
   onOpenTrainer?: () => void
   onSave: (project: ProjectUpdate) => Promise<void>
+  onRestore?: (module: ArtifactModule, version: number, expected: number) => Promise<void>
 }
 
-export function ProjectOverview({ project, members, overview, onOpenTeam, onOpen, onOpenTrainer, onSave }: Props) {
+export function ProjectOverview({ project, members, overview, onOpenTeam, onOpen, onOpenTrainer, onSave, onRestore }: Props) {
   const [draft, setDraft] = useState<Project | null>(null)
   const [saving, setSaving] = useState(false)
   const [nameError, setNameError] = useState(false)
   const [saveError, setSaveError] = useState('')
+  const [historyOpen, setHistoryOpen] = useState(false)
 
   const stepCopy = getRecommendedStepCopy(overview)
+  const modules = overview.phases.flatMap(phase => phase.modules)
+  const completed = overview.phases.reduce((count, phase) => count + phase.done, 0)
+  const review = modules.filter(module => module.needs_review)
 
   function handleRecommendedAction() {
     if (stepCopy.isTrainer && onOpenTrainer) {
@@ -76,6 +82,20 @@ export function ProjectOverview({ project, members, overview, onOpenTeam, onOpen
             setDraft({ ...project })
           }} disabled={Boolean(draft)}>Редактировать</button>
       </header>
+      <div className="projects-actions">
+        {onRestore && <button className="overview-secondary" type="button" onClick={() => setHistoryOpen(true)}>История изменений</button>}
+        <a className="text-button" target="_blank" rel="noopener" href={`/projects/${encodeURIComponent(project.id)}/export`}>Экспорт проекта</a>
+      </div>
+      {historyOpen && onRestore && <ArtifactHistory projectId={project.id} onRestore={onRestore} onClose={() => setHistoryOpen(false)} />}
+      <section className="overview-team-strip" aria-label="Готовность проекта">
+        <div className="overview-team-info">
+          <strong>Готовность проекта</strong>
+          <span>Заполнено {completed} из {modules.length} разделов.</span>
+          {review.length
+            ? <span>Требуют проверки: {review.map(module => module.title).join(', ')}.</span>
+            : <span>Качество заполненных разделов проверяет команда.</span>}
+        </div>
+      </section>
       {draft && (
         <form className="overview-edit" onSubmit={save} noValidate aria-label="Редактирование проекта">
           <fieldset className="form-fieldset form-fieldset--stack" disabled={saving}>

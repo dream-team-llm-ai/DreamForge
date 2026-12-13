@@ -30,12 +30,27 @@
 
 	handle_errors 413 {
 		header @api Cache-Control "no-store"
+		header @api Content-Type "application/json; charset=utf-8"
 		respond @api `{"error":{"code":"PAYLOAD_TOO_LARGE","message":"Размер тела запроса превышает допустимый лимит","details":null}}` {err.status_code}
 	}
 
 	handle_errors {
-		header @api Cache-Control "no-store"
-		respond @api `{"error":{"code":"INTERNAL_ERROR","message":"API временно недоступен. Повторите запрос позже.","details":null}}` {err.status_code}
+		handle @api {
+			header Cache-Control "no-store"
+			header Content-Type "application/json; charset=utf-8"
+			respond `{"error":{"code":"INTERNAL_ERROR","message":"API временно недоступен. Повторите запрос позже.","details":null}}` {err.status_code}
+		}
+		handle {
+			root * /srv
+			header Cache-Control "no-store"
+			map {err.status_code} {error_page} {
+				404 /404.html
+				503 /503.html
+				default /500.html
+			}
+			rewrite * {error_page}
+			file_server
+		}
 	}
 
 	handle /assets/* {
@@ -45,13 +60,34 @@
 		file_server
 	}
 
-	handle {
+	@spa path_regexp spa ^/(login|register|faq|search|notifications|terms|privacy|consent|cookies|admin|invite|projects(/[^/]+(/(onboarding|export))?)?)?/?$
+	handle @spa {
 		root * /srv
-		@html path / /index.html
-		route {
-			try_files {path} /index.html
-			header @html Cache-Control "no-cache"
-		}
+		rewrite * /index.html
+		header Cache-Control "no-cache"
 		file_server
+	}
+
+	handle /index.html {
+		root * /srv
+		header Cache-Control "no-cache"
+		file_server
+	}
+
+	handle /error.css {
+		root * /srv
+		file_server
+	}
+
+	handle /500 {
+		error 500
+	}
+
+	handle /503 {
+		error 503
+	}
+
+	handle {
+		error 404
 	}
 }

@@ -6,6 +6,7 @@ import {
   formatMemberError,
 } from '../api/members'
 import type { ProjectMemberOut } from '../api/types'
+import { apiRequest, errorMessage } from '../api/client'
 import { IconButton } from './Icon'
 import './teamMembers.css'
 
@@ -13,6 +14,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 export function TeamMembersModal({
   open,
+  projectId,
   projectName,
   members,
   currentUserId,
@@ -21,6 +23,7 @@ export function TeamMembersModal({
   onClose,
 }: {
   open: boolean
+  projectId: string
   projectName: string
   members: ProjectMemberOut[]
   currentUserId: string
@@ -33,6 +36,8 @@ export function TeamMembersModal({
   const [email, setEmail] = useState('')
   const [formError, setFormError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [invite, setInvite] = useState<{ url: string; expires_at: string } | null>(null)
+  const [inviteNotice, setInviteNotice] = useState('')
   const role = members.find(member => member.user_id === currentUserId)?.role
 
   useEffect(() => {
@@ -49,6 +54,26 @@ export function TeamMembersModal({
   }, [open])
 
   const atLimit = members.length >= MAX_PROJECT_MEMBERS
+
+  async function configureInvite(revoke: boolean) {
+    if (busy) return
+    setBusy(true)
+    setFormError('')
+    setInviteNotice('')
+    try {
+      const path = `/projects/${encodeURIComponent(projectId)}/invite`
+      if (revoke) {
+        await apiRequest(path, { method: 'DELETE' })
+        setInvite(null)
+        setInviteNotice('Ссылка отозвана.')
+      } else {
+        const result = await apiRequest<{ token: string; expires_at: string }>(path, { method: 'POST' })
+        setInvite({ url: `${window.location.origin}/invite#${result.token}`, expires_at: result.expires_at })
+      }
+    } catch (reason) {
+      setFormError(errorMessage(reason, 'Не удалось изменить приглашение.'))
+    } finally { setBusy(false) }
+  }
 
   async function handleAdd(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -148,6 +173,25 @@ export function TeamMembersModal({
             Добавить
           </button>
         </form>}
+
+        {role === 'owner' && <section aria-label="Приглашение по ссылке">
+          <div className="projects-actions">
+            <button type="button" className="text-button" disabled={atLimit || busy}
+              onClick={() => void configureInvite(false)}>Создать новую ссылку</button>
+            <button type="button" className="text-button" disabled={busy}
+              onClick={() => void configureInvite(true)}>Отозвать ссылку</button>
+          </div>
+          {invite && <>
+            <label>Ссылка действует до {new Date(invite.expires_at).toLocaleString('ru-RU')}
+              <input aria-label="Ссылка на приглашение" readOnly value={invite.url}
+                onFocus={event => event.currentTarget.select()} />
+            </label>
+            <button type="button" className="text-button" onClick={() => void navigator.clipboard.writeText(invite.url)
+              .then(() => setInviteNotice('Ссылка скопирована.'))
+              .catch(() => setInviteNotice('Скопируйте ссылку из поля.'))}>Скопировать</button>
+          </>}
+          {inviteNotice && <p role="status">{inviteNotice}</p>}
+        </section>}
 
         {role === 'owner' && atLimit && (
           <p className="team-limit-notice" role="status">

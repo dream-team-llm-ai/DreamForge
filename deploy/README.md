@@ -35,7 +35,7 @@ GIGACHAT_SCOPE=GIGACHAT_API_PERS
 GIGACHAT_CA_HOST_PATH=/etc/ssl/certs/russian_trusted_root_ca.pem
 GIGACHAT_CA_BUNDLE=/etc/ssl/certs/russian_trusted_root_ca.pem
 
-# Задайте инвайт до публичного запуска. Allowlist проверяет домен, а подтверждения адреса по почте пока нет.
+# Задайте инвайт до публичного запуска. Allowlist проверяет домен адреса.
 REGISTRATION_INVITE_CODE=<секретный_код_команды>
 # REGISTRATION_ALLOWED_EMAIL_DOMAINS=urfu.ru,urfu.me
 # После регистрации доверенного аккаунта укажите его UUID из GET /api/v1/auth/me.
@@ -79,27 +79,34 @@ CA_HOST_PATH=$(grep -E '^GIGACHAT_CA_HOST_PATH=' "${ENV_FILE}" | tail -n1 | cut 
 CA_HOST_PATH="${CA_HOST_PATH:-/etc/ssl/certs/russian_trusted_root_ca.pem}"
 test -f "${CA_HOST_PATH}" || { echo "FAIL: не найден файл CA на хосте: ${CA_HOST_PATH}"; exit 1; }
 
-# 1. Зафиксируйте тег текущего рабочего образа backend и метаданные отката до пересборки
+# 1. Зафиксируйте образы текущих контейнеров и метаданные отката до пересборки
 BACKEND_TAG=$($COMPOSE config --images | grep -E '(^|[-_/])backend(:|$)' | head -n1)
-test -n "${BACKEND_TAG}"
-
-ROLLBACK_IMAGE=""
-if docker image inspect "${BACKEND_TAG}" >/dev/null 2>&1; then
-  ROLLBACK_IMAGE="dreamforge-backend:rollback-${TS}"
-  docker tag "${BACKEND_TAG}" "${ROLLBACK_IMAGE}"
+CADDY_TAG=$($COMPOSE config --images | grep -E '(^|[-_/])caddy(:|$)' | head -n1)
+test -n "${BACKEND_TAG}" && test -n "${CADDY_TAG}"
+BACKEND_CONTAINER=$($COMPOSE ps -q backend)
+CADDY_CONTAINER=$($COMPOSE ps -q caddy)
+ROLLBACK_BACKEND=""
+ROLLBACK_CADDY=""
+if [ -n "${BACKEND_CONTAINER}" ] || [ -n "${CADDY_CONTAINER}" ]; then
+  # Частично работающий стенд сначала приведите к известной совместимой версии.
+  test -n "${BACKEND_CONTAINER}" && test -n "${CADDY_CONTAINER}"
+  ROLLBACK_BACKEND="dreamforge-backend:rollback-${TS}"
+  ROLLBACK_CADDY="dreamforge-caddy:rollback-${TS}"
+  docker tag "$(docker inspect --format '{{.Image}}' "${BACKEND_CONTAINER}")" "${ROLLBACK_BACKEND}"
+  docker tag "$(docker inspect --format '{{.Image}}' "${CADDY_CONTAINER}")" "${ROLLBACK_CADDY}"
 fi
 
 ROLLBACK_META="${HOME}/.dreamforge-rollback.env"
 BACKUP_PATH="/data/dreamforge.backup-${TS}.sqlite"
 (
   umask 077
-  printf 'ENV_FILE=%q\nTS=%q\nBACKUP_PATH=%q\nBACKEND_TAG=%q\nROLLBACK_IMAGE=%q\n' \
-    "${ENV_FILE}" "${TS}" "${BACKUP_PATH}" "${BACKEND_TAG}" "${ROLLBACK_IMAGE}" > "${ROLLBACK_META}"
+  printf 'ENV_FILE=%q\nTS=%q\nBACKUP_PATH=%q\nBACKEND_TAG=%q\nCADDY_TAG=%q\nROLLBACK_BACKEND=%q\nROLLBACK_CADDY=%q\n' \
+    "${ENV_FILE}" "${TS}" "${BACKUP_PATH}" "${BACKEND_TAG}" "${CADDY_TAG}" \
+    "${ROLLBACK_BACKEND}" "${ROLLBACK_CADDY}" > "${ROLLBACK_META}"
 )
 
 # Caddyfile и статика SPA входят в один образ caddy.
 $COMPOSE build
-CADDY_TAG=$($COMPOSE config --images | grep -E '(^|[-_/])caddy(:|$)')
 CADDY_DOMAIN=$($COMPOSE config --format json caddy | python3 -c \
   'import json, sys; print(json.load(sys.stdin)["services"]["caddy"]["environment"]["DREAMFORGE_DOMAIN"])')
 docker run --rm --network none -e "DREAMFORGE_DOMAIN=${CADDY_DOMAIN}" "${CADDY_TAG}" \
@@ -130,9 +137,9 @@ $COMPOSE up --wait --wait-timeout 120
 $COMPOSE ps
 ```
 
-### Откат при сбое миграции
+### Откат при сбое миграции или релиза
 
-Если `alembic upgrade head` или `alembic check` завершились ошибкой, выполняйте откат в отдельной команде (метаданные берутся из `~/.dreamforge-rollback.env`, поэтому шаг не зависит от переменных прошлой оболочки и останавливается до запуска, если бэкап или прежний образ отсутствуют):
+Если миграция или приёмка релиза завершилась ошибкой, используйте метаданные `~/.dreamforge-rollback.env`. Для полного отката нужны резервная копия и оба прежних образа. Сначала остановите запись и сохраните отдельную копию текущей БД. Если после снимка уже поступили изменения, согласуйте их сохранение до восстановления. Сверяйте и переносите изменения через совместимый API после проверки на копии. Запросы на удаление аккаунтов повторно примените до открытия доступа. Если изменения нельзя перенести безопасно, сохраните текущую БД и подготовьте исправление поверх неё.
 
 ```bash
 set -euo pipefail
@@ -144,27 +151,36 @@ source "${ROLLBACK_META}"
 : "${ENV_FILE:?Отсутствует ENV_FILE в ${ROLLBACK_META}}"
 : "${BACKUP_PATH:?Отсутствует BACKUP_PATH в ${ROLLBACK_META}}"
 : "${BACKEND_TAG:?Отсутствует BACKEND_TAG в ${ROLLBACK_META}}"
-: "${ROLLBACK_IMAGE:?Нет прежнего образа backend для отката — остановка до запуска нового образа}"
+: "${CADDY_TAG:?Отсутствует CADDY_TAG в ${ROLLBACK_META}}"
+: "${ROLLBACK_BACKEND:?Нет прежнего образа backend}"
+: "${ROLLBACK_CADDY:?Нет прежнего образа Caddy и интерфейса}"
 
-docker image inspect "${ROLLBACK_IMAGE}" >/dev/null 2>&1
+docker image inspect "${ROLLBACK_BACKEND}" "${ROLLBACK_CADDY}" >/dev/null
 COMPOSE="docker compose --env-file ${ENV_FILE} -f deploy/docker-compose.yml"
 
 $COMPOSE stop backend
-docker tag "${ROLLBACK_IMAGE}" "${BACKEND_TAG}"
-$COMPOSE run --rm --no-deps -e BACKUP_PATH="${BACKUP_PATH}" backend python -c "
+BEFORE_RESTORE="/data/dreamforge.before-restore-$(date -u +%Y%m%dT%H%M%SZ).sqlite"
+$COMPOSE run --rm --no-deps -e BACKUP_PATH="${BACKUP_PATH}" -e BEFORE_RESTORE="${BEFORE_RESTORE}" backend python -c "
 import os, sqlite3
 b, d = os.environ['BACKUP_PATH'], '/data/dreamforge.sqlite'
 assert os.path.isfile(b) and os.path.getsize(b) > 0, f'Бэкап не найден или пуст: {b}'
-src = sqlite3.connect(f'file:{b}?mode=ro', uri=True)
-assert src.execute('PRAGMA quick_check').fetchall() == [('ok',)], f'Бэкап повреждён: {b}'
-dst = sqlite3.connect(d)
-src.backup(dst)
-dst.close()
-src.close()
+assert not os.path.exists(os.environ['BEFORE_RESTORE']), 'Копия перед откатом уже существует'
+with sqlite3.connect(f'file:{b}?mode=ro', uri=True) as src:
+    assert src.execute('PRAGMA quick_check').fetchall() == [('ok',)], f'Бэкап повреждён: {b}'
+    assert not src.execute('PRAGMA foreign_key_check').fetchall(), 'Нарушены внешние ключи'
+    with sqlite3.connect(d) as dst:
+        with sqlite3.connect(os.environ['BEFORE_RESTORE']) as before:
+            dst.backup(before)
+        src.backup(dst)
 "
-$COMPOSE up --no-build --wait --wait-timeout 120 backend
+printf 'Копия данных перед откатом: %s\n' "${BEFORE_RESTORE}"
+docker tag "${ROLLBACK_BACKEND}" "${BACKEND_TAG}"
+docker tag "${ROLLBACK_CADDY}" "${CADDY_TAG}"
+$COMPOSE up --no-build --force-recreate --wait --wait-timeout 120 backend caddy
 $COMPOSE ps
 ```
+
+Для приёмки войдите в контрольный аккаунт через Caddy, откройте существующий проект и проверьте, что загружена версия интерфейса из восстановленного образа. Репетируйте на отдельных контейнерах и томах Compose с тестовыми данными.
 
 ### Опционально: демо-данные только на тестовом стенде
 
@@ -173,6 +189,12 @@ $COMPOSE ps
 ```bash
 docker compose --env-file /etc/dreamforge/test.env -f deploy/docker-compose.yml -p dreamforge-test exec -T backend python -m app.seed
 ```
+
+### Подтверждение почты и восстановление доступа
+
+Подтвердите домен отправителя в Resend, добавив записи из раздела Domains в DNS. Внешний файл конфигурации Compose должен содержать `RESEND_FROM_EMAIL` с адресом в подтверждённом домене и `RESEND_API_KEY` с ключом для отправки. После `alembic upgrade head` и пересоздания backend проверьте получение кода на тестовые адреса Яндекс Почты, Mail.ru и Gmail.
+
+Действующие аккаунты подтверждают адрес на вкладке «Почта» в настройках. Восстановление доступно только по подтверждённому адресу. Код действует 10 минут, выдерживает пять попыток проверки и расходуется при успехе. Новый запрос доступен через 90 секунд. После восстановления прежние токены входа прекращают действовать, срок и причина блокировки сохраняются.
 
 ## 3. Верификация после деплоя
 
@@ -199,7 +221,7 @@ curl -sS -o /dev/null -w "%{http_code}\n" "https://${DOMAIN}/assets/missing-chec
 # 4. Отсутствующий API-маршрут должен возвращать JSON 404 от FastAPI
 curl -i -sS "https://${DOMAIN}/api/v1/missing"
 
-# 5. /docs, /redoc и /openapi.json отключены при LLM_ENV=prod (внутри контейнера backend -> 404; Caddy отдаёт SPA HTML, а не OpenAPI JSON)
+# 5. /docs, /redoc и /openapi.json возвращают 404 при LLM_ENV=prod
 for p in /docs /redoc /openapi.json; do
   $COMPOSE exec -T backend python -c "import urllib.request, urllib.error;
 try:
