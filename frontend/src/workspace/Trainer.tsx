@@ -24,7 +24,12 @@ import { PrimaryButton } from '../ui'
 import { Icon, IconButton } from './Icon'
 import './trainer.css'
 
-const promptIcons = ['prompt-idea', 'prompt-route', 'prompt-search', 'prompt-method']
+const PROMPT_ICONS: Record<PromptId, string> = {
+  idea: 'prompt-idea',
+  route: 'prompt-route',
+  search: 'prompt-search',
+  method: 'prompt-method',
+}
 export type PromptId = typeof starterPrompts[number]['id']
 
 const TARGET_KIND_LABELS: Record<DraftTargetKind, string> = {
@@ -60,6 +65,8 @@ type TrainerProps = {
   activeField?: string | null
   reviewTargetId?: string | null
   reviews?: TeamReviewOut[]
+  needsIdeaHelp?: boolean
+  onOpenOverview?: () => void
   onClearField?: () => void
   onDraft: (value: string) => void
   onMaterialIds: (ids: string[]) => void
@@ -137,6 +144,22 @@ export function failedAnalysisRequest(messages: Message[], index: number): Messa
   if (/без\s+черновика|не\s+(?:созда|состав|дела|нужен)/iu.test(request.text)) return undefined
   return /проанализир|(?:провед|сдела|состав|подготов|сформир|собер)[\p{L}]*\s+(?:[\p{L}]+\s+){0,3}(?:анализ|вывод|итог)/iu.test(request.text)
     ? request : undefined
+}
+
+export function latestResearchAnalysisFallback(
+  messages: Message[],
+  index: number,
+): { request?: Message } | undefined {
+  const answer = messages[index]
+  if (answer?.role !== 'trainer' || answer.mode !== 'research_analysis' || answer.draft) return undefined
+  if (messages.slice(index + 1).some(item => item.role === 'trainer')) return undefined
+  const previous = messages.slice(0, index)
+  const direct = messages[index - 1]?.role === 'user' ? messages[index - 1] : undefined
+  const request =
+    direct ??
+    [...previous].reverse().find(item => item.role === 'user' && item.mode === 'research_analysis') ??
+    [...previous].reverse().find(item => item.role === 'user')
+  return { request }
 }
 
 function renderPatchSummary(draft: DraftOut, reviews: TeamReviewOut[]) {
@@ -374,6 +397,8 @@ export function Trainer({
   activeField,
   reviewTargetId,
   reviews = [],
+  needsIdeaHelp = false,
+  onOpenOverview,
   onClearField,
   onDraft,
   onMaterialIds,
@@ -387,6 +412,12 @@ export function Trainer({
   const availableMaterials = materials.filter(item => !materialIds.includes(item.code))
   const modeLabel = TRAINER_MODE_LABELS[mode]
   const end = useRef<HTMLDivElement>(null)
+  const orderedPrompts = needsIdeaHelp
+    ? [
+        ...starterPrompts.filter(prompt => prompt.id === 'search'),
+        ...starterPrompts.filter(prompt => prompt.id !== 'search'),
+      ]
+    : starterPrompts
 
   function sendQuickReply(text: string, index: number) {
     onSend(text, undefined, quickReplySourceIds(dialog?.messages ?? [], index, mode, materials))
@@ -398,8 +429,18 @@ export function Trainer({
 
   return (
     <div className={mode !== 'general' ? 'trainer trainer--context' : 'trainer'}>
-      <div className="trainer-conversation-title" role="status">
-        {dialog ? `Диалог: ${dialog.title}` : 'Новый диалог'}
+      <div className="trainer-conversation-bar" role="status">
+        {dialog?.messages.length ? (
+          <span className="trainer-conversation-active">
+            <span className="trainer-conversation-dot" aria-hidden="true" />
+            <span>Диалог: {dialog.title}</span>
+          </span>
+        ) : (
+          <>
+            <span className="trainer-new-dialog-pill">Новый диалог</span>
+            <span className="trainer-conversation-hint">Сохранится после отправки</span>
+          </>
+        )}
       </div>
       {dialog?.messages.length ? (
         <div className="trainer-messages" role="log" aria-label="Диалог с ИИ-тренером">
@@ -420,7 +461,12 @@ export function Trainer({
 
                 {message.role === 'trainer' && Boolean(message.agent_steps?.length) && (
                   <details className="trainer-steps">
-                    <summary>Шаги агента ({message.agent_steps?.length})</summary>
+                    <summary>
+                      <svg className="trainer-steps-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M4 6L8 10L12 6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                      <span>Шаги агента ({message.agent_steps?.length})</span>
+                    </summary>
                     <ul className="trainer-steps-list">
                       {message.agent_steps?.map(step => (
                         <li key={`${step.seq}-${step.type}`} className="trainer-step-item">
@@ -490,13 +536,18 @@ export function Trainer({
 
                 {(() => {
                   if (mode !== 'research_analysis') return null
-                  const request = failedAnalysisRequest(dialog.messages, index)
-                  if (!request) return null
+                  const fallback = latestResearchAnalysisFallback(dialog.messages, index)
+                  if (!fallback) return null
+                  const { request } = fallback
                   return <div className="trainer-recovery">
-                    <p>Применимый вывод не подготовлен. Можно повторить запрос или ввести вывод вручную.</p>
+                    <p>Черновик вывода не сформирован. Можно повторить анализ или ввести вывод вручную.</p>
                     <div className="project-action-row">
-                      <button type="button" className="text-button" disabled={busy}
-                        onClick={() => onSend(request.text, undefined, request.material_ids ?? [], true)}>Повторить</button>
+                      {request && (
+                        <button type="button" className="text-button" disabled={busy}
+                          onClick={() => onSend(request.text, undefined, request.material_ids ?? [], true)}>
+                          Повторить анализ
+                        </button>
+                      )}
                       <button type="button" className="text-button" onClick={onManualFinding}>Ввести вывод вручную</button>
                     </div>
                   </div>
@@ -563,23 +614,37 @@ export function Trainer({
             <p>Я помогу пройти путь от идеи до планирования разработки.</p>
             <p className="trainer-question">С чего хотите начать?</p>
             <div className="trainer-prompts">
-              {starterPrompts.map((prompt, index) => (
-                <button
-                  type="button"
-                  key={prompt.id}
-                  onClick={() => onSend(prompt.title, prompt.id)}
-                  disabled={busy}
-                >
-                  <span className="trainer-prompt-icon">
-                    <Icon name={promptIcons[index]} />
-                  </span>
-                  <span>
-                    <strong>{prompt.title}</strong>
-                    <small>{prompt.description}</small>
-                  </span>
-                </button>
-              ))}
+              {orderedPrompts.map(prompt => {
+                const featured = needsIdeaHelp && prompt.id === 'search'
+                return (
+                  <button
+                    type="button"
+                    key={prompt.id}
+                    className={featured ? 'trainer-prompt--featured' : undefined}
+                    onClick={() => onSend(prompt.title, prompt.id)}
+                    disabled={busy}
+                  >
+                    <span className="trainer-prompt-icon">
+                      <Icon name={PROMPT_ICONS[prompt.id]} />
+                    </span>
+                    <span>
+                      {featured && <span className="trainer-prompt-badge">Рекомендуемый шаг</span>}
+                      <strong>{prompt.title}</strong>
+                      <small>{prompt.description}</small>
+                    </span>
+                  </button>
+                )
+              })}
             </div>
+            {needsIdeaHelp && onOpenOverview && (
+              <button
+                type="button"
+                className="trainer-overview-btn"
+                onClick={onOpenOverview}
+              >
+                Перейти к обзору проекта
+              </button>
+            )}
           </div>
         </div>
       )}

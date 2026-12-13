@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import type { FunnelLevel, Ikr as IkrValue } from '../api/artifacts'
 import { IconButton } from './Icon'
 import './artifact.css'
@@ -12,13 +12,15 @@ const fields = [
 const funnelTransfer = 'application/x-dreamforge-funnel'
 const ikrLevelFields = ['level_1_self_service', 'level_2_no_system', 'level_3_no_need'] as const
 
-export function Ikr({ value, onChange, error, onFieldFocus }: {
+export function Ikr({ value, onChange, error, onFieldFocus, decisionTrail }: {
   value: IkrValue
   onFieldFocus?: (field: string) => void
   onChange: (value: IkrValue) => void
   error: string
+  decisionTrail?: ReactNode
 }) {
   const [dragged, setDragged] = useState<string | null>(null)
+  const pendingFunnelId = useRef<string | null>(null)
 
   function updateFunnel(funnel: FunnelLevel[]) {
     onChange({ ...value, funnel: funnel.map((row, index) => ({ ...row, order: index + 1 })) })
@@ -35,13 +37,17 @@ export function Ikr({ value, onChange, error, onFieldFocus }: {
   return (
     <div className="artifact ikr">
       <h1>Идеальный конечный результат</h1>
-      <section className="ikr-levels" aria-labelledby="ikr-levels">
-        <h2 id="ikr-levels">Три уровня ИКР</h2>
+      {decisionTrail}
+      <section className="ikr-levels ikr-step-card" aria-labelledby="ikr-levels">
+        <div className="ikr-step-header">
+          <span className="ikr-step-badge">Шаг 1</span>
+          <h2 id="ikr-levels">Три уровня ИКР</h2>
+        </div>
         <div className="ikr-fields">
           {fields.map(([title, placeholder], index) => (
             <label key={title}>
               <span className="ikr-field-label"><span aria-hidden="true">{index + 1}</span>{title}</span>
-              {index === 0 && <small>Например, система сама напоминает команде о ближайшей встрече.</small>}
+              {index === 0 && <small className="ikr-example">Пример заполнения: система сама напоминает команде о ближайшей встрече.</small>}
               <textarea className="artifact-textarea" placeholder={placeholder} value={value.levels[index]} maxLength={4000}
                 onFocus={() => onFieldFocus?.(ikrLevelFields[index])}
                 onChange={event => {
@@ -53,11 +59,15 @@ export function Ikr({ value, onChange, error, onFieldFocus }: {
           ))}
         </div>
       </section>
-      <section className="ikr-funnel" aria-labelledby="ikr-funnel">
+      <section className="ikr-funnel ikr-step-card" aria-labelledby="ikr-funnel">
         <header>
-          <h2 id="ikr-funnel">Воронка ИКР</h2>
+          <div className="ikr-step-header">
+            <span className="ikr-step-badge">Шаг 2</span>
+            <h2 id="ikr-funnel">Воронка ИКР</h2>
+          </div>
           <button type="button" className="text-button" disabled={value.funnel.length >= 20} onClick={() => {
             const level = { id: crypto.randomUUID(), text: '' }
+            pendingFunnelId.current = level.id
             updateFunnel([...value.funnel, level])
           }}>Добавить уровень</button>
         </header>
@@ -84,6 +94,12 @@ export function Ikr({ value, onChange, error, onFieldFocus }: {
                 setDragged(level.id)
               }} onDragEnd={() => setDragged(null)}>{index + 1}</span>
               <input aria-label={`Уровень воронки ${index + 1}`} placeholder="Опишите уровень" maxLength={2000} value={level.text}
+                ref={element => {
+                  if (element && pendingFunnelId.current === level.id) {
+                    pendingFunnelId.current = null
+                    element.focus()
+                  }
+                }}
                 onFocus={() => onFieldFocus?.('funnel_levels')}
                 aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
                 onChange={event => onChange({ ...value, funnel: value.funnel.map(row => row.id === level.id

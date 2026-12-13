@@ -293,6 +293,117 @@ test('projects: PATCH маппит name -> title, опускает undefined/nul
   assert.equal(projectsMod.OVERVIEW_STATUS_LABELS.done, 'Готово')
 })
 
+test('projects + ProjectOverview: review_trigger формирует серверную причину, приоритет Canvas, нейтральный фолбэк и чистое состояние без needs_review', async () => {
+  const { ProjectOverview } = await load('workspace/ProjectOverview.tsx')
+  const project = {
+    id: 'p-review',
+    title: 'Проект',
+    description: '',
+    onboarding_completed: true,
+    onboarding: { idea_summary: 'Идея', needs_idea_help: false, team_info: '', experience_level: '' },
+    backlog_version: 0,
+    created_at: '2026-12-10T10:00:00Z',
+    updated_at: '2026-12-10T10:00:00Z',
+  }
+  const makeOverview = (designModules, researchModules = [
+    { key: 'ikr', title: 'ИКР', status: 'done', needs_review: false, review_trigger: null },
+    { key: 'research_plan', title: 'План исследования', status: 'done', needs_review: false, review_trigger: null },
+  ]) => ({
+    project_id: project.id,
+    title: project.title,
+    onboarding_completed: true,
+    recommended_step: 'Заполнить Lean Canvas',
+    current_stage: 'canvas',
+    project_status: 'in_progress',
+    phases: [
+      { key: 'research', title: 'Исследование', done: 2, total: 2, modules: researchModules },
+      { key: 'design', title: 'Проектирование', done: 1, total: 3, modules: designModules },
+    ],
+  })
+
+  // 1. Нет needs_review -> alert === null, спокойное сообщение, нет review-класса и кнопки «Пересмотреть ...».
+  const cleanOverview = makeOverview([
+    { key: 'smarter', title: 'SMARTER', status: 'done', needs_review: false, review_trigger: null },
+    { key: 'canvas', title: 'Lean Canvas', status: 'done', needs_review: false, review_trigger: null },
+    { key: 'story_map', title: 'User Story Map', status: 'not_started', needs_review: false, review_trigger: null },
+  ])
+  assert.equal(projectsMod.getOverviewReviewAlert(cleanOverview), null)
+  const cleanHtml = renderToStaticMarkup(createElement(ProjectOverview, {
+    project,
+    members: [],
+    overview: cleanOverview,
+    onOpenTeam: () => {},
+    onOpen: () => {},
+    onSave: async () => {},
+  }))
+  assert.match(cleanHtml, /Качество заполненных разделов проверяет команда\./)
+  assert.doesNotMatch(cleanHtml, /overview-team-strip--review/)
+  assert.doesNotMatch(cleanHtml, /Пересмотреть /)
+
+  // 2. smarter и canvas оба требуют пересмотра -> приоритет у canvas + точная причина research_analysis.
+  const canvasPriorityOverview = makeOverview([
+    { key: 'smarter', title: 'SMARTER', status: 'done', needs_review: true, review_trigger: 'research_analysis' },
+    { key: 'canvas', title: 'Lean Canvas', status: 'in_progress', needs_review: true, review_trigger: 'research_analysis' },
+    { key: 'story_map', title: 'User Story Map', status: 'not_started', needs_review: false, review_trigger: null },
+  ])
+  const canvasAlert = projectsMod.getOverviewReviewAlert(canvasPriorityOverview)
+  assert.deepEqual(canvasAlert, {
+    targetKey: 'canvas',
+    targetTitle: 'Lean Canvas',
+    triggerKey: 'research_analysis',
+    triggerTitle: 'Анализ исследования',
+    toolId: 'canvas',
+    reason: 'Раздел «Анализ исследования» обновился позже «Lean Canvas» — стоит сверить выводы и блоки Canvas.',
+    actionLabel: 'Пересмотреть Lean Canvas',
+  })
+  const canvasHtml = renderToStaticMarkup(createElement(ProjectOverview, {
+    project,
+    members: [],
+    overview: canvasPriorityOverview,
+    onOpenTeam: () => {},
+    onOpen: () => {},
+    onSave: async () => {},
+  }))
+  assert.match(canvasHtml, /overview-team-strip--review/)
+  assert.match(canvasHtml, /Раздел «Анализ исследования» обновился позже «Lean Canvas» — стоит сверить выводы и блоки Canvas\./)
+  assert.equal((canvasHtml.match(/class="overview-secondary overview-review-action"/g) ?? []).length, 1)
+  assert.match(canvasHtml, />Пересмотреть Lean Canvas</)
+
+  // 3. canvas с review_trigger: 'research_plan'.
+  const planTriggerAlert = projectsMod.getOverviewReviewAlert(makeOverview([
+    { key: 'canvas', title: 'Lean Canvas', status: 'in_progress', needs_review: true, review_trigger: 'research_plan' },
+  ]))
+  assert.equal(
+    planTriggerAlert?.reason,
+    'Раздел «План исследования» обновился позже «Lean Canvas» — стоит сверить блоки Canvas.',
+  )
+
+  // 4. Только story_map с review_trigger: 'canvas'.
+  const storyAlert = projectsMod.getOverviewReviewAlert(makeOverview([
+    { key: 'smarter', title: 'SMARTER', status: 'done', needs_review: false, review_trigger: null },
+    { key: 'canvas', title: 'Lean Canvas', status: 'done', needs_review: false, review_trigger: null },
+    { key: 'story_map', title: 'User Story Map', status: 'in_progress', needs_review: true, review_trigger: 'canvas' },
+  ]))
+  assert.equal(storyAlert?.toolId, 'stories')
+  assert.equal(storyAlert?.actionLabel, 'Пересмотреть User Story Map')
+  assert.equal(
+    storyAlert?.reason,
+    'Раздел «Lean Canvas» обновился позже «User Story Map» — проверьте актуальность раздела.',
+  )
+
+  // 5. Отсутствующий / null / неизвестный / самоссылающийся триггер -> нейтральный фолбэк.
+  for (const badTrigger of [undefined, null, 'unknown_module', 'canvas']) {
+    const fallbackAlert = projectsMod.getOverviewReviewAlert(makeOverview([
+      { key: 'canvas', title: 'Lean Canvas', status: 'done', needs_review: true, review_trigger: badTrigger },
+    ]))
+    assert.equal(
+      fallbackAlert?.reason,
+      'Обновился один из предыдущих этапов — проверьте актуальность раздела.',
+    )
+    assert.equal(fallbackAlert?.actionLabel, 'Пересмотреть Lean Canvas')
+  }
+})
+
 test('artifacts: version 0 с {} нормализуется без PUT, SMARTER шлёт time_bound, ResearchPlan round-trip', async () => {
   clientMod.setAccessToken('jwt-art')
 
@@ -1148,6 +1259,47 @@ test('trainer: предлагает повтор и ручной вывод по
   assert.match(html, /Диалог: Анализ M01/)
   assert.match(html, /Повторить/)
   assert.match(html, /Ввести вывод вручную/)
+})
+
+test('trainer: в research_analysis всегда показывает повтор и ручной ввод под последним ответом без draft', async () => {
+  const { Trainer, latestResearchAnalysisFallback } = await load('workspace/Trainer.tsx')
+  const { trainerTurnPayload } = await load('workspace/hooks/useWorkspaceTrainer.ts')
+  const request1 = { id: 'u1', role: 'user', mode: 'research_analysis', text: 'Что можно извлечь из M01?', material_ids: ['M01'] }
+  const answer1 = { id: 'a1', role: 'trainer', mode: 'research_analysis', text: 'Вывод по M01 уже сохранён в анализе исследований.', draft: null }
+
+  assert.deepEqual(latestResearchAnalysisFallback([request1, answer1], 1), { request: request1 })
+  assert.equal(latestResearchAnalysisFallback([request1, { ...answer1, draft: { id: 'd1' } }], 1), undefined)
+
+  const request2 = { id: 'u2', role: 'user', mode: 'research_analysis', text: 'Обнови синтез', material_ids: ['M02'] }
+  const answer2 = { id: 'a2', role: 'trainer', mode: 'research_analysis', text: 'Черновик сформирован.', draft: { id: 'd2' } }
+  assert.equal(latestResearchAnalysisFallback([request1, answer1, request2, answer2], 1), undefined)
+  assert.equal(latestResearchAnalysisFallback([request1, answer1, request2, answer2], 3), undefined)
+
+  const html = renderToStaticMarkup(createElement(Trainer, {
+    dialog: { id: 'd1', title: 'Анализ M01', messages: [request1, answer1] },
+    draft: '', materialIds: [], materials: [], draftErrors: {}, draftOperations: new Map(),
+    busy: false, mode: 'research_analysis',
+  }))
+  assert.match(html, /Повторить анализ/)
+  assert.match(html, /Ввести вывод вручную/)
+
+  const orphanAnswerHtml = renderToStaticMarkup(createElement(Trainer, {
+    dialog: { id: 'd1', title: 'Без user', messages: [answer1] },
+    draft: '', materialIds: [], materials: [], draftErrors: {}, draftOperations: new Map(),
+    busy: false, mode: 'research_analysis',
+  }))
+  assert.doesNotMatch(orphanAnswerHtml, /Повторить анализ/)
+  assert.match(orphanAnswerHtml, /Ввести вывод вручную/)
+
+  const otherModeHtml = renderToStaticMarkup(createElement(Trainer, {
+    dialog: { id: 'd1', title: 'Общий', messages: [{ ...request1, mode: 'general' }, { ...answer1, mode: 'general' }] },
+    draft: '', materialIds: [], materials: [], draftErrors: {}, draftOperations: new Map(),
+    busy: false, mode: 'general',
+  }))
+  assert.doesNotMatch(otherModeHtml, /Ввести вывод вручную/)
+
+  const retryPayload = trainerTurnPayload('d1', request1.text, 'research_analysis', null, { sprint: null, team_review: null }, ['M02'], request1.material_ids, true)
+  assert.deepEqual(retryPayload.payload.material_ids, ['M01'])
 })
 
 test('research: текст отслеживается до сохранения, анализ доступен с карточки проведённого материала', async () => {

@@ -406,6 +406,7 @@ class GigaChatProvider:
 
         return httpx.AsyncClient(
             transport=resolved_transport,
+            trust_env=False,
             timeout=httpx.Timeout(
                 connect=10.0,
                 read=float(settings.llm_turn_deadline_s),

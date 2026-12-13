@@ -311,6 +311,44 @@ def _slice_current_artifact_for_prompt(
     return data
 
 
+def _count_consecutive_smarter_turns(history: Sequence[Mapping[str, Any]]) -> int:
+    """Считает подряд идущие завершённые ходы smarter в хвосте history текущего диалога."""
+    turns = 0
+    for item in reversed(history[-_MAX_HISTORY_MESSAGES:]):
+        mode_tag = item.get("mode")
+        if isinstance(mode_tag, str) and mode_tag and mode_tag != "smarter":
+            break
+        if str(item.get("role", "")).strip().lower() == "assistant":
+            turns += 1
+    return turns
+
+
+def _smarter_ladder_step_hint(turns: int) -> str:
+    """Формирует явную серверную подсказку ступени лестницы SMARTER."""
+    if turns <= 0:
+        return (
+            "1 (расплывчатая цель -> только 1 уточняющий вопрос, без намёка и примера, "
+            "draft: null; достаточный ответ -> сразу draft и questions: [])"
+        )
+    if turns == 1:
+        return (
+            "2 (повторная расплывчатая попытка -> 1 конкретный намёк по структуре критерия + "
+            "1 вопрос, без примера, draft: null; достаточный ответ -> сразу draft и questions: [])"
+        )
+    if turns == 2:
+        return (
+            "3 (третья расплывчатая попытка -> ОБЯЗАТЕЛЬНО приведи 1 короткий пример из "
+            "ДРУГОЙ предметной области, например запись в библиотеку или прокат велосипедов, "
+            "НЕ про текущий проект + 1 вопрос, draft: null; достаточный ответ -> сразу draft и "
+            "questions: [])"
+        )
+    return (
+        '4 (четвёртая подряд попытка -> ОБЯЗАТЕЛЬНО верни непустой draft со scope="field", '
+        "в reply явно напиши «вариант для обсуждения» для предложенных чисел/сроков "
+        "и объясни способ проверки)"
+    )
+
+
 def build_initial_messages(
     request: LLMRequest,
     *,
@@ -360,6 +398,17 @@ def build_initial_messages(
     prompt_artifact_data = _slice_current_artifact_for_prompt(
         request.mode, request.current_artifact_data
     )
+    smarter_sections: list[str] = []
+    if request.mode == "smarter":
+        smarter_turns = (
+            max(0, request.smarter_consecutive_turns)
+            if request.smarter_consecutive_turns is not None
+            else _count_consecutive_smarter_turns(request.history)
+        )
+        smarter_sections = [
+            f"smarter_consecutive_turns: {smarter_turns}",
+            f"smarter_ladder_step: {_smarter_ladder_step_hint(smarter_turns)}",
+        ]
 
     sections = [
         _CONTEXT_HEADER,
@@ -369,6 +418,7 @@ def build_initial_messages(
         f"requested_material_ids: {json.dumps(request.requested_material_ids, ensure_ascii=False)}",
         f"current_artifact_version: {request.current_artifact_version}",
         f"related_artifacts_summary: {summary_json}",
+        *smarter_sections,
         f"stage_instruction: {stage_instruction}",
         "",
         "project_title:",

@@ -27,29 +27,53 @@
 
 .artifact-textarea::placeholder { color: var(--muted); opacity: 1; }
 .artifact-textarea::-webkit-resizer { background: url('./icons/artifact-resize.svg') no-repeat right 2px bottom 2px; }
-.ikr-levels { display: grid; gap: 10px; padding-top: 9.9px; }
+.artifact.ikr { gap: 14px; }
+.ikr-step-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px 18px;
+}
+.ikr-step-header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ikr-step-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ikr-levels { display: grid; gap: 10px; }
 .ikr-fields { display: grid; gap: 10.8px; padding-top: 5.4px; }
 .ikr-fields label { display: grid; gap: 4.5px; }
 .ikr-field-label { display: flex; gap: 11.5px; font-size: 13.158px; font-weight: 500; line-height: 18.423px; }
 .ikr-field-label > span { flex: 0 0 11.5px; color: var(--workspace-muted); }
+.ikr-example { color: var(--muted); font-size: 12px; line-height: 16px; }
 .ikr-fields .artifact-textarea { height: 54px; }
-.ikr-funnel { display: grid; gap: 10px; padding-top: 18px; }
-.ikr-funnel header { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 28.8px; }
-.ikr-funnel ol { display: grid; justify-items: center; gap: 5.4px; margin: 0; padding: 0; list-style: none; }
+.ikr-funnel { display: grid; gap: 10px; }
+.ikr-funnel header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-height: 28.8px; }
+.ikr-funnel > p { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 18px; }
+.ikr-funnel ol { display: grid; justify-items: center; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .ikr-funnel li {
   display: flex;
   align-items: center;
   gap: 7px;
   min-width: min(100%, 170px);
   min-height: 36px;
-  padding: 0 16.4px 0 11.5px;
-  border-radius: 5px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f8fafc;
   color: #526985;
   font-size: 13.158px;
   font-weight: 500;
   opacity: 1;
   transform: translateY(0);
-  transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out), background-color var(--dur-fast) ease;
+  transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out), background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
 }
 
 @starting-style {
@@ -62,7 +86,8 @@
 .ikr-funnel li > span { min-width: 10px; margin-right: 7.8px; }
 .ikr-funnel li input { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--workspace-text); font-size: 12.825px; font-weight: 400; }
 .ikr-funnel li input::placeholder { color: var(--muted); opacity: 1; }
-.ikr-funnel li:hover { background: var(--workspace-strip); }
+.ikr-funnel li:hover,
+.ikr-funnel li.ikr-funnel-dragged { border-color: #c7d2fe; background: #eef2ff; }
 .ikr-funnel li > .workspace-icon-button {
   width: 20px;
   height: 20px;
@@ -93,6 +118,7 @@
 
 @container (max-width: 460px) {
   .artifact { padding: 14px 12px 16px; }
+  .ikr-step-card { padding: 14px; }
   .ikr-funnel li { width: 100% !important; min-width: 0; padding-inline: 10px; }
 }
 
@@ -101,11 +127,10 @@
 }
 
 @media (pointer: coarse) {
-  .trainer-context-prompts button { min-height: 40px; padding: 6px 12px; }
+  .trainer-context-prompts button { min-height: 44px; padding: 6px 12px; }
   .ikr-funnel li > .workspace-icon-button {
-    width: 38px;
-    height: 38px;
-    @media (max-width: 1023px) { width: 40px; height: 40px; }
+    width: 44px;
+    height: 44px;
   }
 }
 

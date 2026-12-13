@@ -141,6 +141,24 @@ _HOURS_LIMIT_RE = re.compile(
     r"(?:лимит|ёмкост[ьяи]|пределах|<=|до)[а-яё\s:=-]{0,20}(\d+(?:[.,]\d+)?)\s*(?:ч|час)",
     flags=re.IGNORECASE,
 )
+_SMARTER_READY_VARIANT_RE = re.compile(
+    r"(?:пока[жз]\w*|да(?:й|йте|ть)|предлож\w*|сдела\w*|напиш\w*|сформиру\w*)[^.!?\n]{0,40}\b(?:готов\w+\s+вариант\w*|готов\w+\s+формулировк\w*)"
+    r"|^\s*предлож[а-яё]*\s+(?:[smartef]|specific|measurable|achievable|relevant|time_bound|evaluate|reevaluate|конкретност\w*|измеримост\w*|достижимост\w*|значимост\w*|срок\w*|оценк\w*|пересмотр\w*)[.!?]*\s*$"
+    r"|^\s*(?:[smartef]|specific|measurable|achievable|relevant|time_bound|evaluate|reevaluate)[.!?]*\s*$",
+    flags=re.IGNORECASE,
+)
+_SMARTER_UNCERTAINTY_RE = re.compile(
+    r"не\s+зна[юем]|не\s+понима[юем]|затрудня[юе]|не\s+получа[её]тся|не\s+могу\s+придума",
+    flags=re.IGNORECASE,
+)
+_SMARTER_SUFFICIENT_METRIC_RE = re.compile(
+    r"\d+\s*(?:%|процент|мин|сек|ч\b|час|дн|нед|месяц|выпис|чел|респондент|студент|пользовател|участник|задач|кейс|сценари|подпис|раз\b|шт|балл|₽|руб)"
+    r"|\d+\s+из\s+\d+"
+    r"|(?:>=|<=|не\s+менее|не\s+ниже|не\s+более|не\s+выше|от|до)\s*\d+"
+    r"|\d{1,2}\s+(?:январ|феврал|март|апрел|ма[яй]|июн|июл|август|сентябр|октябр|ноябр|декабр)"
+    r"|20\d{2}-\d{2}-\d{2}",
+    flags=re.IGNORECASE,
+)
 
 
 @dataclass(slots=True)
@@ -153,6 +171,8 @@ class _ParsedWireContext:
     available_materials: list[MaterialCatalogItem] = field(default_factory=list)
     current_artifact_data: dict[str, Any] = field(default_factory=dict)
     project_title: str = ""
+    smarter_consecutive_turns: int | None = None
+    history: list[tuple[str, str]] = field(default_factory=list)
     loaded_texts: dict[str, str] = field(default_factory=dict)
     get_materials_attempted: bool = False
     list_backlog_attempted: bool = False
@@ -218,6 +238,10 @@ def _parse_wire_context(request: ChatCompletionRequest) -> _ParsedWireContext:
                             ]
                     except json.JSONDecodeError:
                         pass
+                elif line.startswith("smarter_consecutive_turns: "):
+                    raw_turns = line[len("smarter_consecutive_turns: ") :].strip()
+                    if raw_turns.isdigit():
+                        ctx.smarter_consecutive_turns = int(raw_turns)
 
             for match in _SECTION_BLOCK_RE.finditer(content):
                 source_id = match.group(2).strip()
@@ -250,6 +274,15 @@ def _parse_wire_context(request: ChatCompletionRequest) -> _ParsedWireContext:
                             ctx.current_artifact_data = parsed_art
                     except json.JSONDecodeError:
                         pass
+
+        elif (
+            role in {"user", "assistant"}
+            and isinstance(content, str)
+            and "[УПРАВЛЯЮЩИЕ ПАРАМЕТРЫ ХОДА]" not in content
+        ):
+            hist_match = _SECTION_BLOCK_RE.fullmatch(content)
+            if hist_match is not None and hist_match.group(2).strip().startswith("history_"):
+                ctx.history.append((role, hist_match.group(3)))
 
         elif role == "function" and msg.get("name") == "list_backlog" and isinstance(content, str):
             ctx.list_backlog_attempted = True
@@ -600,11 +633,20 @@ def _select_target_field(
     return defaults[module]
 
 
+def _safe_material_title(item: MaterialCatalogItem) -> str:
+    """Возвращает безопасный заголовок материала без URL и маркеров инъекций."""
+    title = " ".join(item.title.split())[:80]
+    if not title or extract_urls(title) or scan_text_for_injection(title):
+        return ""
+    return title
+
+
 def _build_research_analysis_full_patch(
     current_data: dict[str, Any],
     *,
     cited_codes: list[str],
     quotes_by_code: dict[str, str],
+    titles_by_code: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Формирует полный patch для research_analysis с сохранением существующих id."""
     existing_findings = copy.deepcopy(list(current_data.get("findings") or []))
@@ -613,18 +655,26 @@ def _build_research_analysis_full_patch(
         for item in existing_findings
         if isinstance(item, dict) and isinstance(item.get("id"), str)
     }
+    safe_titles = titles_by_code or {}
 
     for code in cited_codes:
         excerpt = quotes_by_code.get(code, "")
+        title = safe_titles.get(code, "")
         finding_id = _next_unique_id("ra_f_", existing_ids, len(existing_findings) + 1)
+        if title and excerpt:
+            finding_text = f"По материалу {code} («{title}»): «{excerpt}»."
+        elif excerpt:
+            finding_text = f"По материалу {code}: «{excerpt}»."
+        elif title:
+            finding_text = (
+                f"По материалу {code} («{title}»): зафиксировано ключевое наблюдение исследования."
+            )
+        else:
+            finding_text = f"По материалу {code}: зафиксировано ключевое наблюдение исследования."
         existing_findings.append(
             {
                 "id": finding_id,
-                "text": (
-                    f"По {code} («{excerpt}»): подтверждена проблема контроля регулярных списаний."
-                    if excerpt
-                    else f"По {code}: зафиксировано ключевое наблюдение исследования."
-                ),
+                "text": finding_text,
                 "cited_source_ids": [code],
             }
         )
@@ -642,43 +692,73 @@ def _build_research_analysis_full_patch(
     if cited_codes:
         first_code = cited_codes[0]
         first_quote = quotes_by_code.get(first_code, "")
+        first_title = safe_titles.get(first_code, "")
         evidence_sources = ", ".join(cited_codes)
         evidence_text = (
             f"Подтверждено в {evidence_sources} («{first_quote}»)."
             if first_quote
             else f"Подтверждено в {evidence_sources}."
         )
-        existing_verdicts.append(
-            {
-                "hypothesis": "Пользователи теряют деньги на незаметных регулярных списаниях",
-                "verdict": "confirmed",
-                "evidence": evidence_text,
-            }
+        hypothesis_text = (
+            f"Наблюдение по материалу «{first_title}» ({first_code}) "
+            "отражает значимую задачу пользователей"
+            if first_title
+            else f"Наблюдение из {first_code} отражает значимую задачу пользователей"
         )
+        new_verdict = {
+            "hypothesis": hypothesis_text,
+            "verdict": "confirmed",
+            "evidence": evidence_text,
+        }
+        if new_verdict not in existing_verdicts:
+            existing_verdicts.append(new_verdict)
     elif not existing_verdicts:
         existing_verdicts.append(
             {
-                "hypothesis": "Пользователи испытывают трудности при ручной проверке подписок",
+                "hypothesis": (
+                    "Ключевая гипотеза исследования требует проверки на проведённых материалах"
+                ),
                 "verdict": "unverified",
-                "evidence": "Требуется дополнительное подтверждение на реальных интервью.",
+                "evidence": "Требуется дополнительное подтверждение на реальных материалах.",
             }
         )
 
     existing_actions = list(current_data.get("next_actions") or [])
     new_action = (
-        "Перенести подтверждённые боли в Lean Canvas и определить критерии MVP."
+        "Перенести подтверждённые выводы в Lean Canvas и уточнить приоритеты MVP."
         if cited_codes
         else "Собрать и прикрепить результаты проведённых интервью и заметок."
     )
     if new_action not in existing_actions:
         existing_actions.append(new_action)
 
-    summary_text = (
-        f"Синтез по проведённым материалам {', '.join(cited_codes)}: "
-        "подтверждены сложности ручного контроля подписок и забытых пробных периодов."
-        if cited_codes
-        else "Предварительная структура анализа исследований без прикреплённых источников."
-    )
+    if cited_codes:
+        first_code = cited_codes[0]
+        first_quote = quotes_by_code.get(first_code, "")
+        first_title = safe_titles.get(first_code, "")
+        codes_text = ", ".join(cited_codes)
+        if first_title and first_quote:
+            summary_text = (
+                f"Синтез по проведённым материалам {codes_text} (включая «{first_title}»): "
+                f"зафиксировано наблюдение «{first_quote}»."
+            )
+        elif first_quote:
+            summary_text = (
+                f"Синтез по проведённым материалам {codes_text}: "
+                f"зафиксировано наблюдение «{first_quote}»."
+            )
+        elif first_title:
+            summary_text = (
+                f"Синтез по проведённым материалам {codes_text} (включая «{first_title}»)."
+            )
+        else:
+            summary_text = (
+                f"Синтез по проведённым материалам {codes_text}: ключевые наблюдения зафиксированы."
+            )
+    else:
+        summary_text = (
+            "Предварительная структура анализа исследований без прикреплённых источников."
+        )
     return {
         "summary": summary_text,
         "findings": existing_findings,
@@ -777,6 +857,7 @@ def _build_field_patch(
     *,
     source_code: str | None,
     source_excerpt: str | None = None,
+    source_title: str | None = None,
     user_message: str = "",
 ) -> tuple[str, str, dict[str, Any]]:
     """Формирует валидный точечный патч с опорой на реальный фрагмент материала при его наличии."""
@@ -984,15 +1065,20 @@ def _build_field_patch(
             "next_actions": "Следующие действия",
         }
         label = labels_ra[target_field]
+        title_note = f" («{source_title}»)" if source_title else ""
         if target_field == "summary":
-            summary_val = (
-                (
-                    f"По материалу {source_code} («{source_excerpt}»): "
-                    "подтверждены ключевые сложности пользователей."
+            if source_code and source_excerpt is not None:
+                summary_val = (
+                    f"По материалу {source_code}{title_note}: «{source_excerpt}» — "
+                    "подтверждены ключевые наблюдения исследования."
                 )
-                if source_code and source_excerpt is not None
-                else "Краткое резюме результатов проведённого исследования."
-            )
+            elif source_code:
+                summary_val = (
+                    f"По материалу {source_code}{title_note}: "
+                    "подтверждены ключевые наблюдения исследования."
+                )
+            else:
+                summary_val = "Краткое резюме результатов проведённого исследования."
             return label, f"Предложение для поля «{label}»", {"summary": summary_val}
         if target_field == "findings":
             existing_f = copy.deepcopy(list(current_data.get("findings") or []))
@@ -1002,25 +1088,37 @@ def _build_field_patch(
                 if isinstance(item, dict) and isinstance(item.get("id"), str)
             }
             new_f_id = _next_unique_id("ra_f_", existing_f_ids, len(existing_f) + 1)
+            if source_code and source_excerpt is not None:
+                finding_text = f"По материалу {source_code}{title_note}: «{source_excerpt}»."
+            elif source_code:
+                finding_text = (
+                    f"По материалу {source_code}{title_note}: "
+                    "зафиксировано наблюдение исследования."
+                )
+            else:
+                finding_text = "Зафиксировано пользовательское наблюдение по итогам исследования."
             finding_item = {
                 "id": new_f_id,
-                "text": (
-                    (
-                        f"По {source_code} («{source_excerpt}»): "
-                        "выявлено значимое пользовательское наблюдение."
-                    )
-                    if source_code and source_excerpt is not None
-                    else "Зафиксировано пользовательское наблюдение по итогам исследования."
-                ),
+                "text": finding_text,
                 "cited_source_ids": [source_code] if source_code else [],
             }
             existing_f.append(finding_item)
             return label, f"Новый вывод в поле «{label}»", {"findings": existing_f}
         if target_field == "hypothesis_verdicts":
             existing_v = copy.deepcopy(list(current_data.get("hypothesis_verdicts") or []))
+            hypothesis_text = (
+                f"Наблюдение по материалу «{source_title}» ({source_code}) "
+                "отражает значимую задачу пользователей"
+                if source_code and source_title
+                else (
+                    f"Наблюдение из {source_code} отражает значимую задачу пользователей"
+                    if source_code
+                    else "Ключевая гипотеза исследования требует проверки на реальных данных"
+                )
+            )
             existing_v.append(
                 {
-                    "hypothesis": "Пользователи тратят лишнее время на поиск подписок",
+                    "hypothesis": hypothesis_text,
                     "verdict": "confirmed" if source_code else "unverified",
                     "evidence": (
                         f"По {source_code} («{source_excerpt}»)."
@@ -1032,7 +1130,7 @@ def _build_field_patch(
             return label, f"Новый вердикт в поле «{label}»", {"hypothesis_verdicts": existing_v}
         existing_na = list(current_data.get("next_actions") or [])
         existing_na.append(
-            f"Проверить наблюдение из {source_code} при проектировании MVP"
+            f"Проверить наблюдение из {source_code}{title_note} при проектировании MVP"
             if source_code
             else "Зафиксировать приоритетные задачи для Lean Canvas"
         )
@@ -1116,6 +1214,143 @@ def _build_field_patch(
     }
     label = labels_sm[target_field]
     return label, f"Предложение для поля «{label}»", {target_field: values_sm[target_field]}
+
+
+def _is_sufficient_smarter_answer(text_lower: str) -> bool:
+    """Проверяет наличие конкретных измеримых критериев без выражения неуверенности."""
+    return bool(_SMARTER_SUFFICIENT_METRIC_RE.search(text_lower)) and not bool(
+        _SMARTER_UNCERTAINTY_RE.search(text_lower)
+    )
+
+
+def _count_smarter_ladder_attempts(history: list[tuple[str, str]]) -> int:
+    """Считает подряд идущие ходы SMARTER без готового черновика с конца history."""
+    attempts = 0
+    for role, body in reversed(history):
+        if body.startswith("[mode="):
+            break
+        if role == "assistant":
+            body_cf = body.lower()
+            if (
+                "черновик" in body_cf
+                or "зафиксировал" in body_cf
+                or "вариант для обсуждения" in body_cf
+            ):
+                break
+            attempts += 1
+    return attempts
+
+
+def _build_smarter_ladder_payload(
+    ctx: _ParsedWireContext,
+    *,
+    target_field: str,
+    project_title: str,
+    text_lower: str,
+) -> dict[str, Any]:
+    """Строит ответ режима SMARTER строго по 4-ступенчатой лестнице подсказок."""
+    target_label, summary, default_patch = _build_field_patch(
+        "smarter",
+        target_field,
+        ctx.current_artifact_data,
+        source_code=None,
+        source_excerpt=None,
+        source_title=None,
+        user_message=ctx.user_message,
+    )
+    if _is_sufficient_smarter_answer(text_lower):
+        cleaned_text = " ".join(ctx.user_message.split())
+        return {
+            "mode": "smarter",
+            "reply": (
+                f"Зафиксировал ваш критерий для поля «{target_label}» в проекте «{project_title}». "
+                "Проверка замера ведётся строго по указанным вами условиям и выборке."
+            ),
+            "questions": [],
+            "quick_replies": ["Проверить следующий критерий"],
+            "cited_source_ids": [],
+            "evidence_quotes": [],
+            "draft": {
+                "artifact_type": "smarter",
+                "scope": "field",
+                "target_field": target_field,
+                "target_label": target_label,
+                "summary": f"Критерий команды для поля «{target_label}»",
+                "patch": {target_field: cleaned_text},
+            },
+        }
+
+    attempts = (
+        ctx.smarter_consecutive_turns
+        if ctx.smarter_consecutive_turns is not None
+        else _count_smarter_ladder_attempts(ctx.history)
+    )
+    if _SMARTER_READY_VARIANT_RE.search(text_lower) or attempts >= 3:
+        return {
+            "mode": "smarter",
+            "reply": (
+                f"Предлагаю готовый вариант для обсуждения для поля «{target_label}» "
+                f"в проекте «{project_title}» (числа и сроки можно скорректировать под вашу "
+                "команду). Проверить критерий можно на размеченной выборке или тестовых прогонах."
+            ),
+            "questions": ["Оставляем этот вариант для обсуждения или скорректируем порог?"],
+            "quick_replies": ["Применить вариант", "Уточнить порог"],
+            "cited_source_ids": [],
+            "evidence_quotes": [],
+            "draft": {
+                "artifact_type": "smarter",
+                "scope": "field",
+                "target_field": target_field,
+                "target_label": target_label,
+                "summary": summary,
+                "patch": default_patch,
+            },
+        }
+
+    if attempts == 0:
+        return {
+            "mode": "smarter",
+            "reply": (
+                f"В проекте «{project_title}» цель пока сформулирована слишком широко и без "
+                f"критерия проверки для поля «{target_label}»."
+            ),
+            "questions": ["Какой конкретный показатель, порог и способ замера вы выберете?"],
+            "quick_replies": ["Назвать показатель и порог", "Показать готовый вариант"],
+            "cited_source_ids": [],
+            "evidence_quotes": [],
+            "draft": None,
+        }
+
+    if attempts == 1:
+        return {
+            "mode": "smarter",
+            "reply": (
+                f"Для проекта «{project_title}» критерий пока неполный. Намёк: соберите "
+                "формулировку из трёх частей — измеримый показатель, целевой порог и способ "
+                "проверки на конкретной выборке."
+            ),
+            "questions": ["Какой целевой порог и на какой выборке вы проверите результат?"],
+            "quick_replies": ["Назвать порог и выборку", "Показать готовый вариант"],
+            "cited_source_ids": [],
+            "evidence_quotes": [],
+            "draft": None,
+        }
+
+    return {
+        "mode": "smarter",
+        "reply": (
+            f"Чтобы в проекте «{project_title}» проще опереться на структуру, вот пример из "
+            "другой предметной области (сервис записи в университетскую библиотеку): сократить "
+            "время бронирования книги до <= 90 секунд у >= 85% из 20 студентов при тесте."
+        ),
+        "questions": [
+            "Как перенести эту структуру (показатель + порог + выборка) на задачу вашей команды?"
+        ],
+        "quick_replies": ["Сформулировать по примеру", "Показать готовый вариант"],
+        "cited_source_ids": [],
+        "evidence_quotes": [],
+        "draft": None,
+    }
 
 
 def _parse_optional_hours(pattern: re.Pattern[str], text: str) -> float | None:
@@ -1613,6 +1848,13 @@ class MockLLMProvider:
             primary_code = cited_ids[0]
             source_label = ", ".join(cited_ids)
 
+        titles_by_code = {
+            item.code.strip().upper(): safe_title
+            for item in ctx.available_materials
+            if (safe_title := _safe_material_title(item))
+        }
+        primary_title = titles_by_code.get(primary_code, "") if primary_code else ""
+
         project_title = ctx.project_title.strip() or "Сканер подписок"
 
         if ctx.mode == "general":
@@ -1810,6 +2052,7 @@ class MockLLMProvider:
                 ctx.current_artifact_data,
                 cited_codes=cited_ids,
                 quotes_by_code=quotes_by_code,
+                titles_by_code=titles_by_code,
             )
             reply_prefix = (
                 f"Проанализировал материалы {source_label} и подготовил "
@@ -1841,12 +2084,22 @@ class MockLLMProvider:
             )
 
         target_field = _select_target_field(module, ctx.active_field, text_lower)
+        if module == "smarter" and not cited_ids:
+            return self._stop_response(
+                _build_smarter_ladder_payload(
+                    ctx,
+                    target_field=target_field,
+                    project_title=project_title,
+                    text_lower=text_lower,
+                )
+            )
         target_label, summary, patch = _build_field_patch(
             module,
             target_field,
             ctx.current_artifact_data,
             source_code=primary_code,
             source_excerpt=source_excerpt,
+            source_title=primary_title or None,
             user_message=ctx.user_message,
         )
 

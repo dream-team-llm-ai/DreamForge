@@ -4,13 +4,102 @@ import { BACKLOG_STATUS_LABELS, backlogApi } from './api/backlog'
 import { errorMessage } from './api/client'
 import { sprintsApi } from './api/sprints'
 import { teamReviewsApi } from './api/teamReviews'
-import type { ArtifactModule, ProjectOut } from './api/types'
+import type {
+  ArtifactModule,
+  ArtifactOut,
+  BacklogItemOut,
+  BacklogListResponse,
+  MaterialOut,
+  ProjectOut,
+  SprintDetailOut,
+  TeamReviewKind,
+  TeamReviewOut,
+} from './api/types'
+import { BackLink, SupportPageLayout, type HeaderAccountProps } from './ui'
 import { artifactLabels, ProjectDocument } from './workspace/ProjectDocument'
 import './projectExport.css'
 
-type ExportSection = { title: string; value: unknown }
-type ExportData = { sections: ExportSection[]; backlog: Array<[string, string, string]> }
-const reviewLabels = { daily: 'Дейли', demo: 'Демо', retro: 'Ретроспектива' }
+export type ExportSection = { title: string; value: unknown }
+export type ExportData = { sections: ExportSection[]; backlog: Array<[string, string, string]> }
+const reviewLabels: Record<TeamReviewKind, string> = { daily: 'Дейли', demo: 'Демо', retro: 'Ретроспектива' }
+
+/** Форматирует ISO-дату (YYYY-MM-DD или timestamp) в DD.MM.YYYY, возвращая пустую строку при некорректном значении. */
+export function formatDateRu(iso: string | null | undefined): string {
+  if (!iso || typeof iso !== 'string') return ''
+  const trimmed = iso.trim()
+  if (!trimmed) return ''
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed)
+  if (isoMatch) return `${isoMatch[3]}.${isoMatch[2]}.${isoMatch[1]}`
+  const parsed = new Date(trimmed)
+  if (Number.isNaN(parsed.getTime())) return ''
+  const day = String(parsed.getUTCDate()).padStart(2, '0')
+  const month = String(parsed.getUTCMonth() + 1).padStart(2, '0')
+  const year = parsed.getUTCFullYear()
+  return `${day}.${month}.${year}`
+}
+
+/** Собирает структурированные разделы и таблицу бэклога для страницы экспорта проекта. */
+export function buildExportData({
+  artifacts,
+  materials,
+  backlog,
+  sprints,
+  reviews,
+}: {
+  artifacts: ArtifactOut[]
+  materials: MaterialOut[]
+  backlog: BacklogListResponse | BacklogItemOut[]
+  sprints: SprintDetailOut[]
+  reviews: TeamReviewOut[]
+}): ExportData {
+  const backlogItems = Array.isArray(backlog) ? backlog : (backlog?.items ?? [])
+  return {
+    sections: [
+      ...(artifacts ?? [])
+        .filter(item => item.version > 0)
+        .map(item => ({ title: artifactLabels[item.module_type], value: item.data })),
+      {
+        title: 'Материалы',
+        value: (materials ?? []).map(item => ({
+          title: [item.code, item.title].filter(Boolean).join(' · '),
+          kind: item.kind,
+          status: item.status,
+          conducted_at: formatDateRu(item.conducted_at),
+          text: item.content ?? '',
+        })),
+      },
+      {
+        title: 'Спринты',
+        value: (sprints ?? []).map(item => ({
+          title: item.title ?? '',
+          goal: item.goal ?? '',
+          status: item.status,
+          start_date: formatDateRu(item.start_date),
+          end_date: formatDateRu(item.end_date),
+          definition_of_done: item.definition_of_done ?? '',
+          tasks: (item.items ?? []).map(t => t?.title ?? '').filter(Boolean),
+        })),
+      },
+      {
+        title: 'Командные встречи',
+        value: (reviews ?? []).map(item => {
+          const dateLabel = formatDateRu(item.review_date)
+          const kindLabel = reviewLabels[item.kind] ?? item.kind ?? ''
+          return {
+            title: dateLabel ? `${kindLabel} · ${dateLabel}` : kindLabel,
+            summary: item.summary ?? '',
+            ...(item.items ?? {}),
+          }
+        }),
+      },
+    ],
+    backlog: backlogItems.map(item => [
+      item.title ?? '',
+      BACKLOG_STATUS_LABELS[item.status] ?? item.status ?? '',
+      (item.acceptance_criteria ?? []).join('\n'),
+    ]),
+  }
+}
 
 async function loadSections(projectId: string, signal: AbortSignal): Promise<ExportData> {
   const [artifacts, materials, backlog, sprints, reviews] = await Promise.all([
@@ -20,20 +109,66 @@ async function loadSections(projectId: string, signal: AbortSignal): Promise<Exp
     sprintsApi.listDetails(projectId, signal),
     teamReviewsApi.list(projectId, { signal }),
   ])
-  return {
-    sections: [
-      ...artifacts.filter(item => item.version > 0).map(item => ({ title: artifactLabels[item.module_type], value: item.data })),
-      { title: 'Материалы', value: materials.map(item => ({ title: `${item.code} · ${item.title}`, text: item.content })) },
-      { title: 'Спринты', value: sprints.map(item => ({ title: item.title, goal: item.goal, status: item.status })) },
-      { title: 'Командные встречи', value: reviews.map(item => ({
-        title: `${reviewLabels[item.kind]} · ${item.review_date.split('-').reverse().join('.')}`, summary: item.summary,
-      })) },
-    ],
-    backlog: backlog.items.map(item => [item.title, BACKLOG_STATUS_LABELS[item.status], item.acceptance_criteria.join('\n')]),
-  }
+  return buildExportData({ artifacts, materials, backlog, sprints, reviews })
 }
 
-export default function ProjectExport({ project }: { project: ProjectOut }) {
+export function ProjectExportView({
+  project,
+  exportData,
+  error = '',
+  ...headerProps
+}: HeaderAccountProps & {
+  project: Pick<ProjectOut, 'id' | 'title' | 'description'>
+  exportData: ExportData | null
+  error?: string
+}) {
+  return (
+    <SupportPageLayout {...headerProps} mainClassName="project-export">
+      <div className="export-layout">
+        <nav className="project-action-row export-actions" aria-label="Действия с экспортом">
+          <BackLink href={`/projects/${encodeURIComponent(project.id)}`} label="К проекту" />
+          <button
+            type="button"
+            className="primary-button export-print-button"
+            disabled={!exportData}
+            onClick={() => window.print()}
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4.5 5.5V2.75h7V5.5M4.5 11.5H3a1.25 1.25 0 0 1-1.25-1.25V7A1.25 1.25 0 0 1 3 5.75h10A1.25 1.25 0 0 1 14.25 7v3.25A1.25 1.25 0 0 1 13 11.5h-1.5m-7-2h7v4.25h-7V9.5Z"
+                stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <span>Печать или сохранение в PDF</span>
+          </button>
+        </nav>
+        <article className="project-card export-sheet">
+          <h1>{project.title ?? ''}</h1>
+          {project.description?.trim() && <p className="support-lead">{project.description}</p>}
+          {error && <p className="support-alert" role="alert">{error}</p>}
+          {!exportData && !error && <p className="support-status" role="status">Загрузка проекта…</p>}
+          {exportData?.sections.filter(section => !Array.isArray(section.value) || section.value.length > 0).map(section => (
+            <section key={section.title} className="export-section">
+              <h2>{section.title}</h2>
+              <ProjectDocument value={section.value} />
+            </section>
+          ))}
+          {exportData && exportData.backlog.length > 0 && (
+            <section className="export-section">
+              <h2>Бэклог</h2>
+              <table className="export-table">
+                <thead><tr><th scope="col">Задача</th><th scope="col">Статус</th><th scope="col">Критерии приёмки</th></tr></thead>
+                <tbody>{exportData.backlog.map(([title, status, criteria], index) => (
+                  <tr key={index}><td>{title}</td><td>{status}</td><td>{criteria}</td></tr>
+                ))}</tbody>
+              </table>
+            </section>
+          )}
+        </article>
+      </div>
+    </SupportPageLayout>
+  )
+}
+
+export default function ProjectExport({ project, ...headerProps }: HeaderAccountProps & { project: ProjectOut }) {
   const [exportData, setExportData] = useState<ExportData | null>(null)
   const [error, setError] = useState('')
 
@@ -47,32 +182,5 @@ export default function ProjectExport({ project }: { project: ProjectOut }) {
     return () => controller.abort()
   }, [project.id])
 
-  return <main className="project-main project-export" id="main-content">
-    <div className="export-layout">
-      <nav className="project-action-row export-actions" aria-label="Действия с экспортом">
-        <a href={`/projects/${encodeURIComponent(project.id)}`}>К проекту</a>
-        <button type="button" className="primary-button" disabled={!exportData} onClick={() => window.print()}>
-          Печать или сохранение в PDF
-        </button>
-      </nav>
-    <article className="project-card">
-      <h1>{project.title}</h1>
-      <p>{project.description}</p>
-      {error && <p role="alert">{error}</p>}
-      {!exportData && !error && <p role="status">Загрузка проекта…</p>}
-      {exportData?.sections.filter(section => !Array.isArray(section.value) || section.value.length > 0).map(section =>
-        <section key={section.title}><h2>{section.title}</h2><ProjectDocument value={section.value} /></section>,
-      )}
-      {exportData && exportData.backlog.length > 0 && <section>
-        <h2>Бэклог</h2>
-        <table className="export-table">
-          <thead><tr><th>Задача</th><th>Статус</th><th>Критерии приёмки</th></tr></thead>
-          <tbody>{exportData.backlog.map(([title, status, criteria], index) =>
-            <tr key={index}><td>{title}</td><td>{status}</td><td>{criteria}</td></tr>,
-          )}</tbody>
-        </table>
-      </section>}
-    </article>
-    </div>
-  </main>
+  return <ProjectExportView {...headerProps} project={project} exportData={exportData} error={error} />
 }

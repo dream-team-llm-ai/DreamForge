@@ -1,0 +1,22 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /projects/
+Disallow: /projects
+Disallow: /admin
+Disallow: /search
+Disallow: /notifications
+Disallow: /invite
+
+User-agent: Yandex
+Allow: /
+Disallow: /api/
+Disallow: /projects/
+Disallow: /projects
+Disallow: /admin
+Disallow: /search
+Disallow: /notifications
+Disallow: /invite
+Clean-param: from&utm_source&utm_medium&utm_campaign&utm_content&utm_term&yclid /
+
+Sitemap: /sitemap.xml

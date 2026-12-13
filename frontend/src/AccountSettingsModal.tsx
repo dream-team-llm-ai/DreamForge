@@ -6,9 +6,12 @@ import { errorMessage } from './api/client'
 import type { AuthTokenResponse } from './api/types'
 import { Field } from './ui'
 import { LegalLinks } from './Legal'
+import { captureOpener, focusInsideDialog, restoreOpenerFocus } from './dialogFocus'
 
 type SettingsTabId = 'profile' | 'email' | 'password' | 'danger'
 const profileTabs = [{ id: 'profile', label: 'Профиль' }, { id: 'password', label: 'Пароль' }] as const
+
+const SAFE_AVATAR_URL_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/
 
 export function AccountAvatar({
   name,
@@ -22,13 +25,14 @@ export function AccountAvatar({
   size?: 'sm' | 'md' | 'lg'
 }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
-  const showImage = Boolean(avatarUrl && failedUrl !== avatarUrl)
+  const safeAvatarUrl = avatarUrl && SAFE_AVATAR_URL_RE.test(avatarUrl) ? avatarUrl : null
+  const showImage = Boolean(safeAvatarUrl && failedUrl !== safeAvatarUrl)
   const initial = (Array.from(name.trim())[0] ?? Array.from(email.trim())[0] ?? 'П').toLocaleUpperCase('ru')
 
   return (
     <span className={`account-avatar account-avatar--${size}`} aria-hidden="true">
       {showImage ? (
-        <img src={avatarUrl ?? undefined} alt="" onError={() => setFailedUrl(avatarUrl ?? null)} />
+        <img src={safeAvatarUrl ?? undefined} alt="" onError={() => setFailedUrl(safeAvatarUrl)} />
       ) : (
         initial
       )}
@@ -355,7 +359,10 @@ function AccountSettingsContent({
                 disabled={anyBusy} value={username} onChange={event => setUsername(event.target.value)} />
               {identityChanged && <ModalPasswordField id="account-identity-password" label="Текущий пароль для подтверждения"
                 value={profilePassword} onChange={setProfilePassword} autoComplete="current-password" disabled={anyBusy} />}
-              <LegalLinks />
+              <div className="account-legal-section">
+                <p className="account-legal-label">Документы сервиса</p>
+                <LegalLinks />
+              </div>
 
               {profileError && <p className="field-error" role="alert">{profileError}</p>}
               {profileNotice && <p className="account-settings-notice" role="status">{profileNotice}</p>}
@@ -515,6 +522,7 @@ export function AccountSettingsModal({
   onAccountDeleted,
 }: AccountSettingsModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
+  const openerRef = useRef<HTMLElement | null>(null)
   const busyRef = useRef(false)
   const handleBusyChange = useRef((busy: boolean) => {
     busyRef.current = busy
@@ -524,9 +532,18 @@ export function AccountSettingsModal({
     const dialog = dialogRef.current
     if (!dialog) return
     if (open && !dialog.open) {
+      openerRef.current = captureOpener()
       dialog.showModal()
+      const focusClose = () => focusInsideDialog(dialog, dialog.querySelector<HTMLElement>('.account-settings-close'))
+      if (typeof requestAnimationFrame === 'function') {
+        const frame = requestAnimationFrame(focusClose)
+        return () => cancelAnimationFrame(frame)
+      }
+      focusClose()
     } else if (!open && dialog.open) {
       dialog.close()
+      restoreOpenerFocus(openerRef.current)
+      openerRef.current = null
     }
   }, [open])
 

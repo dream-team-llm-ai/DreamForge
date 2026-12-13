@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import unicodedata
 from typing import Any, cast
 
 from pydantic import ValidationError
@@ -146,48 +147,82 @@ def _deduplicate_new_research_findings(candidate: dict[str, Any], current: dict[
     previous = current.get("findings")
     if not isinstance(proposed, list) or not isinstance(previous, list):
         return
-    previous_items = [item for item in previous if isinstance(item, dict)]
-    previous_ids = {item.get("id") for item in previous_items if isinstance(item.get("id"), str)}
 
+    def _norm_id(raw: Any) -> str:
+        return raw.strip() if isinstance(raw, str) else ""
+
+    def _norm_text(raw: Any) -> str:
+        if not isinstance(raw, str):
+            return ""
+        return " ".join(unicodedata.normalize("NFC", raw).split()).casefold()
+
+    def _norm_sources(raw: Any) -> frozenset[str] | None:
+        if not isinstance(raw, list):
+            return None
+        return frozenset(s.strip().upper() for s in raw if isinstance(s, str) and s.strip())
+
+    def _same_finding_content(left: dict[str, Any], right: dict[str, Any]) -> bool:
+        return _norm_text(left.get("text")) == _norm_text(right.get("text")) and _norm_sources(
+            left.get("cited_source_ids")
+        ) == _norm_sources(right.get("cited_source_ids"))
+
+    previous_items = [item for item in previous if isinstance(item, dict)]
+    previous_ids = {pid for item in previous_items if (pid := _norm_id(item.get("id")))}
     proposed_by_id = {
-        item["id"]: item
+        pid: item
         for item in proposed
-        if isinstance(item, dict) and isinstance(item.get("id"), str)
+        if isinstance(item, dict) and (pid := _norm_id(item.get("id")))
     }
 
     def previous_duplicate(item: Any) -> dict[str, Any] | None:
         if not isinstance(item, dict):
             return None
-        item_id = item.get("id")
-        if isinstance(item_id, str) and item_id in previous_ids:
+        item_id = _norm_id(item.get("id"))
+        if item_id and item_id in previous_ids:
             return None
-        text = item.get("text")
-        sources = item.get("cited_source_ids")
-        if not isinstance(text, str) or not isinstance(sources, list):
+        norm_text = _norm_text(item.get("text"))
+        norm_sources = _norm_sources(item.get("cited_source_ids"))
+        if not isinstance(item.get("text"), str) or norm_sources is None:
             return None
         return next(
             (
                 old
                 for old in previous_items
                 if isinstance(old.get("text"), str)
-                and old["text"].strip().casefold() == text.strip().casefold()
-                and old.get("cited_source_ids") == sources
+                and _norm_text(old.get("text")) == norm_text
+                and _norm_sources(old.get("cited_source_ids")) == norm_sources
             ),
             None,
         )
 
-    deduplicated = []
+    deduplicated: list[Any] = []
+    emitted_ids: set[str] = set()
     for item in proposed:
         duplicate = previous_duplicate(item)
         if duplicate is None:
+            item_id = _norm_id(item.get("id")) if isinstance(item, dict) else ""
+            if item_id and item_id in emitted_ids:
+                continue
             deduplicated.append(item)
-        elif isinstance(duplicate.get("id"), str):
-            prior_in_patch = proposed_by_id.get(duplicate["id"])
-            if prior_in_patch is None:
+            if item_id:
+                emitted_ids.add(item_id)
+            continue
+
+        dup_id = _norm_id(duplicate.get("id"))
+        if not dup_id:
+            continue
+        prior_in_patch = proposed_by_id.get(dup_id)
+        if prior_in_patch is None:
+            if dup_id not in emitted_ids:
                 deduplicated.append(copy.deepcopy(duplicate))
-                proposed_by_id[duplicate["id"]] = duplicate
-            elif prior_in_patch != duplicate:
+                proposed_by_id[dup_id] = duplicate
+                emitted_ids.add(dup_id)
+        elif not _same_finding_content(prior_in_patch, duplicate):
+            item_id = _norm_id(item.get("id")) if isinstance(item, dict) else ""
+            if not item_id or item_id not in emitted_ids:
                 deduplicated.append(item)
+                if item_id:
+                    emitted_ids.add(item_id)
     candidate["findings"] = deduplicated
 
 

@@ -18,7 +18,7 @@ from app.schemas.artifact import (
 )
 from app.services.membership import get_accessible_project
 from app.storage.database import begin_immediate
-from app.storage.models import Artifact, ArtifactVersion, User, utc_now
+from app.storage.models import AiDraft, Artifact, ArtifactVersion, Message, User, utc_now
 
 
 async def get_artifact(
@@ -148,13 +148,50 @@ async def put_artifact(
         )
 
 
-def _version_info(row: ArtifactVersion, author_name: str | None) -> ArtifactVersionInfo:
+def _clean_optional_text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def _extract_cited_source_ids(draft_cited: Any, message_meta: Any) -> list[str]:
+    candidates: list[Any] = []
+    if isinstance(draft_cited, list):
+        candidates.extend(draft_cited)
+    if isinstance(message_meta, dict):
+        meta_cited = message_meta.get("cited_source_ids")
+        if isinstance(meta_cited, list):
+            candidates.extend(meta_cited)
+    result: list[str] = []
+    seen: set[str] = set()
+    for raw in candidates:
+        if not isinstance(raw, str):
+            continue
+        code = raw.strip()
+        if code and code not in seen:
+            seen.add(code)
+            result.append(code)
+    return result
+
+
+def _version_info(
+    row: ArtifactVersion,
+    author_user_id: str | None,
+    author_name: str | None,
+    draft_summary: str | None = None,
+    draft_cited: Any = None,
+    message_meta: Any = None,
+) -> ArtifactVersionInfo:
     return ArtifactVersionInfo(
         version=row.version_number,
-        author_name=author_name,
+        author_user_id=author_user_id,
+        author_name=_clean_optional_text(author_name),
         source=row.source,
         created_at=row.created_at,
-        rationale=row.rationale,
+        rationale=_clean_optional_text(row.rationale),
+        summary=_clean_optional_text(draft_summary),
+        cited_source_ids=_extract_cited_source_ids(draft_cited, message_meta),
     )
 
 
@@ -163,27 +200,67 @@ async def list_versions(
 ) -> list[ArtifactVersionInfo]:
     await get_accessible_project(session, project_id, user_id)
     query = (
-        select(ArtifactVersion, User.name)
+        select(
+            ArtifactVersion,
+            User.id,
+            User.name,
+            AiDraft.summary,
+            AiDraft.cited_source_ids_json,
+            Message.meta_json,
+        )
         .join(Artifact, Artifact.id == ArtifactVersion.artifact_id)
         .outerjoin(User, User.id == ArtifactVersion.created_by)
+        .outerjoin(
+            AiDraft,
+            (AiDraft.id == ArtifactVersion.draft_id)
+            & (AiDraft.project_id == Artifact.project_id)
+            & (AiDraft.status == "applied"),
+        )
+        .outerjoin(
+            Message,
+            (Message.id == AiDraft.message_id) & (Message.dialog_id == AiDraft.dialog_id),
+        )
         .where(Artifact.project_id == project_id, Artifact.module_type == module)
         .order_by(ArtifactVersion.version_number.desc())
         .limit(25)
     )
     if before is not None:
         query = query.where(ArtifactVersion.version_number < before)
-    return [_version_info(row, name) for row, name in (await session.execute(query)).all()]
+    return [
+        _version_info(row, uid, name, summary, draft_cited, message_meta)
+        for row, uid, name, summary, draft_cited, message_meta in (
+            await session.execute(query)
+        ).all()
+    ]
 
 
 async def _load_version(
     session: AsyncSession, project_id: str, user_id: str, module: ArtifactModule, version: int
-) -> tuple[Artifact, ArtifactVersion, str | None]:
+) -> tuple[Artifact, ArtifactVersion, ArtifactVersionInfo]:
     await get_accessible_project(session, project_id, user_id)
     found = (
         await session.execute(
-            select(Artifact, ArtifactVersion, User.name)
+            select(
+                Artifact,
+                ArtifactVersion,
+                User.id,
+                User.name,
+                AiDraft.summary,
+                AiDraft.cited_source_ids_json,
+                Message.meta_json,
+            )
             .join(ArtifactVersion, ArtifactVersion.artifact_id == Artifact.id)
             .outerjoin(User, User.id == ArtifactVersion.created_by)
+            .outerjoin(
+                AiDraft,
+                (AiDraft.id == ArtifactVersion.draft_id)
+                & (AiDraft.project_id == Artifact.project_id)
+                & (AiDraft.status == "applied"),
+            )
+            .outerjoin(
+                Message,
+                (Message.id == AiDraft.message_id) & (Message.dialog_id == AiDraft.dialog_id),
+            )
             .where(
                 Artifact.project_id == project_id,
                 Artifact.module_type == module,
@@ -193,14 +270,15 @@ async def _load_version(
     ).one_or_none()
     if found is None:
         raise AppError("NOT_FOUND", "Версия артефакта не найдена", 404)
-    return found[0], found[1], found[2]
+    artifact, row, uid, name, summary, draft_cited, message_meta = found
+    return artifact, row, _version_info(row, uid, name, summary, draft_cited, message_meta)
 
 
 async def get_version(
     session: AsyncSession, project_id: str, user_id: str, module: ArtifactModule, version: int
 ) -> ArtifactVersionDetail:
-    _, row, name = await _load_version(session, project_id, user_id, module, version)
-    return ArtifactVersionDetail(**_version_info(row, name).model_dump(), data=row.data_json)
+    _, row, info = await _load_version(session, project_id, user_id, module, version)
+    return ArtifactVersionDetail(**info.model_dump(), data=row.data_json)
 
 
 async def restore_version(

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   MAX_ARTIFACT_JSON_BYTES,
   MAX_STORY_MAP_NODES,
@@ -32,11 +32,12 @@ function firstTaskInRole(role: UsmRole | null): UsmTask | null {
   return null
 }
 
-export function StoryMap({ value: data, onChange, error, onFieldFocus }: {
+export function StoryMap({ value: data, onChange, error, onFieldFocus, decisionTrail }: {
   value: StoryMapData
   onFieldFocus?: (field: string) => void
   onChange: (next: StoryMapData) => void
   error?: string
+  decisionTrail?: ReactNode
 }) {
   const value: StoryMapData = Array.isArray(data.roles) ? data : { roles: [] }
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(value.roles[0]?.id ?? null)
@@ -238,10 +239,12 @@ export function StoryMap({ value: data, onChange, error, onFieldFocus }: {
         </div>
       </header>
 
+      {decisionTrail}
+
       {!activeRole ? (
         <div className="story-map-empty">
           <p>В карте пока нет ролей пользователей. Добавьте первую роль, чтобы построить цели и задачи.</p>
-          <button type="button" className="story-map-btn-soft" onClick={handleAddRole} disabled={!canAddRole}>
+          <button type="button" className="story-map-btn-primary" onClick={handleAddRole} disabled={!canAddRole}>
             + Добавить роль
           </button>
         </div>
@@ -269,6 +272,7 @@ export function StoryMap({ value: data, onChange, error, onFieldFocus }: {
 
             <div className="story-map-role-row">
               <div className="story-map-role-box">
+                <span className="story-map-level-tag story-map-level-tag--role">Роль</span>
                 <input
                   ref={roleInputRef}
                   maxLength={300}
@@ -301,68 +305,72 @@ export function StoryMap({ value: data, onChange, error, onFieldFocus }: {
 
           <div className="story-map-layout">
             <div className="story-map-left">
-              <div className="story-map-goals">
-              {activeRole.goals.map((goal, goalIndex) => (
-                <section key={goal.id} className="story-map-goal" aria-label={goal.title || `Цель ${goalIndex + 1}`}>
-                  <div className="story-map-goal-header">
-                    <textarea
-                      rows={1}
-                      maxLength={300}
-                      className="story-map-goal-input"
-                      aria-label={`Название цели ${goalIndex + 1}`}
-                      placeholder={`Цель ${goalIndex + 1}`}
-                      value={goal.title}
-                      onFocus={() => onFieldFocus?.('roles')}
-                      onChange={(event) => handleRenameGoal(goal.id, event.target.value)}
-                    />
-                    <IconButton
-                      icon="ikr-delete"
-                      label={`Удалить цель ${goalIndex + 1}`}
-                      onClick={() => handleDeleteGoal(goal.id)}
-                    />
-                  </div>
+              <div className="story-map-board">
+                <div className="story-map-goals">
+                {activeRole.goals.map((goal, goalIndex) => (
+                  <section key={goal.id} className="story-map-goal" aria-label={goal.title || `Цель ${goalIndex + 1}`}>
+                    <div className="story-map-goal-header">
+                      <span className="story-map-level-tag story-map-level-tag--goal">Цель</span>
+                      <textarea
+                        rows={1}
+                        maxLength={300}
+                        className="story-map-goal-input"
+                        aria-label={`Название цели ${goalIndex + 1}`}
+                        placeholder={`Цель ${goalIndex + 1}`}
+                        value={goal.title}
+                        onFocus={() => onFieldFocus?.('roles')}
+                        onChange={(event) => handleRenameGoal(goal.id, event.target.value)}
+                      />
+                      <IconButton
+                        icon="ikr-delete"
+                        label={`Удалить цель ${goalIndex + 1}`}
+                        onClick={() => handleDeleteGoal(goal.id)}
+                      />
+                    </div>
 
-                  {goal.tasks.map((task) => {
-                    const isSelected = activeTask?.id === task.id
-                    return (
-                      <button
-                        key={task.id}
-                        type="button"
-                        className={`story-map-task${isSelected ? ' story-map-task--active' : ''}`}
-                        aria-pressed={isSelected}
-                        onClick={() => setSelectedTaskId(task.id)}
-                      >
-                        <span className={`story-map-task-title${task.title ? '' : ' story-map-task-title--placeholder'}`}>
-                          {task.title || 'Название задачи'}
-                        </span>
-                        <span className="story-map-task-desc">
-                          {task.short_description || 'Краткое описание реализации в продукте'}
-                        </span>
-                      </button>
-                    )
-                  })}
+                    {goal.tasks.map((task) => {
+                      const isSelected = activeTask?.id === task.id
+                      return (
+                        <button
+                          key={task.id}
+                          type="button"
+                          className={`story-map-task${isSelected ? ' story-map-task--active' : ''}`}
+                          aria-pressed={isSelected}
+                          onClick={() => setSelectedTaskId(task.id)}
+                        >
+                          <span className="story-map-level-tag story-map-level-tag--task">Задача</span>
+                          <span className={`story-map-task-title${task.title ? '' : ' story-map-task-title--placeholder'}`}>
+                            {task.title || 'Название задачи'}
+                          </span>
+                          <span className="story-map-task-desc">
+                            {task.short_description || 'Краткое описание реализации в продукте'}
+                          </span>
+                        </button>
+                      )
+                    })}
 
-                  <button
-                    type="button"
-                    className="story-map-btn-soft"
-                    onClick={() => handleAddTask(goal.id)}
-                    disabled={!canAdd || goal.tasks.length >= MAX_USM_TASKS_PER_GOAL}
-                  >
-                    + Добавить задачу
-                  </button>
-                </section>
-              ))}
+                    <button
+                      type="button"
+                      className="story-map-btn-soft"
+                      onClick={() => handleAddTask(goal.id)}
+                      disabled={!canAdd || goal.tasks.length >= MAX_USM_TASKS_PER_GOAL}
+                    >
+                      + Добавить задачу
+                    </button>
+                  </section>
+                ))}
 
-              <button
-                type="button"
-                className="story-map-btn-soft story-map-add-goal"
-                onClick={handleAddGoal}
-                disabled={!canAdd || activeRole.goals.length >= MAX_USM_GOALS_PER_ROLE}
-              >
-                + Добавить цель
-              </button>
+                <button
+                  type="button"
+                  className="story-map-btn-soft story-map-add-goal"
+                  onClick={handleAddGoal}
+                  disabled={!canAdd || activeRole.goals.length >= MAX_USM_GOALS_PER_ROLE}
+                >
+                  + Добавить цель
+                </button>
+              </div>
+              </div>
             </div>
-          </div>
 
           <aside className="story-map-inspector" aria-label="Выбранная задача">
             <div className="story-map-inspector-header">

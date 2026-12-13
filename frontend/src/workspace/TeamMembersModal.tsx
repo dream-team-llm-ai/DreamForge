@@ -8,6 +8,7 @@ import {
 import type { ProjectMemberOut } from '../api/types'
 import { apiRequest, errorMessage } from '../api/client'
 import { IconButton } from './Icon'
+import { captureOpener, focusInsideDialog, restoreOpenerFocus } from '../dialogFocus'
 import './teamMembers.css'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -33,6 +34,8 @@ export function TeamMembersModal({
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const emailInputRef = useRef<HTMLInputElement>(null)
+  const openerRef = useRef<HTMLElement | null>(null)
+  const closeButtonRef = useRef<HTMLButtonElement>(null)
   const [email, setEmail] = useState('')
   const [formError, setFormError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -64,13 +67,21 @@ export function TeamMembersModal({
     const dialog = dialogRef.current
     if (!dialog) return
     if (open && !dialog.open) {
+      openerRef.current = captureOpener()
       setEmail('')
       setFormError('')
       setInviteNotice('')
       dialog.showModal()
-      requestAnimationFrame(() => emailInputRef.current?.focus())
+      const focusField = () => focusInsideDialog(dialog, emailInputRef.current ?? closeButtonRef.current)
+      if (typeof requestAnimationFrame === 'function') {
+        const frame = requestAnimationFrame(focusField)
+        return () => cancelAnimationFrame(frame)
+      }
+      focusField()
     } else if (!open && dialog.open) {
       dialog.close()
+      restoreOpenerFocus(openerRef.current)
+      openerRef.current = null
     }
   }, [open])
 
@@ -153,20 +164,26 @@ export function TeamMembersModal({
         if (event.target === dialogRef.current) onClose()
       }}
     >
-      <div className="team-modal-body">
-        <header className="team-modal-header">
-          <div className="team-modal-title-group">
-            <h2 id="team-modal-title">Команда проекта</h2>
-            <span
-              className={atLimit ? 'team-limit-pill team-limit-pill--full' : 'team-limit-pill'}
-              title={`Рекомендуемый размер команды: ${RECOMMENDED_TEAM_MIN}–${MAX_PROJECT_MEMBERS} участников`}
-            >
-              {members.length} / {MAX_PROJECT_MEMBERS} чел.
-            </span>
-          </div>
-          <IconButton icon="close" label="Закрыть окно команды" onClick={onClose} />
-        </header>
+      <header className="team-modal-header">
+        <div className="team-modal-title-group">
+          <h2 id="team-modal-title">Команда проекта</h2>
+          <span
+            className={atLimit ? 'team-limit-pill team-limit-pill--full' : 'team-limit-pill'}
+            title={`Рекомендуемый размер команды: ${RECOMMENDED_TEAM_MIN}–${MAX_PROJECT_MEMBERS} участников`}
+          >
+            {members.length} / {MAX_PROJECT_MEMBERS} чел.
+          </span>
+        </div>
+        <IconButton
+          ref={closeButtonRef}
+          className="workspace-icon-button team-modal-close"
+          icon="close"
+          label="Закрыть окно команды"
+          onClick={onClose}
+        />
+      </header>
 
+      <div className="team-modal-content">
         <p className="team-modal-hint">
           Проект «{projectName}»: рекомендуется {RECOMMENDED_TEAM_MIN}–{MAX_PROJECT_MEMBERS}{' '}
           участников. Новые участники получают доступ ко всем артефактам и бэклогу.

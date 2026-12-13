@@ -27,11 +27,15 @@
 
 .overview-project-icon { width: 48px; height: 48px; border-radius: 11px; }
 .overview-project-copy, .overview-step-copy { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.overview-project-copy h1 { font-size: 24px; line-height: 29px; font-weight: 600; }
-.overview-project-copy p { margin-top: 6px; color: var(--muted); font-size: 13.5px; line-height: 16px; white-space: pre-wrap; }
+.overview-project-copy h1 { font-size: 24px; line-height: 29px; font-weight: 600; overflow-wrap: anywhere; }
+.overview-project-copy p { margin-top: 6px; color: var(--muted); font-size: 13.5px; line-height: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .overview-secondary {
+  display: inline-flex;
   flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   min-height: 32px;
   padding-inline: 12px;
   border: 1px solid var(--border);
@@ -40,13 +44,24 @@
   color: var(--workspace-muted);
   font-size: 12.5px;
   font-weight: 500;
-  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease;
+  text-decoration: none;
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
-.project-overview > .projects-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.overview-secondary-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 0;
+}
 
-.overview-secondary:hover:enabled, .overview-route-item:hover { background: var(--workspace-strip); }
-.overview-secondary:active:enabled { transform: scale(0.97); }
+.overview-secondary:hover:not(:disabled), .overview-route-item:hover { background: var(--workspace-strip); }
+.overview-secondary:hover:not(:disabled) { color: var(--workspace-text); }
+.overview-secondary:active:not(:disabled) { transform: scale(0.97); }
+.overview-secondary--link .external-link-icon { width: 13px; height: 13px; color: var(--muted); }
+.overview-secondary--link:hover .external-link-icon { color: var(--workspace-text); }
 .overview-secondary:disabled { cursor: default; }
 .overview-edit {
   display: grid;
@@ -110,6 +125,51 @@
   white-space: nowrap;
 }
 
+.overview-team-strip--review {
+  flex-wrap: wrap;
+  border-color: #fde68a;
+  background: #fffbeb;
+}
+
+.overview-team-strip--review .overview-team-info {
+  flex: 1 1 220px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.overview-readiness-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  color: #78350f;
+}
+
+.overview-review-reason {
+  margin: 0;
+  max-width: 68ch;
+  color: #92400e;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.overview-review-action {
+  max-width: 100%;
+  padding: 6px 12px;
+  border-color: #d97706;
+  background: var(--surface);
+  color: #92400e;
+  line-height: 16px;
+  text-align: center;
+  white-space: normal;
+}
+
+.overview-review-action:hover:not(:disabled) {
+  background: #fef3c7;
+  color: #78350f;
+}
+
 .overview-recommendation {
   display: flex;
   flex: none;
@@ -117,8 +177,9 @@
   gap: 14px;
   min-width: 0;
   padding: 13px 15px;
-  border: 1px solid var(--border);
+  border: 1px solid #c7d2fe;
   border-radius: var(--radius);
+  background: #f8faff;
 }
 
 .overview-step-icon { width: 36px; height: 36px; border-radius: var(--radius); }
@@ -230,7 +291,7 @@
 
 .overview-status-badge--not_started {
   background: #f1f5f9;
-  color: var(--muted);
+  color: var(--workspace-muted);
 }
 
 .overview-status-badge--in_progress {
@@ -246,7 +307,7 @@
 .overview-review-badge {
   border: 1px solid #fde68a;
   background: #fffbeb;
-  color: #b45309;
+  color: #92400e;
 }
 
 .overview-tool-chevron {
@@ -258,7 +319,9 @@
 @container (max-width: 470px) {
   .project-overview { padding: 16px; }
   .overview-header, .overview-recommendation, .overview-team-strip { flex-wrap: wrap; }
-  .overview-header button, .overview-recommendation .primary-button { margin-left: auto; }
+  .overview-header button,
+  .overview-recommendation .primary-button,
+  .overview-review-action { margin-left: auto; }
   .overview-recommendation .primary-button {
     max-width: 100%;
     min-width: 0;

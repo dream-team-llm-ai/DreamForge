@@ -13,38 +13,21 @@ import type { AuthTokenResponse, ProjectOut } from './api/types'
 import { Login } from './Login'
 import { ErrorPage } from './ErrorPage'
 import { Help } from './Help'
-import { LegalPage, legalDocuments } from './Legal'
+import { LegalPage } from './Legal'
 import { Onboarding } from './Onboarding'
 import { ProjectCreation } from './ProjectCreation'
 import { ProjectInvite } from './ProjectInvite'
 import { Registration } from './Registration'
-import { routePath, useRoute, type Route } from './router'
-import { AppHeader, SkipLink } from './ui'
-import { Workspace } from './workspace/Workspace'
+import { routePath, useRoute } from './router'
+import { applyDocumentSeo, resolveRouteSeo } from './seo'
+import { AppHeader, BackLink, SkipLink, SupportPageLayout } from './ui'
 import './projectActions.css'
-
-const titles: Record<Route['name'], string> = {
-  register: 'Регистрация',
-  login: 'Вход',
-  projects: 'Проекты',
-  'project-new': 'Создание проекта',
-  onboarding: 'Онбординг',
-  export: 'Экспорт проекта',
-  workspace: 'ИИ-тренер',
-  legal: 'Правовые документы',
-  admin: 'Администрирование',
-  home: 'Главная',
-  help: 'Частые вопросы',
-  search: 'Поиск',
-  notifications: 'Уведомления',
-  invite: 'Приглашение в команду',
-  unknown: 'DreamForge',
-}
 
 const Admin = lazy(() => import('./Admin'))
 const ProjectExport = lazy(() => import('./ProjectExport'))
 const Search = lazy(() => import('./Search'))
 const Notifications = lazy(() => import('./Notifications'))
+const Workspace = lazy(() => import('./workspace/Workspace').then(m => ({ default: m.Workspace })))
 
 type ProjectLoad = { key: string; projects: ProjectOut[]; error: string; notFound?: boolean; status?: number }
 
@@ -244,11 +227,9 @@ export function App() {
   }, [go, redirect])
 
   useEffect(() => {
-    if (projectId && result && !project) {
-      document.title = result.notFound ? 'Проект не найден · DreamForge' : 'Ошибка загрузки · DreamForge'
-      return
-    }
-    document.title = `${route.name === 'legal' ? legalDocuments[route.document].title : titles[route.name]} · DreamForge`
+    const projectError =
+      projectId && result && !project ? (result.notFound ? 'not-found' : 'error') : undefined
+    applyDocumentSeo(resolveRouteSeo(route, { projectError }))
   }, [route, projectId, result, project])
 
   function completeAuthentication(next: AuthTokenResponse) {
@@ -299,9 +280,25 @@ export function App() {
     )
   }
 
+  const headerProps = sessionUser ? {
+    profile: sessionUser,
+    onProjects: openProjects,
+    onLogout: clearSession,
+    onProfileChange: handleProfileChange,
+    onAccountDeleted: handleAccountDeleted,
+  } : {}
+
+  const supportFallback = (
+    <SupportPageLayout {...headerProps}>
+      <section className="project-card support-card">
+        <p className="support-status" role="status">Загрузка…</p>
+      </section>
+    </SupportPageLayout>
+  )
+
   if (redirect) return null
-  if (route.name === 'legal') return <LegalPage document={route.document} />
-  if (route.name === 'help') return <Help />
+  if (route.name === 'legal') return <LegalPage {...headerProps} document={route.document} />
+  if (route.name === 'help') return <Help {...headerProps} />
   if (route.name === 'unknown') return <ErrorPage code={404} />
   if (route.name === 'login') return <Login onComplete={completeAuthentication} />
   if (route.name === 'register') return <Registration profile={sessionUser} onComplete={completeAuthentication} />
@@ -356,16 +353,24 @@ export function App() {
   }
 
   if (!sessionUser) return null
-  if (route.name === 'search') return <Suspense fallback={<p role="status">Загрузка…</p>}><Search /></Suspense>
-  if (route.name === 'notifications') return <Suspense fallback={<p role="status">Загрузка…</p>}><Notifications /></Suspense>
+  if (route.name === 'search') return <Suspense fallback={supportFallback}><Search {...headerProps} /></Suspense>
+  if (route.name === 'notifications') return <Suspense fallback={supportFallback}><Notifications {...headerProps} /></Suspense>
   if (result?.notFound) return <ErrorPage code={404} />
   if (result?.status && result.status >= 500) {
     return <ErrorPage code={result.status === 500 ? 500 : 503} retry={() => window.location.reload()} />
   }
   if (route.name === 'admin') {
     return sessionUser.is_admin
-      ? <Suspense fallback={<p role="status">Загрузка…</p>}><Admin /></Suspense>
-      : <main id="main-content" className="project-main"><p role="alert">Требуются права администратора.</p><a href="/projects">К проектам</a></main>
+      ? <Suspense fallback={supportFallback}><Admin {...headerProps} /></Suspense>
+      : (
+        <SupportPageLayout {...headerProps}>
+          <section className="project-card support-card" aria-labelledby="admin-forbidden-title">
+            <BackLink href="/projects" label="К проектам" />
+            <h1 id="admin-forbidden-title">Доступ ограничен</h1>
+            <p className="support-alert" role="alert">Требуются права администратора.</p>
+          </section>
+        </SupportPageLayout>
+      )
   }
 
   if (route.name === 'projects' || (projectId && !project)) {
@@ -379,17 +384,31 @@ export function App() {
           onAccountDeleted={handleAccountDeleted}
         />
         <main className="project-main" id="main-content" tabIndex={-1}>
-          <section className="project-card" aria-labelledby="projects-title">
-            <h1 id="projects-title">Проекты</h1>
-            <div className="projects-actions project-action-row">
-              {route.name === 'projects'
-                ? projectLink('/projects/new', 'Создать проект', 'primary-button')
-                : projectLink('/projects', 'К списку проектов')}
-              {route.name === 'projects' && <button className="text-button" type="button" disabled={demoBusy}
-                onClick={() => void openDemo()}>{demoBusy ? 'Открываем…' : 'Открыть демопроект'}</button>}
-            </div>
-            {route.name === 'projects' && <p className="projects-demo-hint">Демопроект создаёт пример для знакомства с сервисом.</p>}
-            {demoError && <p role="alert">{demoError}</p>}
+          <section className="project-card projects-card" aria-labelledby="projects-title">
+            <header className="projects-header-row">
+              <h1 id="projects-title">Проекты</h1>
+              <div className="projects-actions project-action-row">
+                {route.name === 'projects'
+                  ? projectLink('/projects/new', 'Создать проект', 'primary-button')
+                  : projectLink('/projects', 'К списку проектов')}
+                {route.name === 'projects' && (
+                  <button
+                    className="projects-demo-btn"
+                    type="button"
+                    disabled={demoBusy}
+                    onClick={() => void openDemo()}
+                  >
+                    {demoBusy ? 'Открываем…' : 'Открыть демопроект'}
+                  </button>
+                )}
+              </div>
+            </header>
+            {route.name === 'projects' && (
+              <p className="projects-demo-hint">
+                Демопроект создаёт готовый пример для знакомства с сервисом.
+              </p>
+            )}
+            {demoError && <p className="field-error" role="alert">{demoError}</p>}
             {!result ? (
               <p role="status">Загрузка…</p>
             ) : result.error ? (
@@ -412,14 +431,29 @@ export function App() {
                       {item.description.trim() && <small>{item.description}</small>}
                     </span>
                     <span className="projects-item-status">
-                      {item.onboarding_completed ? 'Рабочая область' : 'Онбординг'}
+                      <span
+                        className={
+                          item.onboarding_completed
+                            ? 'projects-status-badge projects-status-badge--active'
+                            : 'projects-status-badge projects-status-badge--onboarding'
+                        }
+                      >
+                        {item.onboarding_completed ? 'Рабочая область' : 'Онбординг'}
+                      </span>
                       <time dateTime={item.updated_at}>{new Date(item.updated_at).toLocaleString('ru-RU', {
                         dateStyle: 'short', timeStyle: 'short',
                       })}</time>
                     </span>
                   </a>
                 ))}
-                {!result.projects.length && <p className="project-intro">Проектов пока нет.</p>}
+                {!result.projects.length && (
+                  <div className="projects-empty">
+                    <p className="projects-empty-title">Проектов пока нет</p>
+                    <p className="projects-empty-copy">
+                      Создайте новый проект с нуля или откройте готовый демопроект, чтобы познакомиться с интерфейсом.
+                    </p>
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -466,29 +500,49 @@ export function App() {
   }
 
   if (route.name === 'export' && project) {
-    return <Suspense fallback={<p role="status">Загрузка…</p>}><ProjectExport key={project.id} project={project} /></Suspense>
+    return <Suspense fallback={supportFallback}><ProjectExport {...headerProps} key={project.id} project={project} /></Suspense>
   }
 
   if (route.name === 'workspace' && project) {
     return (
-      <Workspace
-        key={`${sessionUser.id}:${project.id}`}
-        profile={sessionUser}
-        project={project}
-        onProjects={openProjects}
-        onLogout={clearSession}
-        onProfileChange={handleProfileChange}
-        onAccountDeleted={handleAccountDeleted}
-        onSelectProject={item => go(projectPath(item))}
-        onCreateProject={() => go('/projects/new')}
-        onProjectUpdated={updated => {
-          setLoaded(current =>
-            current?.key === loadKey
-              ? { ...current, projects: current.projects.map(p => (p.id === updated.id ? updated : p)) }
-              : current,
-          )
-        }}
-      />
+      <Suspense
+        fallback={
+          <div className="project-page">
+            <SkipLink />
+            <AppHeader
+              profile={sessionUser}
+              onProjects={openProjects}
+              onLogout={clearSession}
+              onProfileChange={handleProfileChange}
+              onAccountDeleted={handleAccountDeleted}
+            />
+            <main className="project-main" id="main-content" tabIndex={-1}>
+              <section className="project-card" aria-label="Загрузка рабочего пространства">
+                <p role="status">Загрузка рабочего пространства…</p>
+              </section>
+            </main>
+          </div>
+        }
+      >
+        <Workspace
+          key={`${sessionUser.id}:${project.id}`}
+          profile={sessionUser}
+          project={project}
+          onProjects={openProjects}
+          onLogout={clearSession}
+          onProfileChange={handleProfileChange}
+          onAccountDeleted={handleAccountDeleted}
+          onSelectProject={item => go(projectPath(item))}
+          onCreateProject={() => go('/projects/new')}
+          onProjectUpdated={updated => {
+            setLoaded(current =>
+              current?.key === loadKey
+                ? { ...current, projects: current.projects.map(p => (p.id === updated.id ? updated : p)) }
+                : current,
+            )
+          }}
+        />
+      </Suspense>
     )
   }
 

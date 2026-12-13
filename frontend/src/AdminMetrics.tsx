@@ -40,20 +40,22 @@ export function AdminMetrics() {
     return () => request.abort()
   }, [days])
 
-  return <section aria-labelledby="admin-metrics">
-    <h2 id="admin-metrics">Активность и GigaChat</h2>
-    <label>Период <select value={days} onChange={event => {
-      setError('')
-      setMetrics(null)
-      setDays(Number(event.target.value))
-    }}>
-      {[7, 14, 30, 90].map(value => <option key={value} value={value}>{value} дней</option>)}
-    </select></label>
-    {error && <p role="alert">{error}</p>}
-    {!metrics && !error && <p role="status">Загрузка…</p>}
+  return <section className="admin-section" aria-labelledby="admin-metrics">
+    <div className="admin-section-header">
+      <h2 id="admin-metrics">Активность и GigaChat</h2>
+      <label className="admin-inline-field">Период <select className="admin-select" value={days} onChange={event => {
+        setError('')
+        setMetrics(null)
+        setDays(Number(event.target.value))
+      }}>
+        {[7, 14, 30, 90].map(value => <option key={value} value={value}>{value} дней</option>)}
+      </select></label>
+    </div>
+    {error && <p className="support-alert" role="alert">{error}</p>}
+    {!metrics && !error && <p className="support-status" role="status">Загрузка…</p>}
     {metrics && <>
-      <p>Создано за период и сейчас доступно {metrics.retained_projects_created}. Всего сохранённых проектов {metrics.retained_projects_total}.</p>
-      <p>Дни по {metrics.timezone}. Ошибки считаются среди завершённых попыток с вызовом модели. Среднее время включает подготовку и повторный синтез. «—» означает отсутствие измерения.</p>
+      <p className="admin-note">Создано за период и сейчас доступно {metrics.retained_projects_created}. Всего сохранённых проектов {metrics.retained_projects_total}.</p>
+      <p className="admin-note">Дни по {metrics.timezone}. Ошибки считаются среди завершённых попыток с вызовом модели. Среднее время включает подготовку и повторный синтез. «—» означает отсутствие измерения.</p>
       <div className="admin-table-wrap">
         <table className="admin-table">
           <thead><tr><th>Дата</th><th>Новые / повторы</th><th>Вызовы модели</th><th>Ошибки</th><th>Токены входа / выхода</th><th>Среднее время</th></tr></thead>
@@ -67,8 +69,8 @@ export function AdminMetrics() {
       </div>
       <h3>Причины ошибок за период</h3>
       {Object.keys(metrics.errors_by_code).length
-        ? <ul>{Object.entries(metrics.errors_by_code).map(([code, count]) => <li key={code}>{code} — {count}</li>)}</ul>
-        : <p>Ошибок нет.</p>}
+        ? <ul className="admin-error-list">{Object.entries(metrics.errors_by_code).map(([code, count]) => <li key={code}>{code} — {count}</li>)}</ul>
+        : <p className="admin-note">Ошибок нет.</p>}
     </>}
   </section>
 }
@@ -96,14 +98,16 @@ export function AnnouncementEditor() {
     } finally { setBusy(false) }
   }
 
-  return <form className="account-settings-form" onSubmit={publish}>
-    <h2>Объявление для всех пользователей</h2>
-    <Field id="announcement-title" label="Заголовок" value={title} maxLength={100}
-      required onChange={event => setTitle(event.target.value)} />
-    <label>Текст объявления <textarea value={body} maxLength={2000}
-      required onChange={event => setBody(event.target.value)} /></label>
-    <PrimaryButton type="submit" disabled={busy || !title.trim() || !body.trim()}>Опубликовать</PrimaryButton>
-    {notice && <p role="status">{notice}</p>}
-    {error && <p role="alert">{error}</p>}
-  </form>
+  return <section className="admin-section" aria-labelledby="announcement-heading">
+    <form className="admin-form" onSubmit={publish}>
+      <h2 id="announcement-heading">Объявление для всех пользователей</h2>
+      <Field id="announcement-title" label="Заголовок" value={title} maxLength={100}
+        required onChange={event => setTitle(event.target.value)} />
+      <label className="admin-field-label">Текст объявления <textarea className="admin-textarea" value={body} maxLength={2000}
+        required onChange={event => setBody(event.target.value)} /></label>
+      <PrimaryButton type="submit" disabled={busy || !title.trim() || !body.trim()}>Опубликовать</PrimaryButton>
+      {notice && <p className="admin-notice-ok" role="status">{notice}</p>}
+      {error && <p className="support-alert" role="alert">{error}</p>}
+    </form>
+  </section>
 }

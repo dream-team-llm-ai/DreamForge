@@ -25,6 +25,7 @@ import type {
   ProjectMemberOut,
 } from '../api/types'
 import { Icon, IconButton } from './Icon'
+import { captureOpener, focusInsideDialog, restoreOpenerFocus } from '../dialogFocus'
 import './artifact.css'
 import './backlog.css'
 
@@ -176,17 +177,54 @@ export function Backlog({
   const briefDialogRef = useRef<HTMLDialogElement | null>(null)
   const titleInputRef = useRef<HTMLInputElement | null>(null)
   const briefCloseRef = useRef<HTMLButtonElement | null>(null)
+  const editOpenerRef = useRef<HTMLElement | null>(null)
+  const briefOpenerRef = useRef<HTMLElement | null>(null)
+  const createBtnRef = useRef<HTMLButtonElement | null>(null)
+  const lastSavedIdRef = useRef<string | null>(null)
+  const tableWrapRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    function handlePointerDown(event: PointerEvent) {
+      const wrap = tableWrapRef.current
+      if (!wrap) return
+      const openMenus = wrap.querySelectorAll('details.backlog-action-menu[open]')
+      if (!openMenus.length) return
+      const target = event.target
+      let closedAny = false
+      for (const menu of openMenus) {
+        if (!(target instanceof Node) || !menu.contains(target)) {
+          menu.removeAttribute('open')
+          closedAny = true
+        }
+      }
+      if (closedAny && (!(target instanceof Node) || !wrap.contains(target))) {
+        setConfirmDeleteId(null)
+      }
+    }
+
+    document.addEventListener('pointerdown', handlePointerDown)
+    return () => document.removeEventListener('pointerdown', handlePointerDown)
+  }, [])
 
   useEffect(() => {
     const dialog = editDialogRef.current
     if (!dialog) return
     if (editingItem !== null) {
       if (!dialog.open) {
+        editOpenerRef.current = captureOpener()
+        lastSavedIdRef.current = null
         dialog.showModal()
-        titleInputRef.current?.focus()
+        focusInsideDialog(dialog, titleInputRef.current)
       }
     } else if (dialog.open) {
       dialog.close()
+      const savedId = lastSavedIdRef.current
+      restoreOpenerFocus(
+        editOpenerRef.current,
+        () => (savedId ? document.getElementById(`search-item-${savedId}`) : null) ?? createBtnRef.current,
+      )
+      editOpenerRef.current = null
+      lastSavedIdRef.current = null
     }
   }, [editingItem])
 
@@ -195,11 +233,14 @@ export function Backlog({
     if (!dialog) return
     if (briefItem !== null) {
       if (!dialog.open) {
+        briefOpenerRef.current = captureOpener()
         dialog.showModal()
-        briefCloseRef.current?.focus()
+        focusInsideDialog(dialog, briefCloseRef.current)
       }
     } else if (dialog.open) {
       dialog.close()
+      restoreOpenerFocus(briefOpenerRef.current, () => createBtnRef.current)
+      briefOpenerRef.current = null
     }
   }, [briefItem])
 
@@ -209,6 +250,25 @@ export function Backlog({
   const filteredItems = visibleItems && hasActiveFilters ? visibleItems : filterBacklogItems(items, filters)
 
   const memberNameById = new Map(members.map(member => [member.user_id, member.name]))
+
+  function closeRowMenu(element: HTMLElement | null) {
+    const menu = element?.closest('details.backlog-action-menu')
+    if (menu instanceof HTMLDetailsElement) menu.open = false
+  }
+
+  function handleMenuToggle(currentMenu: HTMLDetailsElement, itemId: string) {
+    if (!currentMenu.open) {
+      if (confirmDeleteId === itemId) setConfirmDeleteId(null)
+      return
+    }
+    const wrap = tableWrapRef.current
+    if (!wrap) return
+    const openMenus = wrap.querySelectorAll('details.backlog-action-menu[open]')
+    for (const menu of openMenus) {
+      if (menu !== currentMenu) menu.removeAttribute('open')
+    }
+    if (confirmDeleteId && confirmDeleteId !== itemId) setConfirmDeleteId(null)
+  }
 
   function selectRow(id: string | null) {
     setSelectedId(id)
@@ -349,6 +409,7 @@ export function Backlog({
         ? await onUpdate(current.id, { ...payload, expected_version: current.version })
         : await onCreate(payload)
       selectRow(saved.id)
+      lastSavedIdRef.current = saved.id
       setEditingItem(null)
     } catch (error) {
       setFormError(errorMessage(error, 'Не удалось сохранить задачу.'))
@@ -404,7 +465,7 @@ export function Backlog({
     <div className="artifact backlog">
       <header className="backlog-header">
         <h1>Бэклог продукта</h1>
-        <button type="button" className="backlog-primary-btn" onClick={openCreateModal}>
+        <button ref={createBtnRef} type="button" className="backlog-primary-btn" onClick={openCreateModal}>
           + Новая задача
         </button>
       </header>
@@ -509,7 +570,7 @@ export function Backlog({
         </p>
       )}
 
-      <div className="backlog-table-wrap">
+      <div ref={tableWrapRef} className="backlog-table-wrap">
         {items.length === 0 ? (
           <div className="backlog-empty">
             <div className="backlog-empty-circle" aria-hidden="true">
@@ -641,6 +702,7 @@ export function Backlog({
                       <td>
                         <details
                           className="backlog-action-menu"
+                          onToggle={event => handleMenuToggle(event.currentTarget, item.id)}
                           onKeyDown={event => {
                             if (event.key !== 'Escape' || !event.currentTarget.open) return
                             event.preventDefault()
@@ -650,75 +712,95 @@ export function Backlog({
                             event.currentTarget.querySelector('summary')?.focus()
                           }}
                         >
-                          <summary aria-label={`Действия для «${item.title}»`}>Действия</summary>
+                          <summary aria-label={`Действия для «${item.title}»`}>
+                            <span>Действия</span>
+                            <svg className="backlog-menu-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                              <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                          </summary>
                           <div className="backlog-actions">
-                          <button
-                            type="button"
-                            className="backlog-action-btn"
-                            aria-label={`Поднять задачу «${item.title}»`}
-                            title="Выше"
-                            disabled={visibleIndex === 0}
-                            onClick={() => moveRelative(item.id, -1)}
-                          >
-                            Поднять выше
-                          </button>
-                          <button
-                            type="button"
-                            className="backlog-action-btn"
-                            aria-label={`Опустить задачу «${item.title}»`}
-                            title="Ниже"
-                            disabled={visibleIndex === filteredItems.length - 1}
-                            onClick={() => moveRelative(item.id, 1)}
-                          >
-                            Опустить ниже
-                          </button>
-                          <button
-                            type="button"
-                            className="backlog-action-btn backlog-action-btn--brief"
-                            aria-label={`AgentBrief для «${item.title}»`}
-                            onClick={() => openBrief(item)}
-                          >
-                            AgentBrief
-                          </button>
-                          <button
-                            type="button"
-                            className="backlog-action-btn"
-                            aria-label={`Редактировать «${item.title}»`}
-                            onClick={() => openEditModal(item)}
-                          >
-                            Редактировать
-                          </button>
-                          {confirmDeleteId === item.id ? (
-                            <>
+                            <button
+                              type="button"
+                              className="backlog-action-btn"
+                              aria-label={`Поднять задачу «${item.title}»`}
+                              title="Выше"
+                              disabled={visibleIndex === 0}
+                              onClick={event => {
+                                closeRowMenu(event.currentTarget)
+                                moveRelative(item.id, -1)
+                              }}
+                            >
+                              Поднять выше
+                            </button>
+                            <button
+                              type="button"
+                              className="backlog-action-btn"
+                              aria-label={`Опустить задачу «${item.title}»`}
+                              title="Ниже"
+                              disabled={visibleIndex === filteredItems.length - 1}
+                              onClick={event => {
+                                closeRowMenu(event.currentTarget)
+                                moveRelative(item.id, 1)
+                              }}
+                            >
+                              Опустить ниже
+                            </button>
+                            <button
+                              type="button"
+                              className="backlog-action-btn backlog-action-btn--brief"
+                              aria-label={`AgentBrief для «${item.title}»`}
+                              onClick={event => {
+                                closeRowMenu(event.currentTarget)
+                                openBrief(item)
+                              }}
+                            >
+                              AgentBrief
+                            </button>
+                            <button
+                              type="button"
+                              className="backlog-action-btn"
+                              aria-label={`Редактировать «${item.title}»`}
+                              onClick={event => {
+                                closeRowMenu(event.currentTarget)
+                                openEditModal(item)
+                              }}
+                            >
+                              Редактировать
+                            </button>
+                            {confirmDeleteId === item.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="backlog-action-btn backlog-action-btn--danger"
+                                  aria-label={`Подтвердить удаление «${item.title}»`}
+                                  disabled={deletingId !== null}
+                                  onClick={event => {
+                                    closeRowMenu(event.currentTarget)
+                                    void handleDelete(item.id)
+                                  }}
+                                >
+                                  Да
+                                </button>
+                                <button
+                                  type="button"
+                                  className="backlog-action-btn"
+                                  disabled={deletingId !== null}
+                                  onClick={() => setConfirmDeleteId(null)}
+                                >
+                                  Нет
+                                </button>
+                              </>
+                            ) : (
                               <button
                                 type="button"
                                 className="backlog-action-btn backlog-action-btn--danger"
-                                aria-label={`Подтвердить удаление «${item.title}»`}
+                                aria-label={`Удалить «${item.title}»`}
                                 disabled={deletingId !== null}
-                                onClick={() => handleDelete(item.id)}
+                                onClick={() => void handleDelete(item.id)}
                               >
-                                Да
+                                Удалить
                               </button>
-                              <button
-                                type="button"
-                                className="backlog-action-btn"
-                                disabled={deletingId !== null}
-                                onClick={() => setConfirmDeleteId(null)}
-                              >
-                                Нет
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              className="backlog-action-btn backlog-action-btn--danger"
-                              aria-label={`Удалить «${item.title}»`}
-                              disabled={deletingId !== null}
-                              onClick={() => handleDelete(item.id)}
-                            >
-                              Удалить
-                            </button>
-                          )}
+                            )}
                           </div>
                         </details>
                       </td>
@@ -752,206 +834,217 @@ export function Backlog({
               <IconButton icon="close" label="Закрыть окно" disabled={saving} onClick={() => setEditingItem(null)} />
             </div>
 
-            <fieldset className="form-fieldset backlog-form-grid" disabled={saving}>
-              <label className="backlog-field backlog-field--full">
-                Название *
-                <input
-                  ref={titleInputRef}
-                  maxLength={MAX_BACKLOG_TITLE}
-                  value={form.title}
-                  placeholder="Например: Автоматический поиск подписок по выписке"
-                  onChange={event => {
-                    setFormError('')
-                    setForm(prev => ({ ...prev, title: event.target.value }))
-                  }}
-                />
-              </label>
+            <div className="backlog-modal-scroll">
+              <fieldset className="form-fieldset backlog-form-stack" disabled={saving}>
+                <div className="backlog-form-grid">
+                  <label className="backlog-field backlog-field--full">
+                    Название *
+                    <input
+                      ref={titleInputRef}
+                      maxLength={MAX_BACKLOG_TITLE}
+                      value={form.title}
+                      placeholder="Например: Автоматический поиск подписок по выписке"
+                      onChange={event => {
+                        setFormError('')
+                        setForm(prev => ({ ...prev, title: event.target.value }))
+                      }}
+                    />
+                  </label>
 
-              <label className="backlog-field">
-                Тип
-                <select
-                  value={form.item_type}
-                  onChange={event =>
-                    setForm(prev => ({ ...prev, item_type: event.target.value as BacklogItemType }))
-                  }
-                >
-                  {ITEM_TYPES.map(type => (
-                    <option key={type} value={type}>
-                      {BACKLOG_TYPE_LABELS[type]}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  <label className="backlog-field">
+                    Тип
+                    <select
+                      value={form.item_type}
+                      onChange={event =>
+                        setForm(prev => ({ ...prev, item_type: event.target.value as BacklogItemType }))
+                      }
+                    >
+                      {ITEM_TYPES.map(type => (
+                        <option key={type} value={type}>
+                          {BACKLOG_TYPE_LABELS[type]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
-              <label className="backlog-field">
-                Приоритет
-                <select
-                  value={form.priority}
-                  onChange={event =>
-                    setForm(prev => ({ ...prev, priority: event.target.value as BacklogPriority }))
-                  }
-                >
-                  {PRIORITIES.map(priority => (
-                    <option key={priority} value={priority}>
-                      {BACKLOG_PRIORITY_LABELS[priority]}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  <label className="backlog-field">
+                    Статус
+                    <select
+                      value={form.status}
+                      onChange={event =>
+                        setForm(prev => ({ ...prev, status: event.target.value as BacklogStatus }))
+                      }
+                    >
+                      {STATUSES.map(status => (
+                        <option key={status} value={status}>
+                          {BACKLOG_STATUS_LABELS[status]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
-              <label className="backlog-field">
-                Статус
-                <select
-                  value={form.status}
-                  onChange={event =>
-                    setForm(prev => ({ ...prev, status: event.target.value as BacklogStatus }))
-                  }
-                >
-                  {STATUSES.map(status => (
-                    <option key={status} value={status}>
-                      {BACKLOG_STATUS_LABELS[status]}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  <label className="backlog-field">
+                    Приоритет
+                    <select
+                      value={form.priority}
+                      onChange={event =>
+                        setForm(prev => ({ ...prev, priority: event.target.value as BacklogPriority }))
+                      }
+                    >
+                      {PRIORITIES.map(priority => (
+                        <option key={priority} value={priority}>
+                          {BACKLOG_PRIORITY_LABELS[priority]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
-              <label className="backlog-field">
-                Эпик
-                <input
-                  maxLength={MAX_BACKLOG_EPIC}
-                  value={form.epic}
-                  placeholder="Например: Подписки"
-                  onChange={event => setForm(prev => ({ ...prev, epic: event.target.value }))}
-                />
-              </label>
+                  <label className="backlog-field">
+                    Исполнитель
+                    <select
+                      value={form.executor}
+                      onChange={event =>
+                        setForm(prev => ({ ...prev, executor: event.target.value as BacklogExecutor }))
+                      }
+                    >
+                      {EXECUTORS.map(executor => (
+                        <option key={executor} value={executor}>
+                          {BACKLOG_EXECUTOR_LABELS[executor]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
 
-              <label className="backlog-field">
-                Ответственный
-                <select
-                  value={form.assignee_user_id}
-                  onChange={event => setForm(prev => ({ ...prev, assignee_user_id: event.target.value }))}
-                >
-                  <option value="">Не назначен</option>
-                  {members.map(member => (
-                    <option key={member.user_id} value={member.user_id}>
-                      {member.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="backlog-field">
-                Исполнитель
-                <select
-                  value={form.executor}
-                  onChange={event =>
-                    setForm(prev => ({ ...prev, executor: event.target.value as BacklogExecutor }))
-                  }
-                >
-                  {EXECUTORS.map(executor => (
-                    <option key={executor} value={executor}>
-                      {BACKLOG_EXECUTOR_LABELS[executor]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="backlog-field">
-                Оценка (часы)
-                <input
-                  type="number"
-                  min="0"
-                  max={MAX_ESTIMATE_HOURS}
-                  step="any"
-                  placeholder="Например: 4"
-                  value={form.estimate_hours}
-                  onChange={event => {
-                    setFormError('')
-                    setForm(prev => ({ ...prev, estimate_hours: event.target.value }))
-                  }}
-                />
-              </label>
-
-              <label className="backlog-field">
-                Story Points
-                <input
-                  type="number"
-                  min="0"
-                  max={MAX_STORY_POINTS}
-                  step="1"
-                  placeholder="Например: 3"
-                  value={form.story_points}
-                  onChange={event => {
-                    setFormError('')
-                    setForm(prev => ({ ...prev, story_points: event.target.value }))
-                  }}
-                />
-              </label>
-
-              <label className="backlog-field backlog-field--full">
-                Обоснование выбора исполнителя
-                <textarea
-                  maxLength={MAX_BACKLOG_REASON}
-                  placeholder="Почему задачу выполняет человек или ИИ-агент?"
-                  value={form.executor_reason}
-                  onChange={event => setForm(prev => ({ ...prev, executor_reason: event.target.value }))}
-                />
-              </label>
-
-              <div className="backlog-field backlog-field--full">
-                <span>Критерии приёмки</span>
-                <div className="backlog-criteria-list">
-                  {form.acceptance_criteria.map((criterion, index) => (
-                    <div key={index} className="backlog-criteria-row">
+                <section className="backlog-form-section" aria-labelledby="backlog-extra-fields-title">
+                  <h3 id="backlog-extra-fields-title" className="backlog-form-section-title">
+                    Дополнительные параметры
+                  </h3>
+                  <div className="backlog-form-grid">
+                    <label className="backlog-field">
+                      Эпик
                       <input
-                        maxLength={MAX_BACKLOG_CRITERION_LEN}
-                        aria-label={`Критерий приёмки ${index + 1}`}
-                        placeholder="Опишите критерий приёмки"
-                        value={criterion}
+                        maxLength={MAX_BACKLOG_EPIC}
+                        value={form.epic}
+                        placeholder="Например: Подписки"
+                        onChange={event => setForm(prev => ({ ...prev, epic: event.target.value }))}
+                      />
+                    </label>
+
+                    <label className="backlog-field">
+                      Ответственный
+                      <select
+                        value={form.assignee_user_id}
+                        onChange={event => setForm(prev => ({ ...prev, assignee_user_id: event.target.value }))}
+                      >
+                        <option value="">Не назначен</option>
+                        {members.map(member => (
+                          <option key={member.user_id} value={member.user_id}>
+                            {member.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="backlog-field">
+                      Оценка (часы)
+                      <input
+                        type="number"
+                        min="0"
+                        max={MAX_ESTIMATE_HOURS}
+                        step="any"
+                        placeholder="Например: 4"
+                        value={form.estimate_hours}
                         onChange={event => {
                           setFormError('')
-                          const nextCriteria = [...form.acceptance_criteria]
-                          nextCriteria[index] = event.target.value
-                          setForm(prev => ({ ...prev, acceptance_criteria: nextCriteria }))
+                          setForm(prev => ({ ...prev, estimate_hours: event.target.value }))
                         }}
                       />
-                      <button
-                        type="button"
-                        className="backlog-action-btn backlog-action-btn--danger"
-                        aria-label={`Удалить критерий ${index + 1}`}
-                        onClick={() => {
-                          const nextCriteria = form.acceptance_criteria.filter((_, idx) => idx !== index)
-                          setForm(prev => ({
-                            ...prev,
-                            acceptance_criteria: nextCriteria.length > 0 ? nextCriteria : [''],
-                          }))
-                        }}
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  ))}
-                </div>
-                <div>
-                  <button
-                    type="button"
-                    className="backlog-secondary-btn"
-                    disabled={form.acceptance_criteria.length >= MAX_BACKLOG_CRITERIA}
-                    onClick={() =>
-                      setForm(prev => ({ ...prev, acceptance_criteria: [...prev.acceptance_criteria, ''] }))
-                    }
-                  >
-                    + Добавить критерий
-                  </button>
-                </div>
-              </div>
-            </fieldset>
+                    </label>
 
-            {formError && (
-              <p className="field-error" role="alert">
-                {formError}
-              </p>
-            )}
+                    <label className="backlog-field">
+                      Story Points
+                      <input
+                        type="number"
+                        min="0"
+                        max={MAX_STORY_POINTS}
+                        step="1"
+                        placeholder="Например: 3"
+                        value={form.story_points}
+                        onChange={event => {
+                          setFormError('')
+                          setForm(prev => ({ ...prev, story_points: event.target.value }))
+                        }}
+                      />
+                    </label>
+
+                    <label className="backlog-field backlog-field--full">
+                      Обоснование выбора исполнителя
+                      <textarea
+                        maxLength={MAX_BACKLOG_REASON}
+                        placeholder="Почему задачу выполняет человек или ИИ-агент?"
+                        value={form.executor_reason}
+                        onChange={event => setForm(prev => ({ ...prev, executor_reason: event.target.value }))}
+                      />
+                    </label>
+
+                    <div className="backlog-field backlog-field--full">
+                      <span>Критерии приёмки</span>
+                      <div className="backlog-criteria-list">
+                        {form.acceptance_criteria.map((criterion, index) => (
+                          <div key={index} className="backlog-criteria-row">
+                            <input
+                              maxLength={MAX_BACKLOG_CRITERION_LEN}
+                              aria-label={`Критерий приёмки ${index + 1}`}
+                              placeholder="Опишите критерий приёмки"
+                              value={criterion}
+                              onChange={event => {
+                                setFormError('')
+                                const nextCriteria = [...form.acceptance_criteria]
+                                nextCriteria[index] = event.target.value
+                                setForm(prev => ({ ...prev, acceptance_criteria: nextCriteria }))
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="backlog-action-btn backlog-action-btn--danger"
+                              aria-label={`Удалить критерий ${index + 1}`}
+                              onClick={() => {
+                                const nextCriteria = form.acceptance_criteria.filter((_, idx) => idx !== index)
+                                setForm(prev => ({
+                                  ...prev,
+                                  acceptance_criteria: nextCriteria.length > 0 ? nextCriteria : [''],
+                                }))
+                              }}
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                      <div>
+                        <button
+                          type="button"
+                          className="backlog-secondary-btn"
+                          disabled={form.acceptance_criteria.length >= MAX_BACKLOG_CRITERIA}
+                          onClick={() =>
+                            setForm(prev => ({ ...prev, acceptance_criteria: [...prev.acceptance_criteria, ''] }))
+                          }
+                        >
+                          + Добавить критерий
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              </fieldset>
+
+              {formError && (
+                <p className="field-error backlog-form-error" role="alert">
+                  {formError}
+                </p>
+              )}
+            </div>
 
             <div className="backlog-modal-actions">
               <button type="button" className="backlog-ghost-btn" disabled={saving} onClick={() => setEditingItem(null)}>
@@ -992,10 +1085,21 @@ export function Backlog({
             </div>
 
             {briefLoading ? (
-              <p role="status">Загрузка брифа…</p>
+              <>
+                <div className="backlog-modal-scroll">
+                  <p role="status">Загрузка брифа…</p>
+                </div>
+                <div className="backlog-modal-actions">
+                  <button type="button" className="backlog-ghost-btn" onClick={closeBrief}>
+                    Закрыть
+                  </button>
+                </div>
+              </>
             ) : briefError ? (
               <>
-                <p className="field-error" role="alert">{briefError}</p>
+                <div className="backlog-modal-scroll">
+                  <p className="field-error" role="alert">{briefError}</p>
+                </div>
                 <div className="backlog-modal-actions">
                   <button
                     type="button"
@@ -1011,22 +1115,30 @@ export function Backlog({
               </>
             ) : activeBrief && (
               <>
-                <div className="backlog-brief-section">
-                  <h3>Что сделать</h3>
-                  <p>{activeBrief.title}</p>
-                </div>
+                <div className="backlog-modal-scroll">
+                  <div className="backlog-brief-section">
+                    <h3>Что сделать</h3>
+                    <p>{activeBrief.title}</p>
+                  </div>
 
-                <div className="backlog-brief-section">
-                  <h3>Критерии приёмки</h3>
-                  {activeBrief.acceptance_criteria.length > 0 ? (
-                    <ul className="backlog-brief-list">
-                      {activeBrief.acceptance_criteria.map((criterion, index) => (
-                        <li key={index}>{criterion}</li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p>Критерии приёмки пока не заданы.</p>
-                  )}
+                  <div className="backlog-brief-section">
+                    <h3>Критерии приёмки</h3>
+                    {activeBrief.acceptance_criteria.length > 0 ? (
+                      <ul className="backlog-brief-list">
+                        {activeBrief.acceptance_criteria.map((criterion, index) => (
+                          <li key={index}>{criterion}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p>Критерии приёмки пока не заданы.</p>
+                    )}
+                  </div>
+
+                  <details className="backlog-brief-section backlog-brief-details">
+                    <summary>Контекст и полный Markdown</summary>
+                    <p>{activeBrief.context_summary}</p>
+                    <pre className="backlog-brief-markdown">{activeBrief.brief_markdown}</pre>
+                  </details>
                 </div>
 
                 <div className="backlog-modal-actions">
@@ -1042,11 +1154,6 @@ export function Backlog({
                     Закрыть
                   </button>
                 </div>
-                <details className="backlog-brief-section">
-                  <summary>Контекст и полный Markdown</summary>
-                  <p>{activeBrief.context_summary}</p>
-                  <pre className="backlog-brief-markdown">{activeBrief.brief_markdown}</pre>
-                </details>
               </>
             )}
           </div>
