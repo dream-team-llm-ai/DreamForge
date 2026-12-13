@@ -5,9 +5,9 @@
 
 - **Задачи:** [Доска Miro](https://miro.com/app/board/uXjVEHRi8WA=/)
 - **Стек и ADR:** `React 19`, `TypeScript 5.9` (`strict: true`), `Vite 7`, Vanilla CSS, History API роутер — [ADR 0003](../docs/decisions/0003-frontend-stack.md).
-- **Контракты и база (`main 2b01d02` — Backend API Freeze):**
-  - Замороженный HTTP-контракт (`/api/v1`, **`46` операций на `33` путях**): [contracts/openapi.json](../contracts/openapi.json)
-  - Чеклист стыковки SPA, `320:3` и `17` экранов `0:1` (Шаг `2.4` до `14.12`, далее полировка `14–18.12`): [backend/docs/backend-architecture-and-plan.md](../backend/docs/backend-architecture-and-plan.md) (§§`2.1`, `2.2`, `6.1`)
+- **Контракты и база:**
+  - HTTP-контракт (`/api/v1`, **`72` операции на `54` путях**): [contracts/openapi.json](../contracts/openapi.json)
+  - Интегрированный SPA: `17` экранов `0:1`, `6` разделов `320:3`, аккаунты, модерация `/admin`, поиск, уведомления, экспорт `/export`, FAQ и базовые правовые страницы `pilot-2026-12` ([backend/docs/backend-architecture-and-plan.md](../backend/docs/backend-architecture-and-plan.md), §§`2.1`, `2.2`, `6.1`)
   - Макеты: [Figma `0:1` + `320:3`](https://www.figma.com/design/Wc8RsitxHTpMnLFvn39kFY/Untitled?node-id=0-1) · Контракт ИИ: [ADR 0002](../docs/decisions/0002-backend-stack.md) · [ADR 0005](../docs/decisions/0005-llm-json-contract-and-providers.md)
 
 ## Архитектура интеграции (`/api/v1`)
@@ -34,7 +34,7 @@
    npm run dev -- --host 127.0.0.1 --port 5173
    Pop-Location
    ```
-3. **Перед коммитом:**
+3. **Перед коммитом (`31` тест):**
    ```powershell
    node --test frontend/tests/*.test.mjs
    Push-Location frontend; npm run build; Pop-Location

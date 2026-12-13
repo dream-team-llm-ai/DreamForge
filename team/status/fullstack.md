@@ -73,3 +73,11 @@
 - Контракты/решения: OpenAPI, backend и миграции не менялись; правовые документы остаются черновиками до утверждения владельцем.
 - Нужно от других: утвердить редакции правовых документов и контакт оператора до приглашения участников пилота.
 - Дальше: PR в `main`, синхронизация активных веток `dev/*` (`dev/backend`, `dev/frontend`, `dev/ai`, `dev/docs`, исключая `maint/frontend-mocks`) и выкладка на VPS по отдельной команде.
+
+## 2026-12-13 — базовые правовые документы для хакатона и актуализация документации — Agent: Antigravity
+
+- Сделано: для учебного хакатонного пилота закреплены базовые правовые документы (`pilot-2026-12`) в `frontend/src/Legal.tsx` без отдельного юридического контакта оператора; обновлён `frontend/tests/public-pages.test.mjs`. Актуализирована документация проекта (`README.md`, `docs/product/pilot-readiness.md`, `backend/README.md`, `frontend/README.md`, `docs/decisions/README.md`, локальные `TASK.md` и матрица QA).
+- Проверки: `ruff format --check`, `ruff check`, `mypy --strict`, `pytest` (`216 passed`), `alembic check`, `npm run build` (`tsc --noEmit && vite build`), `node --test tests/*.test.mjs` (`31 pass / 0 fail`), `check-scope.ps1 OK`.
+- Контракты/решения: `PILOT_DOCUMENT_VERSION` (`pilot-2026-12`) и OpenAPI (`72` операции на `54` путях) без изменений; для публичного запуска вне хакатона по-прежнему требуется юридическое оформление по 152-ФЗ.
+- Нужно от других: команда и данные на VPS по отдельной команде выкладки.
+- Дальше: PR в `main` и синхронизация активных веток (`dev/backend`, `dev/frontend`, `dev/ai`, `dev/docs`, без `maint/frontend-mocks`).
