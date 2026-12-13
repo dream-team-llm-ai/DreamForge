@@ -10,7 +10,13 @@ import type { AuthTokenResponse } from './api/types'
 function Brand({ compact = false }: { compact?: boolean }) {
   return (
     <div className="brand">
-      <img src={compact ? headerBrandIcon : brandIcon} alt="" aria-hidden="true" />
+      <img
+        src={compact ? headerBrandIcon : brandIcon}
+        alt=""
+        width={compact ? 23 : 27}
+        height={compact ? 20 : 24}
+        aria-hidden="true"
+      />
       <span>AI PDLC-тренер</span>
     </div>
   )
@@ -24,31 +30,49 @@ export function PrimaryButton(props: ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button {...props} className="primary-button" />
 }
 
-export function AppHeader({
-  profile,
-  workspace = false,
-  onProjects,
-  onLogout,
-  onProfileChange,
-  onAccountDeleted,
-}: {
+export type HeaderAccountProps = {
   profile?: Profile
-  workspace?: ReactNode
   onProjects?: () => void
   onLogout?: () => void
   onProfileChange?: (next: AuthTokenResponse) => void
   onAccountDeleted?: () => void
+}
+
+export function AppHeader({
+  profile,
+  workspace = false,
+  surface = 'auth',
+  rightAction,
+  onProjects,
+  onLogout,
+  onProfileChange,
+  onAccountDeleted,
+}: HeaderAccountProps & {
+  workspace?: ReactNode
+  surface?: 'auth' | 'page'
+  rightAction?: ReactNode
 }) {
-  if (!profile) return <header className="account-header"><Brand /></header>
+  if (!profile) {
+    if (surface === 'page') {
+      return (
+        <header className="project-header">
+          <a className="brand-link" href="/projects"><Brand compact /></a>
+          {rightAction ? <div className="project-header-actions">{rightAction}</div> : null}
+        </header>
+      )
+    }
+    return <header className="account-header"><Brand /></header>
+  }
 
   return (
     <header className={workspace ? 'project-header project-header--workspace' : 'project-header'}>
-      {!workspace && <Brand compact />}
+      {!workspace && <a className="brand-link" href="/projects"><Brand compact /></a>}
       {typeof workspace !== 'boolean' && workspace}
       <div className="project-header-actions">
-        <a className="text-button" href="/search" target={workspace ? '_blank' : undefined} rel="noopener"
+        <a className="header-nav-link" href="/search" target={workspace ? '_blank' : undefined} rel="noopener"
           aria-label={workspace ? 'Поиск в новой вкладке' : undefined}>
-          Поиск{workspace && <> <ExternalLinkIcon /></>}
+          <span>Поиск</span>
+          {workspace && <ExternalLinkIcon />}
         </a>
         <AccountMenu
           profile={profile}
@@ -62,10 +86,52 @@ export function AppHeader({
   )
 }
 
+export function BackLink({ href, label }: { href: string; label: string }) {
+  return (
+    <a className="support-back-link" href={href}>
+      <img src={backIcon} alt="" width={11} height={12} aria-hidden="true" />
+      <span>{label}</span>
+    </a>
+  )
+}
+
+export function SupportPageLayout({
+  profile,
+  onProjects,
+  onLogout,
+  onProfileChange,
+  onAccountDeleted,
+  publicAction,
+  mainClassName,
+  children,
+}: HeaderAccountProps & {
+  publicAction?: ReactNode
+  mainClassName?: string
+  children: ReactNode
+}) {
+  return (
+    <div className="project-page">
+      <SkipLink />
+      <AppHeader
+        surface="page"
+        profile={profile}
+        rightAction={publicAction}
+        onProjects={onProjects}
+        onLogout={onLogout}
+        onProfileChange={onProfileChange}
+        onAccountDeleted={onAccountDeleted}
+      />
+      <main id="main-content" tabIndex={-1} className={mainClassName ? `project-main ${mainClassName}` : 'project-main'}>
+        {children}
+      </main>
+    </div>
+  )
+}
+
 export function BackButton({ onClick }: { onClick: () => void }) {
   return (
     <button className="project-back" type="button" onClick={onClick}>
-      <img src={backIcon} alt="" aria-hidden="true" />
+      <img src={backIcon} alt="" width={11} height={12} aria-hidden="true" />
       Назад
     </button>
   )

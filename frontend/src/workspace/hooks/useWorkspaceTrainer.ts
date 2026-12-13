@@ -302,8 +302,9 @@ export function useWorkspaceTrainer(params: {
   const send = useCallback(
     async (text: string, _topic?: PromptId, quickReplySourceIds?: string[], useOriginalSources = false) => {
       const content = text.trim()
-      if (sendLock.current || content.length < 1 || content.length > 4000 || materialIds.length > 20) return
-      if (content === draft.trim() && draftMode !== trainerMode) return
+      const hasTooManyMaterials = !useOriginalSources && quickReplySourceIds === undefined && materialIds.length > 20
+      if (sendLock.current || content.length < 1 || content.length > 4000 || hasTooManyMaterials) return
+      if (!useOriginalSources && quickReplySourceIds === undefined && content === draft.trim() && draftMode !== trainerMode) return
 
       const isFirst =
         !trainerDialogSummary || !persistedDialogIdsRef.current.has(trainerDialogSummary.id)

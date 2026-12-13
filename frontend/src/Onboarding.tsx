@@ -4,6 +4,7 @@ import { ApiError, errorMessage } from './api/client'
 import { projectApi } from './api/projects'
 import type { AuthTokenResponse, OnboardingOut, ProjectOut } from './api/types'
 import { AppHeader, BackButton, PrimaryButton, SkipLink } from './ui'
+import './projectActions.css'
 
 const steps = [
   {
@@ -141,7 +142,7 @@ export function Onboarding({
             <p className="onboarding-description" id="onboarding-description">{step.description}</p>
             {stepIndex === 0 && <p className="onboarding-description">После трёх коротких шагов откроется рабочая область проекта.</p>}
             {stepIndex === 2 && <p className="onboarding-description">После завершения откроется рабочая область проекта.</p>}
-            <div className="onboarding-fields">
+            <div className={stepIndex === 0 && answers.needs_idea_help ? 'onboarding-fields onboarding-idea-optional' : 'onboarding-fields'}>
               <textarea
                 id="onboarding-answer"
                 aria-labelledby="onboarding-title"
@@ -174,16 +175,37 @@ export function Onboarding({
                   У меня пока нет идеи, нужна помощь с её поиском
                 </label>
               )}
+              {stepIndex === 0 && answers.needs_idea_help && (
+                <p className="onboarding-helper-banner" role="status">
+                  Отлично: на старте выделим главный шаг «Разобрать идею» с ИИ-тренером. Поле выше можно оставить пустым.
+                </p>
+              )}
               {ideaError && (
                 <p className="field-error" id="onboarding-error" role="alert">
                   Опишите идею или отметьте, что нужна помощь.
                 </p>
               )}
             </div>
+            {stepIndex === 2 && answers.needs_idea_help && (
+              <section className="onboarding-finish-card" aria-label="Следующий шаг после онбординга">
+                <span className="onboarding-finish-badge">Главный шаг на старте</span>
+                <h2>Разобрать идею с ИИ-тренером</h2>
+                <p>
+                  Мы откроем рабочую область с подсказкой для первого диалога и подбора продуктовой идеи.
+                  Раздел «Обзор проекта» также остаётся доступным напрямую в панели проекта.
+                </p>
+              </section>
+            )}
             <div className="onboarding-actions">
               <BackButton onClick={back} />
               <PrimaryButton type="submit" disabled={saving} aria-busy={saving}>
-                {saving ? 'Сохраняем…' : stepIndex === 2 ? 'Завершить' : 'Далее'}
+                {saving
+                  ? 'Сохраняем…'
+                  : stepIndex === 2
+                    ? answers.needs_idea_help
+                      ? 'Перейти к разбору идеи'
+                      : 'Завершить'
+                    : 'Далее'}
               </PrimaryButton>
             </div>
             {submitError && (

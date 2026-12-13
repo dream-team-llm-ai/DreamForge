@@ -69,7 +69,12 @@ export function Theory({ section, scrollTop, onPosition, onOpenTab }: {
   return (
     <div className="theory">
       <details className="theory-nav" open>
-        <summary>Содержание</summary>
+        <summary>
+          <svg className="theory-nav-chevron" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 6L8 10L12 6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <span>Содержание</span>
+        </summary>
         <nav aria-label="Содержание теории">
         {groups.map(group => (
           <div className="theory-nav-group" key={group.label}>

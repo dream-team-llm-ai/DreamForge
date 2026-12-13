@@ -75,6 +75,7 @@ export interface ConflictController {
 
 export interface EditorBinding<T> extends ConflictController {
   value: T
+  version?: number
   error: string
   change: (next: T) => void
 }
@@ -96,6 +97,7 @@ export interface WorkspaceState {
   menu: PanelId | null
   menuPos: { left: number; originX: number }
   historyOpen: boolean
+  artifactHistoryModule: ArtifactModule | null
   tabLimitNotice: boolean
   tabsAtLimit: boolean
   draggedTab: ToolId | null
@@ -160,6 +162,8 @@ export interface WorkspaceActions {
   clampSplit: (value: number) => number
   setMenu: (panel: PanelId | null) => void
   setHistoryOpen: (open: boolean) => void
+  openArtifactHistory: (module: ArtifactModule) => void
+  closeArtifactHistory: () => void
   setDraggedTab: (tool: ToolId | null) => void
   openTool: (tool: ToolId, panel?: PanelId, section?: StageId) => void
   openTheory: (panel?: PanelId) => void
@@ -340,6 +344,13 @@ export function WorkspaceProvider({
   const closeHistoryOverlay = useCallback(() => {
     layoutState.setHistoryOpen(false)
   }, [layoutState.setHistoryOpen])
+  const [artifactHistoryModule, setArtifactHistoryModule] = useState<ArtifactModule | null>(null)
+  const openArtifactHistory = useCallback((module: ArtifactModule) => {
+    setArtifactHistoryModule(module)
+  }, [])
+  const closeArtifactHistory = useCallback(() => {
+    setArtifactHistoryModule(null)
+  }, [])
 
   const trainer = useWorkspaceTrainer({
     projectId,
@@ -547,6 +558,7 @@ export function WorkspaceProvider({
         menu: layoutState.menu,
         menuPos: layoutState.menuPos,
         historyOpen: layoutState.historyOpen,
+        artifactHistoryModule,
         tabLimitNotice: layoutState.tabLimitNotice,
         tabsAtLimit: layoutState.tabsAtLimit,
         draggedTab: layoutState.draggedTab,
@@ -610,6 +622,8 @@ export function WorkspaceProvider({
         clampSplit: layoutState.clampSplit,
         setMenu: layoutState.setMenu,
         setHistoryOpen: layoutState.setHistoryOpen,
+        openArtifactHistory,
+        closeArtifactHistory,
         setDraggedTab: layoutState.setDraggedTab,
         openTool: layoutState.openTool,
         openTheory: layoutState.openTheory,
@@ -671,7 +685,9 @@ export function WorkspaceProvider({
       setActiveField,
       trainerReviewTargetId,
       artifacts.analysisEditor,
+      artifactHistoryModule,
       artifacts.canvasEditor,
+      closeArtifactHistory,
       artifacts.flushArtifact,
       artifacts.ikrEditor,
       artifacts.materials,
@@ -692,6 +708,7 @@ export function WorkspaceProvider({
       onProfileChange,
       onProjects,
       onSelectProject,
+      openArtifactHistory,
       overview,
       planning,
       profile,

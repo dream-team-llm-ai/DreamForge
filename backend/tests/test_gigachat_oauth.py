@@ -759,3 +759,15 @@ async def test_model_id_sanitization_tool_call_parsing_and_no_secret_logs() -> N
     finally:
         configure_logging(level=logging.INFO, log_format="text")
         await provider.aclose()
+
+
+async def test_gigachat_http_client_disables_trust_env() -> None:
+    """HTTP-клиент GigaChat отключает trust_env, чтобы не утечь через прокси окружения."""
+    provider = GigaChatProvider(
+        _make_settings(),
+        transport=httpx.MockTransport(lambda _req: _oauth_ok_response()),
+    )
+    try:
+        assert provider._client._trust_env is False
+    finally:
+        await provider.aclose()

@@ -306,10 +306,13 @@ class ResearchAnalysisData(BaseModel):
 
 class ArtifactVersionInfo(BaseModel):
     version: int
+    author_user_id: str | None = None
     author_name: str | None
     source: str
     created_at: datetime
     rationale: str | None = None
+    summary: str | None = None
+    cited_source_ids: list[str] = Field(default_factory=list)
 
 
 class ArtifactVersionDetail(ArtifactVersionInfo):

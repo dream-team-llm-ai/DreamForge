@@ -35,6 +35,27 @@ export const PROJECT_STATUS_LABELS: Record<ProjectStatus, string> = {
   completed: 'Завершён',
 }
 
+export const OVERVIEW_MODULE_TITLES: Record<ProjectOverviewModuleKey, string> = {
+  ikr: 'ИКР',
+  research_plan: 'План исследования',
+  research_analysis: 'Анализ исследования',
+  smarter: 'SMARTER',
+  canvas: 'Lean Canvas',
+  story_map: 'User Story Map',
+  backlog: 'Бэклог',
+  sprint: 'Спринт',
+}
+
+export interface OverviewReviewAlert {
+  targetKey: string
+  targetTitle: string
+  triggerKey: ProjectOverviewModuleKey | null
+  triggerTitle: string | null
+  toolId: ToolId | null
+  reason: string
+  actionLabel: string
+}
+
 const RECOMMENDED_STEP_DETAILS: Record<
   ProjectOverviewModuleKey | 'general',
   { hint: string; ctaLabel: string }
@@ -110,6 +131,49 @@ export function moduleKeyToToolId(
   return Object.hasOwn(MODULE_KEY_TO_TOOL_ID, key)
     ? MODULE_KEY_TO_TOOL_ID[key as ProjectOverviewModuleKey | 'general']
     : null
+}
+
+/** Возвращает локализованную серверную причину и прямое действие для устаревшего раздела. */
+export function getOverviewReviewAlert(overview: ProjectOverviewOut): OverviewReviewAlert | null {
+  const reviewModules = overview.phases.flatMap(phase => phase.modules).filter(mod => mod.needs_review)
+  if (!reviewModules.length) return null
+
+  const target = reviewModules.find(mod => mod.key === 'canvas') ?? reviewModules[0]
+  const targetTitle =
+    target.title.trim() ||
+    (Object.hasOwn(OVERVIEW_MODULE_TITLES, target.key)
+      ? OVERVIEW_MODULE_TITLES[target.key as ProjectOverviewModuleKey]
+      : target.key)
+
+  const rawTrigger = target.review_trigger
+  const triggerKey =
+    typeof rawTrigger === 'string' &&
+    rawTrigger !== target.key &&
+    Object.hasOwn(OVERVIEW_MODULE_TITLES, rawTrigger)
+      ? (rawTrigger as ProjectOverviewModuleKey)
+      : null
+  const triggerTitle = triggerKey ? OVERVIEW_MODULE_TITLES[triggerKey] : null
+
+  let reason = 'Обновился один из предыдущих этапов — проверьте актуальность раздела.'
+  if (triggerTitle) {
+    if (target.key === 'canvas' && triggerKey === 'research_analysis') {
+      reason = `Раздел «${triggerTitle}» обновился позже «${targetTitle}» — стоит сверить выводы и блоки Canvas.`
+    } else if (target.key === 'canvas') {
+      reason = `Раздел «${triggerTitle}» обновился позже «${targetTitle}» — стоит сверить блоки Canvas.`
+    } else {
+      reason = `Раздел «${triggerTitle}» обновился позже «${targetTitle}» — проверьте актуальность раздела.`
+    }
+  }
+
+  return {
+    targetKey: target.key,
+    targetTitle,
+    triggerKey,
+    triggerTitle,
+    toolId: moduleKeyToToolId(target.key),
+    reason,
+    actionLabel: `Пересмотреть ${targetTitle}`,
+  }
 }
 
 /** Возвращает локализованный заголовок, подсказку и CTA для рекомендованного шага. */

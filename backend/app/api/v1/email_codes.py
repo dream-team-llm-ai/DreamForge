@@ -93,8 +93,10 @@ async def confirm_email_verification(
     user: CurrentUserDep,
     factory: SessionFactoryDep,
     settings: SettingsDep,
+    limiter: RateLimiterDep,
 ) -> AuthTokenResponse:
     require_email_codes(settings)
+    limiter.check_ip_limit("verify_confirm", user.id, 20, enabled=True)
     return await confirm_profile_code(factory, user, "verify", payload.code, settings)
 
 
@@ -123,6 +125,8 @@ async def confirm_email_change(
     user: CurrentUserDep,
     factory: SessionFactoryDep,
     settings: SettingsDep,
+    limiter: RateLimiterDep,
 ) -> AuthTokenResponse:
     require_email_codes(settings)
+    limiter.check_ip_limit("email_change_confirm", user.id, 20, enabled=True)
     return await confirm_profile_code(factory, user, "change", payload.code, settings)

@@ -204,6 +204,9 @@ def register_exception_handlers(app: FastAPI, cors_origins: Sequence[str]) -> No
                 },
             )
         headers: dict[str, str] = {"X-Content-Type-Options": "nosniff"}
+        req_path = request.url.path
+        if req_path == "/api" or req_path.startswith("/api/"):
+            headers["Cache-Control"] = "no-store"
         origin = request.headers.get("origin")
         if origin and origin in allowed_origins:
             headers["Access-Control-Allow-Origin"] = origin
@@ -243,15 +246,20 @@ class BodySizeLimitMiddleware:
             return
 
         limit = self.max_body_size
+        path = str(scope.get("path", ""))
+        is_api = path == "/api" or path.startswith("/api/")
         content_length = _parse_content_length(scope)
         if content_length is not None and content_length > limit:
+            err_headers = {"X-Content-Type-Options": "nosniff"}
+            if is_api:
+                err_headers["Cache-Control"] = "no-store"
             response = JSONResponse(
                 status_code=413,
                 content=_build_error_payload(
                     code="PAYLOAD_TOO_LARGE",
                     message=_HTTP_STATUS_DEFAULT_MESSAGES[413],
                 ),
-                headers={"X-Content-Type-Options": "nosniff"},
+                headers=err_headers,
             )
             await response(scope, receive, send)
             return
@@ -273,8 +281,14 @@ class BodySizeLimitMiddleware:
             if message["type"] == "http.response.start":
                 response_started = True
                 raw_headers = list(message.get("headers", []))
+                changed = False
                 if not any(name.lower() == b"x-content-type-options" for name, _ in raw_headers):
                     raw_headers.append((b"x-content-type-options", b"nosniff"))
+                    changed = True
+                if is_api and not any(name.lower() == b"cache-control" for name, _ in raw_headers):
+                    raw_headers.append((b"cache-control", b"no-store"))
+                    changed = True
+                if changed:
                     message = {**message, "headers": raw_headers}
             await send(message)
 
@@ -283,13 +297,16 @@ class BodySizeLimitMiddleware:
         except _PayloadTooLargeError:
             if response_started:
                 raise
+            err_headers = {"X-Content-Type-Options": "nosniff"}
+            if is_api:
+                err_headers["Cache-Control"] = "no-store"
             response = JSONResponse(
                 status_code=413,
                 content=_build_error_payload(
                     code="PAYLOAD_TOO_LARGE",
                     message=_HTTP_STATUS_DEFAULT_MESSAGES[413],
                 ),
-                headers={"X-Content-Type-Options": "nosniff"},
+                headers=err_headers,
             )
             await response(scope, receive, send)
 

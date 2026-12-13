@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { AccountLayout, PasswordField, validAccountEmail } from './AccountLayout'
 import { EmailCodeForm } from './EmailCodeForm'
+import { ExternalLinkIcon } from './ExternalLinkIcon'
 import { LegalLinks, PILOT_DOCUMENT_VERSION } from './Legal'
 import { accountApi, type Profile } from './api/account'
 import { errorMessage } from './api/client'
@@ -95,9 +96,12 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
   if (created) return (
     <AccountLayout title="Аккаунт создан">
       <EmailCodeForm address={created.user.email} onBusyChange={setVerifying} onComplete={onComplete} />
-      <button className="text-button" type="button" disabled={verifying} onClick={() => onComplete(created)}>
-        Подтвердить позже в настройках
-      </button>
+      <div className="registration-login">
+        <button className="text-button" type="button" disabled={verifying} onClick={() => onComplete(created)}>
+          Подтвердить позже в настройках
+        </button>
+      </div>
+      <LegalLinks />
     </AccountLayout>
   )
 
@@ -117,11 +121,11 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
           aria-describedby="invite-code-help"
           value={values.invite_code} error={errors.invite_code}
           onChange={event => change('invite_code', event.target.value)} />
-        <p id="invite-code-help" className="field-hint">Если организатор выдал код, введите его. Если регистрация закрыта и кода нет, обратитесь к организатору.</p>
+        <p id="invite-code-help" className="field-hint">Оставьте пустым, если код не выдал организатор пилота.</p>
         <label className="legal-choice"><input type="checkbox" checked={termsAccepted}
-          onChange={event => setTermsAccepted(event.target.checked)} /> <span>Принимаю <a href="/terms?from=registration" target="_blank" rel="noreferrer">условия учебного пилота</a></span></label>
+          onChange={event => setTermsAccepted(event.target.checked)} /> <span>Принимаю <a href="/terms?from=registration" target="_blank" rel="noreferrer">условия учебного пилота <ExternalLinkIcon /></a></span></label>
         <label className="legal-choice"><input type="checkbox" checked={privacyAccepted}
-          onChange={event => setPrivacyAccepted(event.target.checked)} /> <span>Согласен на <a href="/consent?from=registration" target="_blank" rel="noreferrer">обработку данных для учебного пилота</a></span></label>
+          onChange={event => setPrivacyAccepted(event.target.checked)} /> <span>Согласен на <a href="/consent?from=registration" target="_blank" rel="noreferrer">обработку данных для учебного пилота <ExternalLinkIcon /></a></span></label>
         <div className="registration-submit">
           <PrimaryButton type="submit" disabled={saving} aria-busy={saving}>{saving ? 'Создаём…' : 'Зарегистрироваться'}</PrimaryButton>
         </div>

@@ -164,3 +164,83 @@ async def test_email_code_limits(
                 assert result.status_code == 400
         result = await client.post(f"{path}/confirm", headers=headers, json={"code": code})
         assert result.status_code == 400 and result.json()["error"]["code"] == "EMAIL_CODE_INVALID"
+
+
+async def test_confirm_profile_codes_rate_limit(
+    app_client_factory: Callable[..., AbstractAsyncContextManager[tuple[FastAPI, AsyncClient]]],
+    email_settings: Settings,
+    outbox: list[tuple[str, str]],
+) -> None:
+    async with app_client_factory(settings=email_settings) as (_, client):
+        headers, _ = await _register(client)
+        assert (
+            await client.post(f"{_AUTH}/me/email-verification/request", headers=headers)
+        ).status_code == 202
+        for _ in range(20):
+            bad = await client.post(
+                f"{_AUTH}/me/email-verification/confirm",
+                headers=headers,
+                json={"code": "000000"},
+            )
+            assert bad.status_code == 400
+        limited = await client.post(
+            f"{_AUTH}/me/email-verification/confirm",
+            headers=headers,
+            json={"code": "000000"},
+        )
+        assert limited.status_code == 429
+        assert limited.json()["error"]["code"] == "RATE_LIMITED"
+        assert "Retry-After" in limited.headers
+
+        req_change = await client.post(
+            f"{_AUTH}/me/email-change/request",
+            headers=headers,
+            json={"email": "next@example.com", "current_password": _PASSWORD},
+        )
+        assert req_change.status_code == 202
+        for _ in range(20):
+            bad = await client.post(
+                f"{_AUTH}/me/email-change/confirm",
+                headers=headers,
+                json={"code": "000000"},
+            )
+            assert bad.status_code == 400
+        limited_change = await client.post(
+            f"{_AUTH}/me/email-change/confirm",
+            headers=headers,
+            json={"code": "000000"},
+        )
+        assert limited_change.status_code == 429
+        assert limited_change.json()["error"]["code"] == "RATE_LIMITED"
+        assert "Retry-After" in limited_change.headers
+
+
+async def test_confirm_email_change_rechecks_allowed_domain(
+    app_client_factory: Callable[..., AbstractAsyncContextManager[tuple[FastAPI, AsyncClient]]],
+    email_settings: Settings,
+    outbox: list[tuple[str, str]],
+) -> None:
+    async with app_client_factory(settings=email_settings) as (app, client):
+        headers, _ = await _register(client)
+        req_change = await client.post(
+            f"{_AUTH}/me/email-change/request",
+            headers=headers,
+            json={"email": "student-new@example.com", "current_password": _PASSWORD},
+        )
+        assert req_change.status_code == 202
+        code = outbox[-1][1]
+
+        app.state.settings = app.state.settings.model_copy(
+            update={"registration_allowed_email_domains": "urfu.ru"}
+        )
+        blocked = await client.post(
+            f"{_AUTH}/me/email-change/confirm",
+            headers=headers,
+            json={"code": code},
+        )
+        assert blocked.status_code == 403
+        assert blocked.json()["error"]["code"] == "REGISTRATION_DOMAIN_NOT_ALLOWED"
+
+        me = await client.get(f"{_AUTH}/me", headers=headers)
+        assert me.status_code == 200
+        assert me.json()["email"] == _ADDRESS

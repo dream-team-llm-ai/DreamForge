@@ -68,11 +68,14 @@ def normalize_module_status(raw_status: str | None) -> OverviewModuleStatus:
     return "not_started"
 
 
-def compute_needs_review_map(snapshots: Sequence[ArtifactSnapshot]) -> dict[str, bool]:
-    """Вычисляет needs_review вдоль цепочки ikr -> research_plan -> ... -> story_map."""
+def compute_review_trigger_map(
+    snapshots: Sequence[ArtifactSnapshot],
+) -> dict[str, str | None]:
+    """Возвращает ключ самого свежего upstream-модуля цепочки, вызвавшего needs_review."""
     by_module = {snap.module_type: snap for snap in snapshots}
-    result: dict[str, bool] = {}
+    triggers: dict[str, str | None] = {}
     max_upstream_ts: datetime | None = None
+    max_upstream_module: str | None = None
 
     for module_name in ARTIFACT_REVIEW_CHAIN:
         snap = by_module.get(module_name)
@@ -82,19 +85,30 @@ def compute_needs_review_map(snapshots: Sequence[ArtifactSnapshot]) -> dict[str,
             or snap.version <= 0
             or snap.updated_at is None
         ):
-            result[module_name] = False
+            triggers[module_name] = None
             continue
 
         cur_ts = _normalize_snapshot_utc(snap.updated_at)
         if cur_ts is None:
-            result[module_name] = False
+            triggers[module_name] = None
             continue
 
-        result[module_name] = max_upstream_ts is not None and max_upstream_ts > cur_ts
-        if max_upstream_ts is None or cur_ts > max_upstream_ts:
-            max_upstream_ts = cur_ts
+        if max_upstream_ts is not None and max_upstream_ts > cur_ts:
+            triggers[module_name] = max_upstream_module
+        else:
+            triggers[module_name] = None
 
-    return result
+        if max_upstream_ts is None or cur_ts >= max_upstream_ts:
+            max_upstream_ts = cur_ts
+            max_upstream_module = module_name
+
+    return triggers
+
+
+def compute_needs_review_map(snapshots: Sequence[ArtifactSnapshot]) -> dict[str, bool]:
+    """Вычисляет needs_review вдоль цепочки ikr -> research_plan -> ... -> story_map."""
+    triggers = compute_review_trigger_map(snapshots)
+    return {module_name: triggers[module_name] is not None for module_name in ARTIFACT_REVIEW_CHAIN}
 
 
 def build_related_artifacts_summary(
@@ -219,6 +233,7 @@ class OverviewModuleOut(BaseModel):
     title: str
     status: OverviewModuleStatus
     needs_review: bool = False
+    review_trigger: str | None = None
 
 
 class OverviewPhaseOut(BaseModel):
@@ -260,20 +275,22 @@ def build_project_overview(
         for mod_key, mod_status in extra_statuses.items():
             statuses[mod_key] = mod_status
 
-    needs_review = compute_needs_review_map(snapshots)
+    review_triggers = compute_review_trigger_map(snapshots)
 
     phase_1_modules = [
         OverviewModuleOut(
             key="ikr",
             title="ИКР",
             status=statuses.get("ikr", "not_started"),
-            needs_review=needs_review.get("ikr", False),
+            needs_review=review_triggers.get("ikr") is not None,
+            review_trigger=review_triggers.get("ikr"),
         ),
         OverviewModuleOut(
             key="research_plan",
             title="План исследования",
             status=statuses.get("research_plan", "not_started"),
-            needs_review=needs_review.get("research_plan", False),
+            needs_review=review_triggers.get("research_plan") is not None,
+            review_trigger=review_triggers.get("research_plan"),
         ),
     ]
     phase_2_modules = [
@@ -281,19 +298,22 @@ def build_project_overview(
             key="smarter",
             title="SMARTER",
             status=statuses.get("smarter", "not_started"),
-            needs_review=needs_review.get("smarter", False),
+            needs_review=review_triggers.get("smarter") is not None,
+            review_trigger=review_triggers.get("smarter"),
         ),
         OverviewModuleOut(
             key="canvas",
             title="Lean Canvas",
             status=statuses.get("canvas", "not_started"),
-            needs_review=needs_review.get("canvas", False),
+            needs_review=review_triggers.get("canvas") is not None,
+            review_trigger=review_triggers.get("canvas"),
         ),
         OverviewModuleOut(
             key="story_map",
             title="User Story Map",
             status=statuses.get("story_map", "not_started"),
-            needs_review=needs_review.get("story_map", False),
+            needs_review=review_triggers.get("story_map") is not None,
+            review_trigger=review_triggers.get("story_map"),
         ),
     ]
     phase_3_modules = [
@@ -302,12 +322,14 @@ def build_project_overview(
             title="Бэклог",
             status=statuses.get("backlog", "not_started"),
             needs_review=False,
+            review_trigger=None,
         ),
         OverviewModuleOut(
             key="sprint",
             title="Спринт",
             status=statuses.get("sprint", "not_started"),
             needs_review=False,
+            review_trigger=None,
         ),
     ]
 

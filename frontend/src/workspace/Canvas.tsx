@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   MAX_ARTIFACT_JSON_BYTES,
   MAX_CANVAS_ITEMS_PER_BLOCK,
@@ -78,11 +78,12 @@ const BOTTOM_BLOCKS: readonly CanvasBlockSpec[] = [
   },
 ] as const
 
-export function Canvas({ value: data, onChange, error, onFieldFocus }: {
+export function Canvas({ value: data, onChange, error, onFieldFocus, decisionTrail }: {
   value: CanvasData
   onFieldFocus?: (field: string) => void
   onChange: (next: CanvasData) => void
   error?: string
+  decisionTrail?: ReactNode
 }) {
   const value = Array.isArray(data.problem) && [...TOP_BLOCKS, ...BOTTOM_BLOCKS].every(block => Array.isArray(data[block.key]))
     ? data : normalizeCanvas({ ...data })
@@ -135,10 +136,26 @@ export function Canvas({ value: data, onChange, error, onFieldFocus }: {
 
   function renderBlock(spec: CanvasBlockSpec) {
     const items = value[spec.key]
+    const isEmpty = items.length === 0
+    const isStarter = isEmpty && (spec.key === 'problem' || spec.key === 'customer_segments')
     return (
-      <section key={spec.key} className={`canvas-block ${spec.className}${items.length === 0 ? ' canvas-block--empty' : ''}`} aria-label={spec.title}>
-        <h2 className="canvas-block-title">{spec.title}</h2>
-        {items.length === 0 && <small className="canvas-block-hint">Пока пусто</small>}
+      <section
+        key={spec.key}
+        className={[
+          'canvas-block',
+          spec.className,
+          isEmpty ? 'canvas-block--empty' : '',
+          isStarter ? 'canvas-block--starter' : '',
+        ]
+          .filter(Boolean)
+          .join(' ')}
+        aria-label={spec.title}
+      >
+        <div className="canvas-block-header">
+          <h2 className="canvas-block-title">{spec.title}</h2>
+          {isStarter && <span className="canvas-starter-badge">Начните здесь</span>}
+        </div>
+        {isEmpty && <small className="canvas-block-hint">Пока пусто</small>}
         <p className="canvas-block-hint">{spec.hint}</p>
         {items.length > 0 && (
           <ul className="canvas-items">
@@ -182,6 +199,7 @@ export function Canvas({ value: data, onChange, error, onFieldFocus }: {
     <div className="artifact canvas">
       <h1>Lean Canvas</h1>
       <p className="canvas-start">Начните с проблемы и сегментов клиентов, затем опишите решение.</p>
+      {decisionTrail}
       <div className="canvas-top-grid">{TOP_BLOCKS.map(renderBlock)}</div>
       <div className="canvas-bottom-grid">{BOTTOM_BLOCKS.map(renderBlock)}</div>
       {limitError && <p className="field-error" role="alert">{limitError}</p>}

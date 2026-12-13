@@ -30,6 +30,7 @@ from app.seed import DEMO_EMAIL, run_seed, seed_demo_data
 from app.storage.database import begin_immediate
 from app.storage.models import (
     AgentRun,
+    AiDraft,
     Artifact,
     ArtifactVersion,
     Dialog,
@@ -3395,6 +3396,36 @@ def test_research_finding_deduplication_keeps_sources_and_existing_id() -> None:
     assert candidate["findings"] == [changed, new]
 
 
+def test_research_finding_deduplication_handles_whitespace_ids_and_source_order() -> None:
+    from app.schemas.artifact import validate_artifact_data
+    from app.services.draft import _deduplicate_new_research_findings
+
+    old = {"id": "f1", "text": "Вывод по материалам", "cited_source_ids": ["M01", "R02"]}
+    candidate_with_ws = {
+        "findings": [
+            {"id": " f1 ", "text": "Вывод  по материалам", "cited_source_ids": ["r02", "m01"]},
+            {"id": "f2", "text": "Вывод по материалам", "cited_source_ids": ["R02", "M01"]},
+            {"id": "f3", "text": "Новый отдельный вывод", "cited_source_ids": ["M02"]},
+        ]
+    }
+    _deduplicate_new_research_findings(candidate_with_ws, {"findings": [old]})
+    assert len(candidate_with_ws["findings"]) == 2
+    assert [item["id"].strip() for item in candidate_with_ws["findings"]] == ["f1", "f3"]
+    validated_ws = validate_artifact_data("research_analysis", candidate_with_ws)
+    assert len(validated_ws["findings"]) == 2
+
+    candidate_double_dup = {
+        "findings": [
+            {"id": "f2", "text": "Вывод по материалам", "cited_source_ids": ["R02", "M01"]},
+            {"id": "f3", "text": "Вывод по материалам", "cited_source_ids": ["M01", "R02"]},
+        ]
+    }
+    _deduplicate_new_research_findings(candidate_double_dup, {"findings": [old]})
+    assert candidate_double_dup["findings"] == [old]
+    validated_dup = validate_artifact_data("research_analysis", candidate_double_dup)
+    assert validated_dup["findings"] == [old]
+
+
 async def test_mock_provider_7_modes_status_planned_and_empty_material() -> None:
     """Проверяет _parse_wire_context (7 режимов, status) и отказ от planned/пустых цитат."""
     provider = MockLLMProvider()
@@ -3543,3 +3574,452 @@ async def test_mock_provider_7_modes_status_planned_and_empty_material() -> None
     assert payload_empty["cited_source_ids"] == []
     assert payload_empty["evidence_quotes"] == []
     assert "без текста" not in payload_empty["reply"]
+
+
+async def test_mock_research_analysis_uses_actual_note_without_subscriptions_template(
+    client: AsyncClient,
+) -> None:
+    """MockLLMProvider для research_analysis опирается на реальную заметку без шаблона подписок."""
+    token, project_id = await _register_and_create_project(
+        client, email="ra-neutral@example.com", title="Кофе в кампусе"
+    )
+    m01_text = (
+        "Студенты стоят в очереди за кофе на большой перемене по 12 минут и опаздывают на пару."
+    )
+    m01_resp = await client.post(
+        f"/api/v1/projects/{project_id}/materials",
+        headers=_headers(token),
+        json={"title": "Очередь в буфете", "kind": "note", "content": m01_text},
+    )
+    assert m01_resp.status_code == 201 and m01_resp.json()["code"] == "M01"
+
+    dlg_resp = await client.get(
+        f"/api/v1/projects/{project_id}/modules/research_analysis/dialog",
+        headers=_headers(token),
+    )
+    assert dlg_resp.status_code == 200
+    dialog_id = dlg_resp.json()["id"]
+
+    turn1 = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={
+            "client_message_id": "cm-ra-neutral-1",
+            "content": "Проанализируй материал M01 и сформируй выводы",
+            "mode": "research_analysis",
+            "material_ids": ["M01"],
+        },
+    )
+    assert turn1.status_code == 200
+    msg1 = turn1.json()["assistant_message"]
+    assert msg1["draft"] is not None
+    assert msg1["evidence_quotes"][0]["quote"] in m01_text
+    patch1 = msg1["draft"]["patch"]
+    combined1 = json.dumps(
+        {
+            "reply": msg1["reply"],
+            "summary": patch1["summary"],
+            "findings": patch1["findings"],
+            "hypothesis_verdicts": patch1["hypothesis_verdicts"],
+        },
+        ensure_ascii=False,
+    ).lower()
+    assert "подписк" not in combined1
+    assert "списан" not in combined1
+    assert "очередь в буфете" in patch1["findings"][0]["text"].lower() or (
+        msg1["evidence_quotes"][0]["quote"].lower() in patch1["findings"][0]["text"].lower()
+    )
+
+    apply1 = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{msg1['draft']['id']}/apply",
+        headers=_headers(token),
+    )
+    assert apply1.status_code == 200
+    first_id = apply1.json()["updated_data"]["findings"][0]["id"]
+
+    m02_text = "Большинство опрошенных готовы оформлять предзаказ напитка за 5 минут до перемены."
+    m02_resp = await client.post(
+        f"/api/v1/projects/{project_id}/materials",
+        headers=_headers(token),
+        json={"title": "Предзаказ через бота", "kind": "note", "content": m02_text},
+    )
+    assert m02_resp.status_code == 201 and m02_resp.json()["code"] == "M02"
+
+    turn2 = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={
+            "client_message_id": "cm-ra-neutral-2",
+            "content": "Проанализируй материалы M01 и M02 и обнови выводы",
+            "mode": "research_analysis",
+            "material_ids": ["M01", "M02"],
+        },
+    )
+    assert turn2.status_code == 200
+    msg2 = turn2.json()["assistant_message"]
+    assert msg2["draft"] is not None
+    quotes2 = {q["source_id"]: q["quote"] for q in msg2["evidence_quotes"]}
+    assert quotes2["M01"] in m01_text
+    assert quotes2["M02"] in m02_text
+
+    apply2 = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{msg2['draft']['id']}/apply",
+        headers=_headers(token),
+    )
+    assert apply2.status_code == 200
+    updated2 = apply2.json()["updated_data"]
+    assert [f["id"] for f in updated2["findings"]].count(first_id) == 1
+    assert any("M02" in f["cited_source_ids"] for f in updated2["findings"])
+    verdicts = updated2["hypothesis_verdicts"]
+    assert len({json.dumps(v, sort_keys=True, ensure_ascii=False) for v in verdicts}) == len(
+        verdicts
+    )
+    combined2 = json.dumps(updated2, ensure_ascii=False).lower()
+    assert "подписк" not in combined2
+    assert "списан" not in combined2
+
+    turn3 = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token),
+        json={
+            "client_message_id": "cm-ra-neutral-3",
+            "content": "Сформулируй вердикт по гипотезе на основе M01",
+            "mode": "research_analysis",
+            "active_field": "hypothesis_verdicts",
+            "material_ids": ["M01"],
+        },
+    )
+    assert turn3.status_code == 200
+    msg3 = turn3.json()["assistant_message"]
+    assert msg3["draft"] is not None
+    verdict_patch = json.dumps(msg3["draft"]["patch"], ensure_ascii=False).lower()
+    assert "подписк" not in verdict_patch
+    assert "очередь в буфете" in verdict_patch or "m01" in verdict_patch
+
+
+async def test_artifact_versions_contribution_trail_two_members_and_draft_isolation(
+    client: AsyncClient,
+) -> None:
+    """Два участника различают свои вклады; pending/dismissed и посторонние изолированы."""
+    reg_a = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "name": "Участник А",
+            "email": "contrib-a@example.com",
+            "password": "strong-pass-123",
+        },
+    )
+    reg_b = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "name": "Участник Б",
+            "email": "contrib-b@example.com",
+            "password": "strong-pass-123",
+        },
+    )
+    reg_c = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "name": "Посторонний В",
+            "email": "contrib-c@example.com",
+            "password": "strong-pass-123",
+        },
+    )
+    assert reg_a.status_code == 201 and reg_b.status_code == 201 and reg_c.status_code == 201
+    token_a, user_a = reg_a.json()["access_token"], reg_a.json()["user"]
+    token_b, user_b = reg_b.json()["access_token"], reg_b.json()["user"]
+    token_c = reg_c.json()["access_token"]
+
+    proj = await client.post(
+        "/api/v1/projects",
+        headers=_headers(token_a),
+        json={"title": "Трекер привычек", "description": "Учебный проект"},
+    )
+    assert proj.status_code == 201
+    project_id = proj.json()["id"]
+
+    add_b = await client.post(
+        f"/api/v1/projects/{project_id}/members",
+        headers=_headers(token_a),
+        json={"email": "contrib-b@example.com"},
+    )
+    assert add_b.status_code == 201
+
+    mat_resp = await client.post(
+        f"/api/v1/projects/{project_id}/materials",
+        headers=_headers(token_a),
+        json={
+            "title": "Интервью со студентами",
+            "kind": "note",
+            "content": "Студенты забывают отмечать регулярные занятия без утреннего напоминания.",
+        },
+    )
+    assert mat_resp.status_code == 201 and mat_resp.json()["code"] == "M01"
+
+    put_v1 = await client.put(
+        f"/api/v1/projects/{project_id}/artifacts/research_analysis",
+        headers=_headers(token_a),
+        json={"expected_version": 0, "data": {"summary": "Черновой итог вручную"}},
+    )
+    assert put_v1.status_code == 200
+
+    versions_after_v1 = await client.get(
+        f"/api/v1/projects/{project_id}/artifacts/research_analysis/versions",
+        headers=_headers(token_a),
+    )
+    assert versions_after_v1.status_code == 200
+    assert versions_after_v1.json() == [
+        {
+            "version": 1,
+            "author_user_id": user_a["id"],
+            "author_name": user_a["name"],
+            "source": "manual",
+            "created_at": versions_after_v1.json()[0]["created_at"],
+            "rationale": None,
+            "summary": None,
+            "cited_source_ids": [],
+        }
+    ]
+
+    dlg_resp = await client.get(
+        f"/api/v1/projects/{project_id}/modules/research_analysis/dialog",
+        headers=_headers(token_a),
+    )
+    assert dlg_resp.status_code == 200
+    dialog_id = dlg_resp.json()["id"]
+
+    turn1 = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token_a),
+        json={
+            "client_message_id": "cm-contrib-1",
+            "content": "Проанализируй материал M01 и предложи выводы",
+            "mode": "research_analysis",
+            "material_ids": ["M01"],
+        },
+    )
+    assert turn1.status_code == 200
+    draft_1 = turn1.json()["assistant_message"]["draft"]
+    assert (
+        draft_1 is not None and isinstance(draft_1["summary"], str) and draft_1["summary"].strip()
+    )
+
+    # Неприменённый черновик не появляется в истории версий.
+    before_apply = await client.get(
+        f"/api/v1/projects/{project_id}/artifacts/research_analysis/versions",
+        headers=_headers(token_b),
+    )
+    assert before_apply.status_code == 200
+    assert len(before_apply.json()) == 1
+
+    # В чат написал А, но Apply нажимает Б — подтверждённым исполнителем должен стать Б.
+    apply_b = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{draft_1['id']}/apply",
+        headers=_headers(token_b),
+        json={"rationale": "Подтвердили вывод по M01"},
+    )
+    assert apply_b.status_code == 200
+
+    versions_after_v2 = await client.get(
+        f"/api/v1/projects/{project_id}/artifacts/research_analysis/versions",
+        headers=_headers(token_a),
+    )
+    assert versions_after_v2.status_code == 200
+    items_v2 = versions_after_v2.json()
+    assert [item["version"] for item in items_v2] == [2, 1]
+    assert items_v2[0]["author_user_id"] == user_b["id"]
+    assert items_v2[0]["author_name"] == user_b["name"]
+    assert items_v2[0]["source"] == "ai_draft"
+    assert items_v2[0]["summary"] == draft_1["summary"].strip()
+    assert items_v2[0]["cited_source_ids"] == ["M01"]
+    assert items_v2[0]["rationale"] == "Подтвердили вывод по M01"
+
+    detail_v2 = await client.get(
+        f"/api/v1/projects/{project_id}/artifacts/research_analysis/versions/2",
+        headers=_headers(token_b),
+    )
+    assert detail_v2.status_code == 200
+    detail_json = detail_v2.json()
+    for field in (
+        "author_user_id",
+        "author_name",
+        "source",
+        "summary",
+        "cited_source_ids",
+        "rationale",
+    ):
+        assert detail_json[field] == items_v2[0][field]
+
+    # Отклонённый и pending черновики не попадают во вклад.
+    turn2 = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token_a),
+        json={
+            "client_message_id": "cm-contrib-2",
+            "content": "Обнови вердикт по гипотезе на основе M01",
+            "mode": "research_analysis",
+            "active_field": "hypothesis_verdicts",
+            "material_ids": ["M01"],
+        },
+    )
+    assert turn2.status_code == 200
+    draft_2 = turn2.json()["assistant_message"]["draft"]
+    assert draft_2 is not None
+    dismiss_resp = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{draft_2['id']}/dismiss",
+        headers=_headers(token_a),
+    )
+    assert dismiss_resp.status_code == 200
+
+    turn3 = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token_a),
+        json={
+            "client_message_id": "cm-contrib-3",
+            "content": "Предложи следующий шаг после анализа M01",
+            "mode": "research_analysis",
+            "active_field": "next_actions",
+            "material_ids": ["M01"],
+        },
+    )
+    assert turn3.status_code == 200
+    assert turn3.json()["assistant_message"]["draft"] is not None
+
+    after_dismiss_and_pending = await client.get(
+        f"/api/v1/projects/{project_id}/artifacts/research_analysis/versions",
+        headers=_headers(token_a),
+    )
+    assert after_dismiss_and_pending.status_code == 200
+    assert len(after_dismiss_and_pending.json()) == 2
+
+    assert (
+        await client.get(
+            f"/api/v1/projects/{project_id}/artifacts/research_analysis/versions",
+            headers=_headers(token_c),
+        )
+    ).status_code == 404
+    assert (
+        await client.get(
+            f"/api/v1/projects/{project_id}/artifacts/research_analysis/versions/2",
+            headers=_headers(token_c),
+        )
+    ).status_code == 404
+
+
+async def test_artifact_versions_deleted_author_and_message_meta_fallback(
+    app: FastAPI,
+    client: AsyncClient,
+) -> None:
+    """Проверяет fallback cited_source_ids из Message.meta_json, удаление и защиту status."""
+    reg_a = await client.post(
+        "/api/v1/auth/register",
+        json={"name": "Владелец А", "email": "del-a@example.com", "password": "strong-pass-123"},
+    )
+    reg_b = await client.post(
+        "/api/v1/auth/register",
+        json={"name": "Участник Б", "email": "del-b@example.com", "password": "strong-pass-123"},
+    )
+    assert reg_a.status_code == 201 and reg_b.status_code == 201
+    token_a = reg_a.json()["access_token"]
+    token_b = reg_b.json()["access_token"]
+
+    proj = await client.post(
+        "/api/v1/projects",
+        headers=_headers(token_a),
+        json={"title": "Проверка следа", "description": "Проект с удаляемым автором"},
+    )
+    assert proj.status_code == 201
+    project_id = proj.json()["id"]
+
+    add_b = await client.post(
+        f"/api/v1/projects/{project_id}/members",
+        headers=_headers(token_a),
+        json={"email": "del-b@example.com"},
+    )
+    assert add_b.status_code == 201
+
+    mat_resp = await client.post(
+        f"/api/v1/projects/{project_id}/materials",
+        headers=_headers(token_a),
+        json={
+            "title": "Полевое наблюдение",
+            "kind": "note",
+            "content": "Участники путаются в отчётах без указания автора правки.",
+        },
+    )
+    assert mat_resp.status_code == 201 and mat_resp.json()["code"] == "M01"
+
+    dlg_resp = await client.get(
+        f"/api/v1/projects/{project_id}/modules/research_analysis/dialog",
+        headers=_headers(token_a),
+    )
+    assert dlg_resp.status_code == 200
+    dialog_id = dlg_resp.json()["id"]
+
+    turn1 = await client.post(
+        f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+        headers=_headers(token_a),
+        json={
+            "client_message_id": "cm-del-1",
+            "content": "Проанализируй материал M01",
+            "mode": "research_analysis",
+            "material_ids": ["M01"],
+        },
+    )
+    assert turn1.status_code == 200
+    draft_1 = turn1.json()["assistant_message"]["draft"]
+    assert draft_1 is not None
+    expected_summary = draft_1["summary"].strip()
+
+    apply_b = await client.post(
+        f"/api/v1/projects/{project_id}/drafts/{draft_1['id']}/apply",
+        headers=_headers(token_b),
+        json={"rationale": "Применили с опорой на M01"},
+    )
+    assert apply_b.status_code == 200
+
+    # Очищаем cited_source_ids_json в ai_drafts: должны подхватиться коды из Message.meta_json.
+    async with begin_immediate(app.state.session_factory) as session:
+        await session.execute(
+            update(AiDraft).where(AiDraft.id == draft_1["id"]).values(cited_source_ids_json=[])
+        )
+
+    del_b = await client.request(
+        "DELETE",
+        "/api/v1/auth/me",
+        headers=_headers(token_b),
+        json={"current_password": "strong-pass-123"},
+    )
+    assert del_b.status_code == 204
+
+    versions_after_delete = await client.get(
+        f"/api/v1/projects/{project_id}/artifacts/research_analysis/versions",
+        headers=_headers(token_a),
+    )
+    assert versions_after_delete.status_code == 200
+    assert versions_after_delete.json() == [
+        {
+            "version": 1,
+            "author_user_id": None,
+            "author_name": None,
+            "source": "ai_draft",
+            "created_at": versions_after_delete.json()[0]["created_at"],
+            "rationale": "Применили с опорой на M01",
+            "summary": expected_summary,
+            "cited_source_ids": ["M01"],
+        }
+    ]
+
+    # Если связанный черновик не в статусе applied, summary и cited_source_ids не утекают.
+    async with begin_immediate(app.state.session_factory) as session:
+        await session.execute(
+            update(AiDraft).where(AiDraft.id == draft_1["id"]).values(status="dismissed")
+        )
+
+    versions_after_dismiss = await client.get(
+        f"/api/v1/projects/{project_id}/artifacts/research_analysis/versions",
+        headers=_headers(token_a),
+    )
+    assert versions_after_dismiss.status_code == 200
+    assert versions_after_dismiss.json()[0]["summary"] is None
+    assert versions_after_dismiss.json()[0]["cited_source_ids"] == []

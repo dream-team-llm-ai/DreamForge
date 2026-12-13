@@ -51,6 +51,11 @@ _DRAFT_CLAIM = re.compile(
     r"|\b(?:создал[аи]?|сформировал[аи]?|подготовил[аи]?|вот готовый)\s+черновик\b",
     re.IGNORECASE,
 )
+_SMARTER_READY_DRAFT_RE = re.compile(
+    r"(?:пока[жз]\w*|да(?:й|йте|ть)|предлож\w*|сдела\w*|напиш\w*|сформиру\w*)[^.!?\n]{0,40}"
+    r"\b(?:готов\w+\s+вариант\w*|готов\w+\s+формулировк\w*)",
+    re.IGNORECASE,
+)
 _NO_DRAFT_REASON = re.compile(
     r"недостаточно|не хватает|нехватк|без (?:данных|материалов|источников)"
     r"|нет\b[^.!?\n]{0,40}\b(?:данных|материалов|источников)"
@@ -67,14 +72,53 @@ _DRAFT_ACTION = re.compile(
 )
 _FIELD_ACTION = re.compile(r"\b(?:сформулиру\w*|уточни\w*|formulate|refine)\b", re.IGNORECASE)
 _RESEARCH_CONCLUSIONS_REQUEST = re.compile(
-    r"\b(?:сформируй|сформулируй|подготовь|составь|сделай|проведи)(?:те)?\s+"
-    r"(?:(?:основные|краткие|итоговые|полный)\s+)?(?:выводы?|итоги?|анализ)\b",
+    r"\b(?:проанализиру[а-яё]*|разбер[а-яё]*"
+    r"|(?:сформиру[а-яё]*|подготов[а-яё]*|состав[а-яё]*|сдела[а-яё]*|провед[а-яё]*|собери(?:те)?|обнов[а-яё]*)"
+    r"\s+(?:(?:основные|краткие|итоговые|полный|повторный|новый)\s+)?(?:вывод[а-яё]*|итог[а-яё]*|анализ[а-яё]*))\b",
     re.IGNORECASE,
 )
 _NO_DRAFT_REQUEST = re.compile(
     r"\bбез черновика\b|\bне\s+(?:нужен|состав\w*|подготов\w*|созда\w*|дела\w*)",
     re.IGNORECASE,
 )
+_ALREADY_SAVED_REASON = re.compile(
+    r"\bуже\s+(?:сохран[её]н\w*|добавлен\w*|зафиксирован\w*|внес[её]н\w*|учт[её]н\w*|отраж[её]н\w*|присутству\w*|есть\b)"
+    r"|(?:новых|дополнительных)\s+(?:фактов|выводов|данных|наблюдений)\s+(?:нет|не\s+(?:выявлено|обнаружено|найдено))"
+    r"|(?:вывод\w*|анализ)\s+(?:оста[её]тся\s+актуальн|не\s+требует\s+(?:изменений|дополнений))",
+    re.IGNORECASE,
+)
+_FALSE_UNREAD_CLAIM = re.compile(
+    r"(?:не\s+удалось[^.!?\n]{0,45}(?:прочита|загрузи|получи|откры)"
+    r"|(?:материал|источник)\w*[^.!?\n]{0,30}(?:не\s+удалось|не\s+найден|не\s+загружен|отсутству))",
+    re.IGNORECASE,
+)
+_MATERIAL_CODE_MENTION_RE = re.compile(r"\b([MR]\d{2,4})\b", re.IGNORECASE)
+
+
+def _requested_conducted_codes(request: LLMRequest) -> list[str]:
+    """Возвращает коды проведённых непустых материалов, явно задействованных в запросе."""
+    conducted_set = {
+        item.code.strip().upper()
+        for item in request.available_materials
+        if item.status != "planned" and item.chars > 0 and item.code.strip()
+    }
+    if not conducted_set:
+        return []
+    requested = [
+        code.strip().upper()
+        for code in request.requested_material_ids
+        if code.strip() and code.strip().upper() in conducted_set
+    ]
+    if requested:
+        return list(dict.fromkeys(requested))
+    if request.mode == "research_analysis":
+        mentioned = [
+            match.upper()
+            for match in _MATERIAL_CODE_MENTION_RE.findall(request.user_message)
+            if match.upper() in conducted_set
+        ]
+        return list(dict.fromkeys(mentioned))
+    return []
 
 
 def _has_context(value: object) -> bool:
@@ -87,8 +131,44 @@ def _has_context(value: object) -> bool:
     return False
 
 
+def _saved_finding_source_codes(findings: object) -> set[str]:
+    codes: set[str] = set()
+    if not isinstance(findings, list):
+        return codes
+    for item in findings:
+        if not isinstance(item, dict):
+            continue
+        raw_ids = item.get("cited_source_ids")
+        if isinstance(raw_ids, list):
+            for raw in raw_ids:
+                if isinstance(raw, str) and raw.strip():
+                    codes.add(raw.strip().upper())
+    return codes
+
+
+def _all_sources_already_covered(
+    findings: object,
+    conducted_needed: list[str],
+    read_codes: set[str],
+) -> bool:
+    if not _has_context(findings):
+        return False
+    saved_codes = _saved_finding_source_codes(findings)
+    normalized_read = {code.strip().upper() for code in read_codes if code.strip()}
+    if conducted_needed:
+        return all(code in normalized_read and code in saved_codes for code in conducted_needed)
+    if normalized_read:
+        return all(code in saved_codes for code in normalized_read)
+    return True
+
+
 def _draft_violation(
-    envelope: AIEnvelope, request: LLMRequest, ctx: ToolContext, *, skip_required: bool
+    envelope: AIEnvelope,
+    request: LLMRequest,
+    ctx: ToolContext,
+    *,
+    skip_required: bool,
+    materials_tool_called: bool = False,
 ) -> str | None:
     draft = envelope.draft
     active_field = request.active_field
@@ -96,16 +176,42 @@ def _draft_violation(
         if active_field and draft.scope == "field" and draft.target_field != active_field:
             return "DRAFT_TARGET_FIELD_MISMATCH"
         return None
-    if request.mode == "general" or envelope.questions or skip_required:
+    if request.mode == "general" or skip_required:
+        return None
+
+    conducted_needed = _requested_conducted_codes(request)
+    has_loaded_needed = bool(ctx.read_source_slices) and (
+        not conducted_needed or all(code in ctx.read_source_slices for code in conducted_needed)
+    )
+    if request.mode == "research_analysis" and _FALSE_UNREAD_CLAIM.search(envelope.reply):
+        if conducted_needed and not materials_tool_called and not ctx.read_source_slices:
+            return "MATERIALS_READ_REQUIRED"
+        if has_loaded_needed:
+            return "DRAFT_REQUIRED"
+
+    if envelope.questions:
+        return None
+    if (
+        request.mode == "smarter"
+        and "?" in envelope.reply
+        and not _SMARTER_READY_DRAFT_RE.search(request.user_message)
+        and not _DRAFT_REQUEST.search(request.user_message)
+    ):
+        return None
+    if (
+        request.mode == "research_analysis"
+        and _all_sources_already_covered(
+            request.current_artifact_data.get("findings"),
+            conducted_needed,
+            set(ctx.read_source_slices.keys()),
+        )
+        and _ALREADY_SAVED_REASON.search(envelope.reply)
+    ):
         return None
     if _NO_DRAFT_REASON.search(envelope.reply):
         return None
     if _DRAFT_CLAIM.search(envelope.reply):
         return "DRAFT_REQUIRED"
-    if (
-        request.requested_material_ids or request.mode == "research_analysis"
-    ) and not ctx.read_source_slices:
-        return None
     user_message = request.user_message
     if _NO_DRAFT_REQUEST.search(user_message):
         return None
@@ -117,19 +223,41 @@ def _draft_violation(
             request.mode == "research_analysis"
             and _RESEARCH_CONCLUSIONS_REQUEST.search(user_message)
         )
+        or (request.mode == "smarter" and _SMARTER_READY_DRAFT_RE.search(user_message))
     )
+    if (
+        request.mode == "research_analysis"
+        and conducted_needed
+        and not materials_tool_called
+        and not ctx.read_source_slices
+        and explicit
+    ):
+        return "MATERIALS_READ_REQUIRED"
+    if (
+        request.requested_material_ids or request.mode == "research_analysis"
+    ) and not ctx.read_source_slices:
+        return None
     if explicit and (
         ctx.read_source_slices
         or _has_context(request.current_artifact_data)
         or _has_context(request.project_description)
         or request.history
         or _has_context(request.onboarding)
+        or (request.mode == "smarter" and _SMARTER_READY_DRAFT_RE.search(user_message))
     ):
+        return "DRAFT_REQUIRED"
+    if request.mode == "smarter" and active_field and request.history and "?" not in user_message:
         return "DRAFT_REQUIRED"
     return None
 
 
-def _build_safe_repair_message(error: AppError, ctx: ToolContext, active_field: str | None) -> str:
+def _build_safe_repair_message(
+    error: AppError,
+    ctx: ToolContext,
+    active_field: str | None,
+    *,
+    conducted_codes_to_read: list[str] | None = None,
+) -> str:
     """Формирует безопасную подсказку на шаг repair без утечки сырых текстов и секретов."""
     if isinstance(error, EvidenceQuoteMismatch):
         snippet = ctx.read_source_slices.get(error.source_id, "")[:180]
@@ -156,6 +284,24 @@ def _build_safe_repair_message(error: AppError, ctx: ToolContext, active_field: 
                 f"{examples}"
             )
     reason = error.details.get("reason") if error.details else None
+    violations_list = error.details.get("violations") if isinstance(error.details, dict) else None
+    if conducted_codes_to_read:
+        codes_json = json.dumps(conducted_codes_to_read, ensure_ascii=False)
+        return (
+            f"Запрошенные проведённые материалы уже доступны в каталоге проекта ({codes_json}). "
+            f"Сначала вызови инструмент get_materials(source_ids={codes_json}) в текущем ходе, "
+            "дождись текста и затем верни один валидный JSON-объект AIEnvelope с дословной "
+            "цитатой в evidence_quotes и применимым draft (либо при отсутствии новых фактов "
+            "явно напиши в reply, что вывод по этому источнику уже сохранён)."
+        )
+    if reason == "list_diff_guard":
+        return (
+            "Черновик нарушил сохранность уже сохранённого списка в current_artifact. "
+            "Обязательно сохрани все существующие элементы и их точные id из current_artifact "
+            "в исходном порядке (не удаляй и не меняй больше одного существующего элемента), "
+            "а новые пункты добавь в конец с новым уникальным id. "
+            "Верни полный JSON-объект AIEnvelope с непустым reply, дословными цитатами и draft."
+        )
     if reason == "draft_post_validation" or (active_field and reason == "invalid_patch_keys"):
         target = (
             f'Используй scope="field", target_field={json.dumps(active_field)} '
@@ -164,11 +310,23 @@ def _build_safe_repair_message(error: AppError, ctx: ToolContext, active_field: 
             if active_field
             else ""
         )
+        loaded_hint = (
+            " Материалы этого хода уже загружены через get_materials; если в current_artifact "
+            "уже есть элементы и их id, сохрани их в исходном порядке."
+            if ctx.read_source_codes and not active_field
+            else ""
+        )
         return (
             "Верни полный JSON-объект AIEnvelope: сохрани непустую строку reply (1–2 предложения) "
             "и обязательно добавь применимый объект draft с непустыми summary и patch. "
             f"{target}"
             "Сохрани коды и дословные цитаты уже использованных источников."
+            f"{loaded_hint}"
+        )
+    if violations_list and "MATERIALS_READ_REQUIRED" in violations_list:
+        return (
+            "Верни полный JSON-объект AIEnvelope на основе загруженных материалов, "
+            "не утверждая, что доступный материал не удалось прочитать."
         )
     if error.code == "LLM_INVALID_JSON" and isinstance(error.details, dict):
         if error.details.get("reason") == "output_security_violation":
@@ -180,6 +338,7 @@ def _build_safe_repair_message(error: AppError, ctx: ToolContext, active_field: 
             safe_codes = [str(item) for item in violations[:6] if isinstance(item, str)]
             if safe_codes:
                 summary_parts.append("Коды нарушений: " + ", ".join(safe_codes))
+        clean_locs: list[str] = []
         if isinstance(errors, list) and errors:
             locs = [
                 ".".join(str(seg) for seg in item.get("loc", ()))
@@ -191,14 +350,21 @@ def _build_safe_repair_message(error: AppError, ctx: ToolContext, active_field: 
                 summary_parts.append("Поля схемы: " + ", ".join(clean_locs))
         details_text = f" ({'; '.join(summary_parts)})" if summary_parts else ""
         reply_hint = ""
+        draft_hint = ""
         if error.details.get("reason") == "schema_validation_error":
             reply_hint = (
                 'Обязательно заполни корневое поле "reply" непустой строкой на русском '
                 "(1–2 предложения), даже если возвращаешь draft. "
             )
+            if any(loc == "draft" or loc.startswith("draft.") for loc in clean_locs):
+                draft_hint = (
+                    'Если возвращаешь "draft", обязательно заполни все обязательные поля, '
+                    'включая непустой объект "patch"; если изменений нет, верни "draft": null. '
+                )
         return (
             f"Предыдущий ответ нарушил формат JSON-конверта или проверку цитат{details_text}. "
             f"{reply_hint}"
+            f"{draft_hint}"
             "Верни строго один валидный JSON-объект AIEnvelope с дословными цитатами "
             "из уже прочитанных фрагментов и без лишнего текста."
         )
@@ -567,6 +733,7 @@ class AgentRunner:
                     llm_request,
                     ctx,
                     skip_required=resolved_telemetry.injection_flagged or empty_material_read,
+                    materials_tool_called="get_materials" in resolved_telemetry.tools_called,
                 )
                 if violation:
                     raise AppError(
@@ -581,25 +748,62 @@ class AgentRunner:
                     raise
                 pending_repair_error = val_err
                 resolved_telemetry.repair_triggered = True
-                is_security_leak = (
-                    isinstance(val_err.details, dict)
-                    and val_err.details.get("reason") == "output_security_violation"
+                val_details = val_err.details if isinstance(val_err.details, dict) else {}
+                val_violations = val_details.get("violations")
+                conducted_needed = _requested_conducted_codes(llm_request)
+                err_sources = val_details.get("source_ids")
+                source_codes_in_err = (
+                    [
+                        str(code).strip().upper()
+                        for code in err_sources
+                        if isinstance(code, str) and str(code).strip().upper() in conducted_needed
+                    ]
+                    if isinstance(err_sources, list)
+                    else []
                 )
+                allow_tool_retry = (
+                    requests_used == 1
+                    and actually_sent_fc == "auto"
+                    and llm_request.mode == "research_analysis"
+                    and "get_materials" not in resolved_telemetry.tools_called
+                    and not empty_material_read
+                    and (
+                        (
+                            isinstance(val_violations, list)
+                            and "MATERIALS_READ_REQUIRED" in val_violations
+                            and bool(conducted_needed)
+                        )
+                        or (val_err.code == "SOURCE_NOT_IN_PROJECT" and bool(source_codes_in_err))
+                    )
+                )
+                codes_for_tool_retry = (
+                    conducted_needed
+                    if allow_tool_retry
+                    and isinstance(val_violations, list)
+                    and "MATERIALS_READ_REQUIRED" in val_violations
+                    else (source_codes_in_err if allow_tool_retry else [])
+                )
+                is_security_leak = val_details.get("reason") == "output_security_violation"
                 previous_content = response.text
                 if is_security_leak:
                     previous_content = "[скрыто политикой безопасности]"
                 elif isinstance(val_err, EvidenceQuoteMismatch):
                     previous_content = "[цитата не прошла проверку]"
+                elif val_details.get("reason") == "list_diff_guard":
+                    previous_content = "[черновик нарушил сохранность списка]"
                 messages.append({"role": "assistant", "content": previous_content})
                 messages.append(
                     {
                         "role": "user",
                         "content": _build_safe_repair_message(
-                            val_err, ctx, llm_request.active_field
+                            val_err,
+                            ctx,
+                            llm_request.active_field,
+                            conducted_codes_to_read=codes_for_tool_retry or None,
                         ),
                     }
                 )
-                desired_fc = "none"
+                desired_fc = "auto" if allow_tool_retry else "none"
 
         forbidden = (turn_nonce, *functions_state_ids)
         return AgentTurnResult(
