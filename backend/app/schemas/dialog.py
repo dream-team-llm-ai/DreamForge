@@ -173,6 +173,7 @@ class DraftOut(BaseModel):
     patch: dict[str, Any]
     base_revisions: dict[str, Any]
     cited_source_ids: list[str]
+    applied_rationale: str | None = None
 
 
 class UserMessageOut(BaseModel):

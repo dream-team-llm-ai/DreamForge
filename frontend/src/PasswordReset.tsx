@@ -52,6 +52,7 @@ export function PasswordReset({ initialEmail, onBack }: { initialEmail: string; 
 
   return (
     <AccountLayout title="Восстановление пароля">
+      {!codeSent && !done && <p>Введите подтверждённый адрес почты вашего аккаунта.</p>}
       {!done && <form className="registration-form" onSubmit={submit}>
         <Field id="reset-email" name="email" label="Электронная почта" type="email" autoComplete="email"
           value={email} required disabled={busy || codeSent}

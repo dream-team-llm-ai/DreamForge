@@ -166,6 +166,7 @@ export function dialogDetailToView(detail: DialogDetailOut): Dialog {
         evidence_quotes: turn.assistant_message.evidence_quotes ?? [],
         agent_steps: turn.assistant_message.agent_steps ?? [],
         draft: turn.assistant_message.draft,
+        applied_rationale: turn.assistant_message.draft?.applied_rationale,
         run_status: turn.run_status,
       })
     }
@@ -312,7 +313,7 @@ export async function sendTurnWithRecovery(
         const existingTurn = turns.find(
           turn => turn.user_message.client_message_id === payload.client_message_id,
         )
-        if (existingTurn) {
+        if (existingTurn && existingTurn.run_status !== 'failed') {
           onAccepted?.()
           if (existingTurn.run_status !== 'running') return existing
           onStatus?.('ИИ-тренер завершает ответ…')

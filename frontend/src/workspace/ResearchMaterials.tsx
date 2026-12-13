@@ -229,6 +229,10 @@ export function ResearchMaterialsView({
               </option>
             ))}
           </select>
+          {(kindFilter || statusFilter) && <button type="button" className="research-flow-ghost" onClick={() => {
+            setKindFilter('')
+            setStatusFilter('')
+          }}>Сбросить фильтры</button>}
         </div>
         <button
           type="button"
@@ -239,11 +243,12 @@ export function ResearchMaterialsView({
           + Добавить материал
         </button>
       </div>
-      <p className="research-flow-empty-inline">
-        Код присваивается автоматически по типу материала: Mxx для заметок, Rxx для интервью и опросов.
-        При редактировании код сохраняется.
-      </p>
       {notice && <p role="status">{notice}</p>}
+      <details className="research-flow-empty-inline">
+        <summary>Как читать коды источников</summary>
+        <p>Код присваивается автоматически по типу материала: Mxx для заметок, Rxx для интервью и опросов.</p>
+        <p>При редактировании код сохраняется.</p>
+      </details>
 
       {draft && (
         <form className="research-material-form" onSubmit={handleSubmit} noValidate>
@@ -408,7 +413,8 @@ export function ResearchMaterialsView({
       ) : (
         <ul className="research-material-list" aria-label="Материалы исследования">
           {filtered.map(item => (
-            <li key={item.id} id={`search-item-${item.id}`} tabIndex={-1} className="research-material-card">
+            <li key={item.id} id={`search-item-${item.id}`} tabIndex={-1} className="research-material-card"
+              data-editing={draft?.id === item.id || undefined}>
               <div className="research-material-top">
                 <span className="research-code-badge">{item.code}</span>
                 <strong className="research-material-title">{item.title}</strong>
@@ -467,6 +473,7 @@ export function ResearchAnalysisView({
   onChange,
   error,
   onFieldFocus,
+  onOpenSource,
 }: {
   analysis: ResearchAnalysisData
   materials: MaterialOut[]
@@ -474,6 +481,7 @@ export function ResearchAnalysisView({
   onChange: (next: ResearchAnalysisData) => void
   error?: string
   onFieldFocus?: (field: string) => void
+  onOpenSource?: (id: string) => void
 }) {
   const [sizeError, setSizeError] = useState('')
   const availableCodes = materials.map(item => item.code)
@@ -546,7 +554,7 @@ export function ResearchAnalysisView({
 
       <section className="research-section" onFocus={() => onFieldFocus?.('findings')}>
         <header>
-          <h2>Выводы с опорой на источники ({analysis.findings.length})</h2>
+          <h2 id="research-findings-heading" tabIndex={-1}>Выводы с опорой на источники ({analysis.findings.length})</h2>
           <IconButton
             icon="research-add"
             label="Добавить вывод"
@@ -565,7 +573,7 @@ export function ResearchAnalysisView({
 
         {analysis.findings.length === 0 ? (
           <p className="research-flow-empty-inline">
-            Выводов пока нет — добавьте ключевой инсайт и отметьте коды источников (M01, R02).
+            Выберите проведённый материал в тренере или добавьте вывод вручную и отметьте его источники.
           </p>
         ) : (
           <div className="research-findings-list">
@@ -631,6 +639,12 @@ export function ResearchAnalysisView({
                       })
                     )}
                   </div>
+                  {onOpenSource && finding.cited_source_ids.length > 0 && <div className="research-citation-bar">
+                    {materials.filter(item => finding.cited_source_ids.includes(item.code)).map(item =>
+                      <button key={item.id} type="button" className="research-flow-ghost"
+                        onClick={() => onOpenSource(item.id)}>Открыть {item.code}</button>,
+                    )}
+                  </div>}
                 </div>
               )
             })}

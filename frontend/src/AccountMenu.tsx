@@ -135,8 +135,10 @@ export function AccountMenu({
                 Настройки аккаунта
               </button>
             {profile.is_admin && <a className="account-menu-item" role="menuitem" href="/admin">Администрирование</a>}
-            <a className="account-menu-item" role="menuitem" href="/notifications" target="_blank" rel="noopener">Уведомления</a>
-            <a className="account-menu-item" role="menuitem" href="/faq" target="_blank" rel="noopener">FAQ</a>
+            <a className="account-menu-item" role="menuitem" href="/notifications" target="_blank" rel="noopener"
+              onClick={() => setOpen(false)}>Уведомления <span aria-label="в новой вкладке">↗</span></a>
+            <a className="account-menu-item" role="menuitem" href="/faq" target="_blank" rel="noopener"
+              onClick={() => setOpen(false)}>FAQ <span aria-label="в новой вкладке">↗</span></a>
 
             {onProjects && (
               <button

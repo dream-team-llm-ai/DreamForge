@@ -58,7 +58,7 @@ export default function Search() {
   }
 
   return <main className="project-main" id="main-content">
-    <article className="project-card">
+    <article className="project-card support-card">
       <a href="/projects">К проектам</a>
       <h1>Поиск</h1>
       <form className="account-settings-form" onSubmit={submit}>
@@ -66,10 +66,11 @@ export default function Search() {
           minLength={2} maxLength={100} required onChange={event => setQuery(event.target.value)} />
         <PrimaryButton type="submit">Найти</PrimaryButton>
       </form>
+      {!submitted && <p>Например, введите код материала M01 или часть названия проекта.</p>}
       {error && <p role="alert">{error}</p>}
       {submitted && !results && !error && <p role="status">Ищем…</p>}
       {results?.length === 0 && <p role="status">Ничего не найдено.</p>}
-      {results && results.length > 0 && <ul>
+      {results && results.length > 0 && <ul className="support-results">
         {results.map(hit => <li key={`${hit.kind}:${hit.id}`}>
           <a href={hitPath(hit)}>{hit.kind === 'artifact' ? artifactLabels[hit.title as ArtifactModule] ?? hit.title : hit.title}</a>
           {' · '}{kindNames[hit.kind]}{hit.kind !== 'project' && ` · ${hit.project_title}`}

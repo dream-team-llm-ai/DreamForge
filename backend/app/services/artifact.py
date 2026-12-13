@@ -154,6 +154,7 @@ def _version_info(row: ArtifactVersion, author_name: str | None) -> ArtifactVers
         author_name=author_name,
         source=row.source,
         created_at=row.created_at,
+        rationale=row.rationale,
     )
 
 

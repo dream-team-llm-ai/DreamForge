@@ -202,6 +202,7 @@ export function Sprints({
 
   const isCompleted = currentSprint.status === 'completed'
   const startAllowed = canStartSprint(currentSprint, sprints)
+  const missingDates = !currentSprint.start_date || !currentSprint.end_date
   const anotherActiveExists = sprints.some(
     other => other.id !== currentSprint.id && other.status === 'active',
   )
@@ -480,9 +481,11 @@ export function Sprints({
             <button
               type="button"
               className="sprints-primary-btn"
-              disabled={!startAllowed || statusBusy}
+              disabled={!startAllowed || missingDates || statusBusy}
               title={
-                startAllowed
+                missingDates
+                  ? 'Укажите дату начала и окончания'
+                  : startAllowed
                   ? 'Перевести спринт в статус «Активный»'
                   : anotherActiveExists
                     ? 'Нельзя запустить: в проекте уже есть активный спринт'
@@ -512,6 +515,7 @@ export function Sprints({
             </button>
           )}
 
+          {currentSprint.status === 'draft' && missingDates && <small>Укажите обе даты для запуска.</small>}
           {currentSprint.status === 'active' && (
             confirmComplete ? (
               <>
@@ -953,7 +957,7 @@ export function Sprints({
             </div>
             {availableBacklogItems.length === 0 ? (
               <p className="sprints-empty-tasks">
-                Все задачи бэклога уже добавлены в спринт или бэклог пуст.
+                {backlogItems.length ? 'Все задачи бэклога уже добавлены в этот спринт.' : 'В бэклоге пока нет задач.'}
               </p>
             ) : (
               <div className="sprints-picker-list">

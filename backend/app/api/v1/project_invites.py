@@ -25,6 +25,10 @@ class ProjectInviteOut(BaseModel):
     expires_at: datetime
 
 
+class ProjectInviteStatusOut(BaseModel):
+    expires_at: datetime | None
+
+
 class InviteJoinRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
@@ -32,6 +36,22 @@ class InviteJoinRequest(BaseModel):
 
 def _digest(token: str) -> str:
     return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+@router.get("/projects/{project_id}/invite")
+async def get_project_invite_status(
+    project_id: str, user: CurrentUserDep, factory: SessionFactoryDep
+) -> ProjectInviteStatusOut:
+    async with factory() as session:
+        await require_project_owner(session, project_id, user.id)
+        expires_at = await session.scalar(
+            select(ProjectInvite.expires_at).where(
+                ProjectInvite.project_id == project_id,
+                ProjectInvite.created_by == user.id,
+                ProjectInvite.expires_at > utc_now(),
+            )
+        )
+    return ProjectInviteStatusOut(expires_at=expires_at)
 
 
 @router.post("/projects/{project_id}/invite", status_code=status.HTTP_201_CREATED)
