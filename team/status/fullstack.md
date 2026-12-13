@@ -153,3 +153,8 @@
 - Контракты/решения: OpenAPI (`54` путей, `72` операции) и миграции (`0001–0009`) актуальны; `0` коммитов, `0` `git push` и `0` действий на VPS; `gitleaks`/`semgrep`, физическая мобильная клавиатура/нативная печать и выкладка/почта на production VPS остаются вне локального стенда.
 - Нужно от других: ручной коммит и выкладка накопленного блока Этапов 1–12 владельцем на VPS (см. черновик коммита).
 - Дальше: выкладка на VPS (`deploy/README.md`) и пилотные прогоны (`14–18.12`) к защите `19.12`.
+
+## 2026-12-13 — VPS приёмка: ratchet `get_materials` clamp (`300..1800`) — Agent: Antigravity
+
+- Сделано — при 15-минутной живой приёмке `GigaChat-2-Pro` на `dreamforge.denislopuhov.ru` выявлено, что для коротких заметок (`chars < 300`) модель подставляет длину заметки (например, `86`) в `get_materials(..., max_chars_per_source=86)` и получает `INVALID_TOOL_ARGS` вплоть до `502 LLM_INVALID_JSON`. В [backend/app/agent/tools.py](../../backend/app/agent/tools.py) (`_GetMaterialsArgs`) добавлен clamp любого `max_chars_per_source >= 1` в диапазон `300..1800` (при `<= 0` по-прежнему `INVALID_TOOL_ARGS`), в [backend/tests/test_agent_harness.py](../../backend/tests/test_agent_harness.py) добавлен регрессионный тест `test_get_materials_clamps_short_and_long_max_chars_per_source`.
+- Контракты и решения — схема БД и [contracts/openapi.json](../../contracts/openapi.json) не менялись (`0` миграций).
