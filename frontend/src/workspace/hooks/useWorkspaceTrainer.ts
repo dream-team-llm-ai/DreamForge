@@ -117,6 +117,7 @@ function draftPanelModule(draftItem: DraftOut): string {
 /** Управляет диалогами с ИИ-тренером, отправкой ходов, polling при 409 и HITL apply/dismiss черновиков. */
 export function useWorkspaceTrainer(params: {
   initialDraft?: string | null
+  initialDraftMode?: TrainerMode | null
   projectId: string
   authorName: string
   initialDialogs: DialogOut[]
@@ -177,6 +178,11 @@ export function useWorkspaceTrainer(params: {
   const pendingNewDialogIdRef = useRef<string | null>(null)
   const [activeDialogs, setActiveDialogs] = useState<DialogSelection>(initialActiveDialogs)
   const [draft, setDraft] = useState(params.initialDraft ?? '')
+  const [draftMode, setDraftMode] = useState(params.initialDraftMode ?? trainerMode)
+  const changeDraft = useCallback((value: string) => {
+    setDraft(value)
+    setDraftMode(trainerMode)
+  }, [trainerMode])
   const [materialIds, setMaterialIds] = useState<string[]>([])
   const [draftErrors, setDraftErrors] = useState<Record<string, string>>({})
   const [draftOperations, setDraftOperations] = useState<ReadonlyMap<string, DraftOperation>>(new Map())
@@ -196,6 +202,7 @@ export function useWorkspaceTrainer(params: {
   const sendAbortRef = useRef<AbortController | null>(null)
   const [pendingDialog, setPendingDialog] = useState<string>()
   const [chatError, setChatError] = useState('')
+  const [sendError, setSendError] = useState<{ mode: TrainerMode; details: string }>()
   const [chatStatusNotice, setChatStatusNotice] = useState('')
 
   useEffect(() => {
@@ -275,6 +282,7 @@ export function useWorkspaceTrainer(params: {
       setDraft('')
       setMaterialIds([])
       setChatError('')
+      setSendError(undefined)
       setChatStatusNotice('')
       const historyBackdrop = trainerChatRef.current
         ?.closest('.trainer-region--with-history')
@@ -293,6 +301,7 @@ export function useWorkspaceTrainer(params: {
     async (text: string, _topic?: PromptId, quickReplySourceIds?: string[]) => {
       const content = text.trim()
       if (sendLock.current || content.length < 1 || content.length > 4000 || materialIds.length > 20) return
+      if (content === draft.trim() && draftMode !== trainerMode) return
 
       const isFirst =
         !trainerDialogSummary || !persistedDialogIdsRef.current.has(trainerDialogSummary.id)
@@ -306,9 +315,9 @@ export function useWorkspaceTrainer(params: {
         { sprint: targetSprintId, team_review: targetReviewId }, materialIds, quickReplySourceIds,
       )
       const sentMaterialIds = context.material_ids
+      if (!draft.trim() || quickReplySourceIds !== undefined) changeDraft(text)
       if (quickReplySourceIds !== undefined) {
         setMaterialIds(sentMaterialIds)
-        setDraft(text)
       }
       const seq = ++sendSeqRef.current
       const pending = pendingClientMessageIdRef.current.get(key) ?? { id: crypto.randomUUID(), accepted: false, seq }
@@ -365,6 +374,7 @@ export function useWorkspaceTrainer(params: {
       sendingDialogRef.current = targetDialogId
       setPendingDialog(targetDialogId)
       setChatError('')
+      setSendError(undefined)
       setChatStatusNotice('')
 
       try {
@@ -430,7 +440,7 @@ export function useWorkspaceTrainer(params: {
           return { ...previous, [resolvedScope]: detail.id }
         })
         if (matchingTurn.run_status === 'failed') {
-          setChatError('ИИ-тренер не смог завершить ответ. Попробуйте отправить сообщение ещё раз.')
+          setSendError({ mode: trainerMode, details: 'Предыдущий ход завершился ошибкой.' })
           return
         }
         setDraft(previous => (previous === text ? '' : previous))
@@ -442,11 +452,12 @@ export function useWorkspaceTrainer(params: {
         )
       } catch (error) {
         if (controller.signal.aborted || seq !== sendSeqRef.current) return
-        setChatError(
-          error instanceof ApiError && error.code === 'LLM_CONTEXT_TOO_LARGE'
+        setSendError({
+          mode: trainerMode,
+          details: error instanceof ApiError && error.code === 'LLM_CONTEXT_TOO_LARGE'
             ? 'Контекст слишком велик для модели. Уменьшите текст сообщения или открепите часть материалов.'
             : errorMessage(error, 'Не удалось получить ответ. Отправьте сообщение ещё раз.'),
-        )
+        })
       } finally {
         if (pendingClientMessageIdRef.current.get(key) === pending && pending.seq === seq) {
           setDialogCache(current => {
@@ -473,7 +484,10 @@ export function useWorkspaceTrainer(params: {
     [
       activeField,
       authorName,
+      changeDraft,
       dialogScope,
+      draft,
+      draftMode,
       enqueue,
       invalidateDialog,
       materialIds,
@@ -618,7 +632,8 @@ export function useWorkspaceTrainer(params: {
     trainerDialogSummary,
     trainerDialog,
     draft,
-    setDraft,
+    draftMode,
+    setDraft: changeDraft,
     materialIds,
     setMaterialIds,
     draftErrors,
@@ -626,6 +641,7 @@ export function useWorkspaceTrainer(params: {
     applyingModules,
     pendingDialog,
     chatError,
+    sendError: sendError?.mode === trainerMode ? sendError.details : undefined,
     chatStatusNotice,
     selectDialog,
     send,

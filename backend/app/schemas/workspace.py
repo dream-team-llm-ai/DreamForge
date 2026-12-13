@@ -5,6 +5,8 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.schemas.dialog import TrainerMode
+
 WorkspaceTabKind = Literal["overview", "tool", "theory", "trainer", "materials"]
 
 _MAX_WORKSPACE_TABS_TOTAL = 10
@@ -71,6 +73,7 @@ class WorkspaceState(BaseModel):
     sidebar_collapsed: bool = False
     active_dialog_id: str | None = Field(default=None, max_length=64)
     trainer_draft: str | None = Field(default=None, max_length=4000)
+    trainer_draft_mode: TrainerMode | None = None
     material_draft: PersonalMaterialDraft | None = None
     theory_positions: dict[str, TheoryPosition] = Field(default_factory=dict)
     trainer_seen_tools: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(

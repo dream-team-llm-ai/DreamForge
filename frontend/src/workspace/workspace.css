@@ -336,6 +336,7 @@
 
 .workspace-tab--dragging { opacity: 0.55; }
 .workspace-tab--active { color: var(--workspace-text); background: var(--surface); }
+.workspace-tab.workspace-tab--active { flex: 0 0 auto; width: auto; max-width: min(245px, 60vw); }
 .workspace-tab--active::before { position: absolute; inset: 0 0 auto; height: 1.647px; background: #7165ff; content: ""; }
 .workspace-tab button[role="tab"] {
   display: flex;
@@ -421,21 +422,16 @@
   text-align: left;
   font-size: 13.158px;
   overflow-wrap: anywhere;
+  width: 100%;
 }
 
 .workspace-menu button > span { display: grid; flex: none; place-items: center; width: 16px; height: 16px; }
-.workspace-menu button:nth-child(2), .workspace-menu button:nth-child(9) {
-  position: relative;
-  margin-top: 3px;
-}
-.workspace-menu button:nth-child(2)::before, .workspace-menu button:nth-child(9)::before {
-  position: absolute;
-  inset: -3px 0 auto;
-  height: 1px;
-  background: var(--border);
-  content: "";
-}
+.workspace-menu-count, .workspace-menu-group-label { padding: 4px 8px; color: var(--workspace-muted); font-size: 11px; }
+.workspace-menu [role="group"] { border-top: 1px solid var(--border); }
 .workspace-menu button:hover, .workspace-menu button[aria-current] { background: var(--workspace-strip); }
+.trainer-recovery { flex: none; overflow-wrap: anywhere; }
+.trainer-recovery p { margin: 0 0 4px; }
+.trainer-recovery summary { cursor: pointer; }
 .workspace-chat-error {
   padding: 0 12px 8px;
   color: var(--danger);

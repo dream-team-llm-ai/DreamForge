@@ -309,6 +309,7 @@ class ArtifactVersionInfo(BaseModel):
     author_name: str | None
     source: str
     created_at: datetime
+    rationale: str | None = None
 
 
 class ArtifactVersionDetail(ArtifactVersionInfo):

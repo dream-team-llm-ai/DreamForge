@@ -149,6 +149,7 @@ export function TrainerPanel() {
         <Trainer
           dialog={trainerDialog}
           draft={draft}
+          draftMode={state.draftMode}
           materials={materials}
           materialIds={materialIds}
           draftErrors={draftErrors}
@@ -166,6 +167,21 @@ export function TrainerPanel() {
           onApplyDraft={actions.applyDraft}
           onDismissDraft={actions.dismissDraft}
         />
+        {state.sendError && <div className="workspace-chat-error trainer-recovery">
+          <p role="alert">{trainerMode === 'research_analysis'
+            ? `Не удалось подготовить вывод${materialIds.length ? ' по ' + materialIds.join(', ') : ''}.`
+            : 'ИИ-тренер не завершил ответ.'}</p>
+          <div className="project-action-row">
+            <button type="button" className="text-button" disabled={!draft.trim() || Boolean(pendingDialog)}
+              onClick={() => void actions.send(draft)}>Повторить</button>
+            {trainerMode === 'research_analysis' && <button type="button" className="text-button" onClick={() => {
+              actions.setResearchTab('analysis')
+              actions.openTool('research')
+              requestAnimationFrame(() => document.getElementById('research-findings-heading')?.focus())
+            }}>Ввести вывод вручную</button>}
+          </div>
+          <details><summary>Подробности</summary>{state.sendError}</details>
+        </div>}
         {chatError && <p className="workspace-chat-error" role="alert">{chatError}</p>}
       </div>
     </div>

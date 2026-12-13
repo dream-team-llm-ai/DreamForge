@@ -37,12 +37,12 @@ export default function Notifications() {
   }
 
   return <main className="project-main" id="main-content">
-    <article className="project-card">
+    <article className="project-card support-card">
       <a href="/projects">К проектам</a>
       <h1>Уведомления</h1>
       {error && <p role="alert">{error}</p>}
       {!items && !error && <p role="status">Загрузка…</p>}
-      {items?.length === 0 && <p>Уведомлений на этой странице нет.</p>}
+      {items?.length === 0 && <p>{offset === 0 ? 'Здесь появятся объявления DreamForge.' : 'Более ранних уведомлений нет.'}</p>}
       {items?.map(item => <section key={item.id}>
         <h2>{item.title}</h2>
         <time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString('ru-RU')}</time>

@@ -23,11 +23,11 @@ function ResearchList({ title, label, rows, onChange, onFocus }: {
 }) {
   return (
     <section className="research-section">
-      <header><h2>{title}</h2><IconButton icon="research-add" label={`Добавить: ${label}`} disabled={rows.length >= 50} onClick={() => {
+      <header><h2>{title}</h2><button type="button" className="research-flow-ghost" disabled={rows.length >= 50} onClick={() => {
         if (rows.length >= 50) return
         const row = addItem()
         onChange([...rows, row])
-      }} /></header>
+      }}>Добавить {label === 'Цель' ? 'цель' : label.toLowerCase()}</button></header>
       <ol className="research-list">
         {rows.map((row, index) => (
           <li key={row.id}>
@@ -155,6 +155,10 @@ export function Research({
           onChange={onChangeAnalysis}
           error={analysisError}
           onFieldFocus={onFieldFocus}
+          onOpenSource={onTabChange ? id => {
+            changeTab('materials')
+            requestAnimationFrame(() => document.getElementById(`search-item-${id}`)?.focus())
+          } : undefined}
         />
       ) : (
         <>

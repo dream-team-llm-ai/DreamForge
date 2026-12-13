@@ -387,12 +387,12 @@ export function TeamReviews({
           <div className="team-reviews-editor">
             {onTrainerTarget && (
               <label className="sprints-field">
-                Цель черновика тренера
+                ИИ предложит
                 <select className="sprints-select"
                   value={trainerTargetId === currentReview.id ? 'current' : 'new'}
                   onChange={event => onTrainerTarget(event.target.value === 'current' ? currentReview.id : null)}>
-                  <option value="new">Новая встреча</option>
-                  <option value="current">Изменить текущую встречу</option>
+                  <option value="new">Новую запись</option>
+                  <option value="current">Изменения текущей записи</option>
                 </select>
               </label>
             )}

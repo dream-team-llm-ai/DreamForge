@@ -12,11 +12,11 @@ import { ApiError, errorMessage } from '../../api/client'
 import type { TrainerMode, WorkspaceOut, WorkspaceState } from '../../api/types'
 import {
   isTheoryTab,
+  isTabLimitReached,
   stageIds,
-  tabCount,
-  tabLimit,
   theorySection,
   theoryTab,
+  trainerScope,
   updateLayout,
   type Layout,
   type PanelId,
@@ -119,17 +119,11 @@ export function useWorkspaceLayout(params: {
   const renderedPanels = isMobile && visiblePanels.length === 2
     ? [visiblePanels.find(panel => panel.id === layout.focused) ?? visiblePanels[0]]
     : visiblePanels
-  const trainerPanel = layout.panels.find(panel => panel.active === 'trainer')
-  const editor = layout.panels.find(panel => panel.id !== trainerPanel?.id)?.active
-  const context = editor && isTheoryTab(editor) ? theorySection(layout, editor) : editor
-  const scope =
-    layout.panels.length === 1 && trainerPanel
-      ? layout.trainerStage
-      : stageIds.find(stage => stage === context)
+  const dialogScope = trainerScope(layout)
+  const scope = dialogScope === 'general' ? undefined : dialogScope
   const trainerMode = scopeToTrainerMode(scope, researchTab, sprintsTab)
-  const dialogScope: StageId | 'general' = scope ?? 'general'
   const selectedTool = layout.panels.find(panel => panel.id === layout.focused)?.active
-  const tabsAtLimit = tabCount(layout) >= tabLimit
+  const tabsAtLimit = isTabLimitReached(layout)
   const overviewVisible = renderedPanels.some(panel => panel.active === 'overview')
   const mobileFocusedPanel = isMobile ? layout.focused : null
 
@@ -205,7 +199,8 @@ export function useWorkspaceLayout(params: {
         active && isTheoryTab(active)
           ? active
           : layout.panels.flatMap(item => item.tabs).find(isTheoryTab)
-      openTool(open ?? 'theory-ikr', panel)
+      const section = stageIds.find(stage => stage === active)
+      openTool(section ? theoryTab(section) : open ?? 'theory-ikr', panel, section)
     },
     [layout.focused, layout.panels, openTool],
   )
@@ -364,6 +359,7 @@ export function useWorkspaceSync(params: {
   activeSprintId: string | null
   enqueue: EnqueueFn
   trainerDraft: string
+  trainerDraftMode: TrainerMode
   materialDraft: WorkspaceState['material_draft']
 }) {
   const {
@@ -395,6 +391,7 @@ export function useWorkspaceSync(params: {
   const state: WorkspaceState = {
     ...workspaceDocument(snapshot, persistedActiveDialog, layout.visited.map(stageToModuleKey)),
     trainer_draft: params.trainerDraft || null,
+    trainer_draft_mode: params.trainerDraft ? params.trainerDraftMode : null,
     material_draft: params.materialDraft ?? null,
   }
   const fingerprint = JSON.stringify(state)

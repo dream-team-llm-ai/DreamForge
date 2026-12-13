@@ -14,12 +14,12 @@ export function Help() {
       <SkipLink />
       <AppHeader />
       <main className="project-main" id="main-content" tabIndex={-1}>
-        <article className="project-card legal-document">
+        <article className="project-card legal-document support-card faq-card">
+          <a href="/projects">К проектам</a>
           <h1>Частые вопросы</h1>
           {answers.map(([question, answer]) => <details key={question}>
             <summary>{question}</summary><p>{answer}</p>
           </details>)}
-          <a href="/projects">К проектам</a>
         </article>
       </main>
     </div>

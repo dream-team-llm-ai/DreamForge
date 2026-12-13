@@ -132,12 +132,14 @@ export interface WorkspaceState {
   trainerDialogSummary: DialogOut | undefined
   trainerDialog: Dialog | undefined
   draft: string
+  draftMode: TrainerMode
   materialIds: string[]
   draftErrors: Record<string, string>
   draftOperations: ReadonlyMap<string, DraftOperation>
   applyingModules: ReadonlySet<string>
   pendingDialog: string | undefined
   chatError: string
+  sendError?: string
   chatStatusNotice: string
 }
 
@@ -342,6 +344,7 @@ export function WorkspaceProvider({
   const trainer = useWorkspaceTrainer({
     projectId,
     initialDraft: initialData.workspace.state.trainer_draft,
+    initialDraftMode: initialData.workspace.state.trainer_draft_mode,
     authorName: profile.name,
     initialDialogs: initialData.dialogs,
     initialActiveDialog: initialData.activeDialog,
@@ -384,6 +387,7 @@ export function WorkspaceProvider({
     persistedDialogIds: trainer.persistedDialogIds,
     activeSprintId: planning.activeSprintId,
     trainerDraft: trainer.draft,
+    trainerDraftMode: trainer.draftMode,
     materialDraft: materialEditor.draft ? { draft: materialEditor.draft, initial: materialEditor.initial } : null,
     enqueue,
   })
@@ -568,12 +572,14 @@ export function WorkspaceProvider({
         trainerDialogSummary: trainer.trainerDialogSummary,
         trainerDialog: trainer.trainerDialog,
         draft: trainer.draft,
+        draftMode: trainer.draftMode,
         materialIds: trainer.materialIds,
         draftErrors: trainer.draftErrors,
         draftOperations: trainer.draftOperations,
         applyingModules: trainer.applyingModules,
         pendingDialog: trainer.pendingDialog,
         chatError: trainer.chatError,
+        sendError: trainer.sendError,
         chatStatusNotice: trainer.chatStatusNotice,
       },
       actions: {

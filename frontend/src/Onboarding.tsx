@@ -52,7 +52,7 @@ export function Onboarding({
 }) {
   const [stepIndex, setStepIndex] = useState<0 | 1 | 2>(0)
   const [answers, setAnswers] = useState<OnboardingOut>(() => ({
-    idea_summary: project.onboarding.idea_summary,
+    idea_summary: project.onboarding.idea_summary || project.description.slice(0, 2000),
     needs_idea_help: project.onboarding.needs_idea_help,
     team_info: project.onboarding.team_info,
     experience_level: project.onboarding.experience_level,
@@ -139,6 +139,7 @@ export function Onboarding({
           <form className="onboarding-card" onSubmit={next} aria-labelledby="onboarding-title">
             <h1 id="onboarding-title">{step.title}</h1>
             <p className="onboarding-description" id="onboarding-description">{step.description}</p>
+            {stepIndex === 2 && <p className="onboarding-description">После завершения откроется рабочая область проекта.</p>}
             <div className="onboarding-fields">
               <textarea
                 id="onboarding-answer"

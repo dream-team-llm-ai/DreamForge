@@ -12,8 +12,8 @@ import { StoryMap } from './StoryMap'
 import { Theory } from './Theory'
 import { TrainerPanel } from './TrainerPanel'
 import { useWorkspaceContext } from './WorkspaceContext'
-import { isTheoryTab, theorySection, theoryTab, type Panel, type ToolId } from './panels'
-import { pickerToolIds, tools } from './tools'
+import { isTheoryTab, tabCount, tabLimit, theorySection, theoryTab, type Panel, type ToolId } from './panels'
+import { groups, pickerToolIds, tools } from './tools'
 
 function WorkspacePanelContent({ panel }: { panel: Panel }) {
   const { state, actions } = useWorkspaceContext()
@@ -351,7 +351,14 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
           onKeyDown={handleMenuKeyDown}
           style={{ left: `${state.menuPos.left}px`, transformOrigin: `${state.menuPos.originX}px top` }}
         >
-          {pickerToolIds.map(tool => (
+          <div className="workspace-menu-count" role="presentation">{tabCount(state.layout)} из {tabLimit} вкладок</div>
+          {[
+            { label: 'Проект', items: pickerToolIds.filter(tool => tool === 'overview') },
+            ...groups,
+            { label: 'Помощь', items: pickerToolIds.filter(tool => tool === 'trainer' || isTheoryTab(tool)) },
+          ].map(group => <div key={group.label} role="group" aria-label={group.label}>
+            <div className="workspace-menu-group-label" aria-hidden="true">{group.label}</div>
+            {group.items.map(tool => (
             <button
               key={tool}
               type="button"
@@ -359,7 +366,14 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
               tabIndex={-1}
               onClick={() => {
                 isTheoryTab(tool) ? actions.openTheory(panel.id) : actions.openTool(tool, panel.id)
-                menuTrigger.current?.focus()
+                requestAnimationFrame(() => {
+                  const tab = document.querySelector<HTMLElement>(
+                    isTheoryTab(tool) ? '[role="tab"][aria-selected="true"][id*="-theory-"]'
+                      : `[role="tab"][aria-selected="true"][id$="-${tool}"]`,
+                  )
+                  const focusTarget = tab ?? menuTrigger.current
+                  focusTarget?.focus()
+                })
               }}
             >
               <span aria-hidden="true">
@@ -367,7 +381,8 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
               </span>
               {isTheoryTab(tool) ? 'Теория' : tools[tool].label}
             </button>
-          ))}
+            ))}
+          </div>)}
         </div>
       )}
       <div
