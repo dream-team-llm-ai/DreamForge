@@ -150,10 +150,15 @@ class _GetMaterialsArgs(BaseModel):
     )
     max_chars_per_source: int = Field(
         default=1300,
-        ge=_MIN_MATERIAL_ALLOWANCE,
-        le=_MAX_MATERIAL_TOOL_CHARS,
-        description="Максимум символов на один источник (от 300 до 1800).",
+        ge=1,
+        description="Максимум символов на один источник (по умолчанию 1300, диапазон 300–1800).",
     )
+
+    @field_validator("max_chars_per_source")
+    @classmethod
+    def clamp_max_chars_per_source(cls, value: int) -> int:
+        # Модель нередко копирует chars короткой заметки (< 300) или длинной (> 1800).
+        return min(max(value, _MIN_MATERIAL_ALLOWANCE), _MAX_MATERIAL_TOOL_CHARS)
 
     @field_validator("source_ids")
     @classmethod
