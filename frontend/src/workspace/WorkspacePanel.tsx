@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, type KeyboardEvent } from 'react'
+import './workspaceTabFocus.css'
 import { Backlog } from './Backlog'
 import { Canvas } from './Canvas'
 import { ConflictBar } from './ConflictBar'
@@ -277,10 +278,15 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
                 <button
                   type="button"
                   role="tab"
+                  title={meta.tabLabel(tool)}
                   id={`tab-${panel.id}-${tool}`}
                   tabIndex={panel.active === tool ? 0 : -1}
                   aria-selected={panel.active === tool}
                   aria-controls={`panel-${panel.id}`}
+                  onFocus={event => {
+                    const tab = event.currentTarget
+                    requestAnimationFrame(() => tab.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
+                  }}
                   onClick={() => actions.openTool(tool, panel.id)}
                   aria-keyshortcuts={
                     other ? (panel.id === 'left' ? 'Alt+ArrowRight' : 'Alt+ArrowLeft') : undefined

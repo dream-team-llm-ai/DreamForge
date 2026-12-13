@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { apiRequest, errorMessage } from '../api/client'
 import type { ArtifactModule } from '../api/types'
 import { artifactLabels, ProjectDocument } from './ProjectDocument'
+import './historyDialog.css'
 
 type Version = { version: number; author_name: string | null; source: string; created_at: string; rationale?: string | null }
 type VersionDetail = Version & { data: Record<string, unknown> }
@@ -13,6 +14,7 @@ export function ArtifactHistory({ projectId, onClose, onRestore }: {
   onRestore: (module: ArtifactModule, version: number, expected: number) => Promise<void>
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const opener = useRef<HTMLElement | null>(null)
   const [module, setModule] = useState<ArtifactModule>('ikr')
   const [versions, setVersions] = useState<Version[]>([])
   const [preview, setPreview] = useState<VersionDetail | null>(null)
@@ -25,6 +27,8 @@ export function ArtifactHistory({ projectId, onClose, onRestore }: {
   const path = `/projects/${encodeURIComponent(projectId)}/artifacts/${module}/versions`
 
   useEffect(() => {
+    if (dialog.current?.open) return
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     dialog.current?.showModal()
   }, [])
 
@@ -86,13 +90,20 @@ export function ArtifactHistory({ projectId, onClose, onRestore }: {
     } finally { setLoading(false) }
   }
 
+  function closeHistory() {
+    onClose()
+    requestAnimationFrame(() => {
+      if (opener.current?.isConnected) opener.current.focus()
+    })
+  }
+
   async function restore() {
     if (!preview || !comparison) return
     setRestoring(true)
     setError('')
     try {
       await onRestore(module, preview.version, comparison.version)
-      onClose()
+      closeHistory()
     } catch (reason) {
       setError(errorMessage(reason, 'Не удалось восстановить версию.'))
     } finally { setRestoring(false) }
@@ -102,10 +113,10 @@ export function ArtifactHistory({ projectId, onClose, onRestore }: {
     .filter(field => JSON.stringify(preview.data[field]) !== JSON.stringify(comparison.data[field])) : []
 
   return <dialog ref={dialog} className="account-settings-dialog project-history" aria-label="История изменений"
-    onCancel={event => { event.preventDefault(); if (!restoring) onClose() }}>
+    onCancel={event => { event.preventDefault(); if (!restoring) closeHistory() }}>
     <div className="project-card">
       <header className="project-action-row"><h2>История изменений</h2>
-        <button type="button" className="text-button" disabled={restoring} onClick={onClose}>Закрыть</button>
+        <button type="button" className="text-button" disabled={restoring} onClick={closeHistory}>Закрыть</button>
       </header>
       <label className="history-module">Раздел <select value={module} disabled={loading || restoring}
         onChange={event => reset(event.target.value as ArtifactModule)}>

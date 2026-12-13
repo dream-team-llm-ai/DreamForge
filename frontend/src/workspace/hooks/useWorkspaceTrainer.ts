@@ -47,9 +47,11 @@ export function trainerTurnPayload(
   targets: { sprint: string | null; team_review: string | null },
   materialIds: string[],
   quickReplySourceIds?: string[],
+  useOriginalSources = false,
 ) {
   const targetId = mode === 'sprint' || mode === 'team_review' ? targets[mode] : null
-  const sourceIds = materialIds.length ? [...materialIds] : (quickReplySourceIds ?? []).slice(0, 20)
+  const sourceIds = useOriginalSources ? (quickReplySourceIds ?? []).slice(0, 20)
+    : materialIds.length ? [...materialIds] : (quickReplySourceIds ?? []).slice(0, 20)
   const payload = { content, mode, active_field: activeField, target_id: targetId, material_ids: sourceIds }
   const key = JSON.stringify([dialogId, content, mode, activeField, targetId, sourceIds])
   return { payload, key }
@@ -298,7 +300,7 @@ export function useWorkspaceTrainer(params: {
   )
 
   const send = useCallback(
-    async (text: string, _topic?: PromptId, quickReplySourceIds?: string[]) => {
+    async (text: string, _topic?: PromptId, quickReplySourceIds?: string[], useOriginalSources = false) => {
       const content = text.trim()
       if (sendLock.current || content.length < 1 || content.length > 4000 || materialIds.length > 20) return
       if (content === draft.trim() && draftMode !== trainerMode) return
@@ -312,7 +314,7 @@ export function useWorkspaceTrainer(params: {
 
       const { payload: context, key } = trainerTurnPayload(
         targetDialogId, content, trainerMode, activeField,
-        { sprint: targetSprintId, team_review: targetReviewId }, materialIds, quickReplySourceIds,
+        { sprint: targetSprintId, team_review: targetReviewId }, materialIds, quickReplySourceIds, useOriginalSources,
       )
       const sentMaterialIds = context.material_ids
       if (!draft.trim() || quickReplySourceIds !== undefined) changeDraft(text)

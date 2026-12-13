@@ -1050,6 +1050,10 @@ test('trainer: поля всех артефактов и выбранная вс
   assert.equal(existing.payload.target_id, 'review1')
   assert.equal(created.payload.target_id, null)
   assert.notEqual(existing.key, created.key)
+  const retry = trainerTurnPayload('dialog1', 'Анализ', 'research_analysis', null, targets, ['M02'], ['M01'], true)
+  assert.deepEqual(retry.payload.material_ids, ['M01'])
+  const retryWithoutSources = trainerTurnPayload('dialog1', 'Анализ', 'research_analysis', null, targets, ['M02'], [], true)
+  assert.deepEqual(retryWithoutSources.payload.material_ids, [])
 })
 
 test('trainer: быстрый ответ переносит актуальные источники того же режима', async () => {
@@ -1127,6 +1131,23 @@ test('trainer: показывает предупреждения, резерв �
     ...props, mode: 'research_analysis', materialIds: ['R02'],
   }))
   assert.match(savedLink, /R02 · Будущий опрос/)
+})
+
+test('trainer: предлагает повтор и ручной вывод после анализа без черновика', async () => {
+  const { Trainer, failedAnalysisRequest } = await load('workspace/Trainer.tsx')
+  const request = { id: 'u1', role: 'user', mode: 'research_analysis', text: 'Проанализируй M01', material_ids: ['M01'] }
+  const answer = { id: 'a1', role: 'trainer', mode: 'research_analysis', text: 'Попробуем ещё раз позже.', draft: null }
+  assert.equal(failedAnalysisRequest([request, answer], 1), request)
+  assert.equal(failedAnalysisRequest([request, { ...answer, draft: { id: 'd1' } }], 1), undefined)
+  assert.equal(failedAnalysisRequest([{ ...request, text: 'Что такое анализ?' }, answer], 1), undefined)
+  const html = renderToStaticMarkup(createElement(Trainer, {
+    dialog: { id: 'd1', title: 'Анализ M01', messages: [request, answer] },
+    draft: '', materialIds: [], materials: [], draftErrors: {}, draftOperations: new Map(),
+    busy: false, mode: 'research_analysis',
+  }))
+  assert.match(html, /Диалог: Анализ M01/)
+  assert.match(html, /Повторить/)
+  assert.match(html, /Ввести вывод вручную/)
 })
 
 test('research: текст отслеживается до сохранения, анализ доступен с карточки проведённого материала', async () => {

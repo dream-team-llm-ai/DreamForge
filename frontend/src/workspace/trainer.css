@@ -357,3 +357,11 @@
 @media (max-width: 760px) and (pointer: coarse) {
   .trainer-material-select, .trainer-rationale-field input { font-size: 16px; min-height: 40px; }
 }
+.trainer-conversation-title {
+  flex: none;
+  padding: 8px 16px;
+  color: var(--text-muted, #586174);
+  border-bottom: 1px solid var(--border, #dce1ea);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}

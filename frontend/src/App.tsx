@@ -21,6 +21,7 @@ import { Registration } from './Registration'
 import { routePath, useRoute, type Route } from './router'
 import { AppHeader, SkipLink } from './ui'
 import { Workspace } from './workspace/Workspace'
+import './projectActions.css'
 
 const titles: Record<Route['name'], string> = {
   register: 'Регистрация',
@@ -387,6 +388,7 @@ export function App() {
               {route.name === 'projects' && <button className="text-button" type="button" disabled={demoBusy}
                 onClick={() => void openDemo()}>{demoBusy ? 'Открываем…' : 'Открыть демопроект'}</button>}
             </div>
+            {route.name === 'projects' && <p className="projects-demo-hint">Демопроект создаёт пример для знакомства с сервисом.</p>}
             {demoError && <p role="alert">{demoError}</p>}
             {!result ? (
               <p role="status">Загрузка…</p>

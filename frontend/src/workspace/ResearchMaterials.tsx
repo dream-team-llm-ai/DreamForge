@@ -254,7 +254,7 @@ export function ResearchMaterialsView({
         <form className="research-material-form" onSubmit={handleSubmit} noValidate>
           <div className="research-material-form-header">
             <strong>
-              {draft.id ? 'Редактирование материала' : 'Новый материал (текст без бинарных файлов)'}
+              {draft.id ? 'Редактирование материала' : 'Новый материал — вставьте текст'}
             </strong>
             <IconButton
               icon="close"

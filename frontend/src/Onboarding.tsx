@@ -139,6 +139,7 @@ export function Onboarding({
           <form className="onboarding-card" onSubmit={next} aria-labelledby="onboarding-title">
             <h1 id="onboarding-title">{step.title}</h1>
             <p className="onboarding-description" id="onboarding-description">{step.description}</p>
+            {stepIndex === 0 && <p className="onboarding-description">После трёх коротких шагов откроется рабочая область проекта.</p>}
             {stepIndex === 2 && <p className="onboarding-description">После завершения откроется рабочая область проекта.</p>}
             <div className="onboarding-fields">
               <textarea

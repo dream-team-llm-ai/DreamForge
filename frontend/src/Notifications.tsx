@@ -42,7 +42,10 @@ export default function Notifications() {
       <h1>Уведомления</h1>
       {error && <p role="alert">{error}</p>}
       {!items && !error && <p role="status">Загрузка…</p>}
-      {items?.length === 0 && <p>{offset === 0 ? 'Здесь появятся объявления DreamForge.' : 'Более ранних уведомлений нет.'}</p>}
+      {items?.length === 0 && <div className="notifications-empty" role="status">
+        <h2>{offset === 0 ? 'Пока нет уведомлений' : 'Более ранних уведомлений нет'}</h2>
+        {offset === 0 && <p>Здесь появятся объявления DreamForge.</p>}
+      </div>}
       {items?.map(item => <section key={item.id}>
         <h2>{item.title}</h2>
         <time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString('ru-RU')}</time>

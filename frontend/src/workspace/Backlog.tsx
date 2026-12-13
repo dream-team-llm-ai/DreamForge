@@ -639,7 +639,19 @@ export function Backlog({
                         </div>
                       </td>
                       <td>
-                        <div className="backlog-actions">
+                        <details
+                          className="backlog-action-menu"
+                          onKeyDown={event => {
+                            if (event.key !== 'Escape' || !event.currentTarget.open) return
+                            event.preventDefault()
+                            event.stopPropagation()
+                            if (confirmDeleteId === item.id) setConfirmDeleteId(null)
+                            event.currentTarget.open = false
+                            event.currentTarget.querySelector('summary')?.focus()
+                          }}
+                        >
+                          <summary aria-label={`Действия для «${item.title}»`}>Действия</summary>
+                          <div className="backlog-actions">
                           <button
                             type="button"
                             className="backlog-action-btn"
@@ -648,7 +660,7 @@ export function Backlog({
                             disabled={visibleIndex === 0}
                             onClick={() => moveRelative(item.id, -1)}
                           >
-                            ↑
+                            Поднять выше
                           </button>
                           <button
                             type="button"
@@ -658,7 +670,7 @@ export function Backlog({
                             disabled={visibleIndex === filteredItems.length - 1}
                             onClick={() => moveRelative(item.id, 1)}
                           >
-                            ↓
+                            Опустить ниже
                           </button>
                           <button
                             type="button"
@@ -674,7 +686,7 @@ export function Backlog({
                             aria-label={`Редактировать «${item.title}»`}
                             onClick={() => openEditModal(item)}
                           >
-                            Изм.
+                            Редактировать
                           </button>
                           {confirmDeleteId === item.id ? (
                             <>
@@ -704,10 +716,11 @@ export function Backlog({
                               disabled={deletingId !== null}
                               onClick={() => handleDelete(item.id)}
                             >
-                              ✕
+                              Удалить
                             </button>
                           )}
-                        </div>
+                          </div>
+                        </details>
                       </td>
                     </tr>
                   )

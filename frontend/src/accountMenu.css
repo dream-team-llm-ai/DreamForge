@@ -144,6 +144,9 @@
   font-size: 12px;
   line-height: 16px;
   color: var(--muted);
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .account-menu-items {

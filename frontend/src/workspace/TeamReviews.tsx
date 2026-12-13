@@ -1,3 +1,4 @@
+import { RussianDateInput } from './RussianDateInput'
 import { errorMessage } from '../api/client'
 import { useRef, useState, type FormEvent } from 'react'
 import {
@@ -385,17 +386,6 @@ export function TeamReviews({
           </aside>
 
           <div className="team-reviews-editor">
-            {onTrainerTarget && (
-              <label className="sprints-field">
-                ИИ предложит
-                <select className="sprints-select"
-                  value={trainerTargetId === currentReview.id ? 'current' : 'new'}
-                  onChange={event => onTrainerTarget(event.target.value === 'current' ? currentReview.id : null)}>
-                  <option value="new">Новую запись</option>
-                  <option value="current">Изменения текущей записи</option>
-                </select>
-              </label>
-            )}
             <div className="team-reviews-meta-grid">
               <label className="sprints-field">
                 Формат встречи
@@ -442,13 +432,13 @@ export function TeamReviews({
 
               <label className="sprints-field">
                 Дата встречи
-                <input
-                  type="date"
+                <RussianDateInput
                   className="sprints-input"
                   disabled={busy}
+                  required
                   value={currentReview.review_date}
-                  onChange={event => {
-                    const nextDate = event.target.value
+                  onChange={value => {
+                    const nextDate = value
                     if (!nextDate) return
                     updateCurrent(review => ({ ...review, review_date: nextDate }))
                   }}
@@ -661,20 +651,19 @@ export function TeamReviews({
                               </option>
                             ))}
                           </select>
-                          <input
-                            type="date"
+                          <RussianDateInput
                             className="sprints-input"
                             aria-label={`Срок улучшения ${index + 1}`}
                             disabled={busy}
                   value={row.due_date ?? ''}
-                            onChange={event =>
+                            onChange={value =>
                               updateCurrent(review => ({
                                 ...review,
                                 items: {
                                   ...review.items,
                                   improvements: review.items.improvements.map((entry, idx) =>
                                     idx === index
-                                      ? { ...entry, due_date: event.target.value || null }
+                                      ? { ...entry, due_date: value || null }
                                       : entry,
                                   ),
                                 },
@@ -738,15 +727,14 @@ export function TeamReviews({
                       </option>
                     ))}
                   </select>
-                  <input
-                    type="date"
+                  <RussianDateInput
                     className="sprints-input"
                     aria-label="Срок нового улучшения"
                     value={improvementDraft.due_date ?? ''}
-                    onChange={event =>
+                    onChange={value =>
                       setImprovementDraft(prev => ({
                         ...prev,
-                        due_date: event.target.value || null,
+                        due_date: value || null,
                       }))
                     }
                   />
@@ -761,6 +749,17 @@ export function TeamReviews({
                   </button>
                 </form>
               </section>
+            )}
+            {onTrainerTarget && (
+              <label className="sprints-field">
+                ИИ предложит
+                <select className="sprints-select"
+                  value={trainerTargetId === currentReview.id ? 'current' : 'new'}
+                  onChange={event => onTrainerTarget(event.target.value === 'current' ? currentReview.id : null)}>
+                  <option value="new">Новую запись</option>
+                  <option value="current">Изменения текущей записи</option>
+                </select>
+              </label>
             )}
           </div>
         </div>

@@ -3,6 +3,7 @@ import brandIcon from '../registration-brand.svg'
 import headerBrandIcon from '../project-brand.svg'
 import backIcon from '../project-back.svg'
 import { AccountMenu } from './AccountMenu'
+import { ExternalLinkIcon } from './ExternalLinkIcon'
 import type { Profile } from './api/account'
 import type { AuthTokenResponse } from './api/types'
 
@@ -45,8 +46,9 @@ export function AppHeader({
       {!workspace && <Brand compact />}
       {typeof workspace !== 'boolean' && workspace}
       <div className="project-header-actions">
-        <a className="text-button" href="/search" target={workspace ? '_blank' : undefined} rel="noopener">
-          Поиск{workspace && <span aria-hidden="true"> ↗</span>}
+        <a className="text-button" href="/search" target={workspace ? '_blank' : undefined} rel="noopener"
+          aria-label={workspace ? 'Поиск в новой вкладке' : undefined}>
+          Поиск{workspace && <> <ExternalLinkIcon /></>}
         </a>
         <AccountMenu
           profile={profile}
@@ -85,7 +87,7 @@ export function Field({ id, label, error, action, ...input }: FieldProps) {
           {...input}
           id={id}
           aria-invalid={Boolean(error)}
-          aria-describedby={error ? `${id}-error` : undefined}
+          aria-describedby={[input['aria-describedby'], error ? `${id}-error` : undefined].filter(Boolean).join(' ') || undefined}
         />
         {action}
       </div>

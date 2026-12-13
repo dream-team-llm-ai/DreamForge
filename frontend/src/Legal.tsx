@@ -44,6 +44,7 @@ export function LegalLinks() {
     <nav className="legal-links" aria-label="Правовые документы">
       <a href="/terms">Соглашение</a>
       <a href="/privacy">Конфиденциальность</a>
+      <a href="/consent">Согласие</a>
       <a href="/cookies">Cookie</a>
       <a href="/faq">FAQ</a>
     </nav>
@@ -52,15 +53,19 @@ export function LegalLinks() {
 
 export function LegalPage({ document }: { document: LegalDocument }) {
   const { title, paragraphs } = legalDocuments[document]
+  const fromRegistration = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('from') === 'registration'
   return (
     <main id="main-content" className="project-main">
       <article className="project-card legal-document support-card">
         <h1>{title}</h1>
-        {document !== 'cookies' && <p role="status">Проект документа для утверждения перед публичным запуском.</p>}
-        {document !== 'cookies' && <p>Редакция {PILOT_DOCUMENT_VERSION}</p>}
+        {document !== 'cookies' && <div className="legal-document-meta">
+          <p role="status">Проект документа для утверждения перед публичным запуском.</p>
+          <p>Редакция {PILOT_DOCUMENT_VERSION}</p>
+        </div>}
         {paragraphs.map(paragraph => <p key={paragraph}>{paragraph}</p>)}
         <LegalLinks />
-        <a href="/login">Вернуться к входу</a>
+        {fromRegistration && <p className="legal-return-hint">Вернитесь на вкладку регистрации, чтобы продолжить заполнение формы.</p>}
+        <div className="legal-return"><a href="/login">Вернуться к входу</a><a href="/register">К регистрации</a></div>
       </article>
     </main>
   )

@@ -16,6 +16,9 @@ export function Smarter({ value, onChange, error, onFieldFocus }: {
         <h1>SMARTER-цель проекта</h1>
         <span aria-live="polite">{completed} из {smarterCriteria.length}</span>
       </header>
+      <p className="smarter-assessment" role="status">{completed === 0
+        ? 'Критерии пока не заполнены. После заполнения обсудите их с тренером.'
+        : 'Заполнение показывает наличие текста. Оцените качество критериев вместе с тренером.'}</p>
       <div className="smarter-progress" role="progressbar" aria-label="Заполненные критерии"
         aria-valuemin={0} aria-valuemax={smarterCriteria.length} aria-valuenow={completed}>
         {smarterCriteria.map(({ id }) => <span key={id} data-completed={Boolean(value.criteria[id].trim())} />)}

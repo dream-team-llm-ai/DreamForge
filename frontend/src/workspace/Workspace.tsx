@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AppHeader, SkipLink } from '../ui'
 import { TeamMembersModal } from './TeamMembersModal'
 import { WorkspaceProvider, useWorkspaceContext, type WorkspaceProps } from './WorkspaceContext'
@@ -7,6 +7,7 @@ import { WorkspaceSidebar } from './WorkspaceSidebar'
 import { useWorkspaceInitialData } from './hooks/useWorkspaceData'
 import { stageIds } from './panels'
 import './workspace.css'
+import './workspaceNarrowPanels.css'
 
 export type { WorkspaceProps }
 
@@ -84,6 +85,31 @@ function WorkspaceShell() {
   const desktopCollapsed = !state.isCompactViewport && state.collapsed
   const searchTarget = useRef<string | null>(null)
   const openedSearchResult = useRef(false)
+  const [narrowPanels, setNarrowPanels] = useState(false)
+  const [panelWidth, setPanelWidth] = useState(0)
+  const narrowActiveButton = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    const area = meta.panelArea.current
+    if (!area) return
+    const observer = new ResizeObserver(entries => setPanelWidth(entries[0]?.contentRect.width ?? 0))
+    observer.observe(area)
+    return () => observer.disconnect()
+  }, [meta.panelArea])
+
+  useEffect(() => {
+    if (state.isMobile || state.stacked || state.visiblePanels.length < 2) {
+      setNarrowPanels(false)
+      return
+    }
+    if (!narrowPanels && panelWidth > 0 && panelWidth * Math.min(state.split, 100 - state.split) / 100 < 320) {
+      const restoreFocus = document.activeElement?.getAttribute('role') === 'separator' &&
+        meta.panelArea.current?.contains(document.activeElement)
+      setNarrowPanels(true)
+      actions.setSplit(50)
+      if (restoreFocus) requestAnimationFrame(() => narrowActiveButton.current?.focus())
+    }
+  }, [state.isMobile, state.stacked, state.visiblePanels.length, state.split, panelWidth, narrowPanels, actions.setSplit])
 
   useEffect(() => {
     if (openedSearchResult.current) return
@@ -158,13 +184,14 @@ function WorkspaceShell() {
           onAccountDeleted={actions.onAccountDeleted}
         />
         {state.workspaceError && <p className="workspace-error-banner" role="alert">{state.workspaceError}</p>}
-        {state.isMobile && state.visiblePanels.length === 2 && (
-          <div className="workspace-mobile-panels" role="group" aria-label="Переключение панелей">
+        {(state.isMobile || narrowPanels) && state.visiblePanels.length === 2 && (
+          <div className="workspace-mobile-panels workspace-narrow-panels" role="group" aria-label="Переключение панелей">
             {state.visiblePanels.map((panel, index) => {
               const active = panel.id === state.layout.focused
               return (
                 <button
                   key={panel.id}
+                  ref={active ? narrowActiveButton : undefined}
                   type="button"
                   className={active ? 'workspace-mobile-panel-btn workspace-mobile-panel-btn--active' : 'workspace-mobile-panel-btn'}
                   aria-pressed={active}
@@ -174,6 +201,8 @@ function WorkspaceShell() {
                 </button>
               )
             })}
+            {narrowPanels && panelWidth >= 640 && <button type="button" className="workspace-mobile-panel-btn"
+              onClick={() => setNarrowPanels(false)}>Показать обе панели</button>}
           </div>
         )}
         <div className="workspace-panels" ref={meta.panelArea}>
@@ -182,6 +211,7 @@ function WorkspaceShell() {
             return (
               <div
                 className="workspace-panel-slot"
+                hidden={narrowPanels && panel.id !== state.layout.focused}
                 key={panel.id}
                 ref={node => {
                   meta.slotRefs.current[index] = node
@@ -192,7 +222,7 @@ function WorkspaceShell() {
                     : undefined
                 }
               >
-                {index === 1 && (
+                {index === 1 && !narrowPanels && (
                   <div
                     className="workspace-divider"
                     role="separator"
