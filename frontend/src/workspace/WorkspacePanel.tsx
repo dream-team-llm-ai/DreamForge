@@ -3,6 +3,7 @@ import './workspaceTabFocus.css'
 import { Backlog } from './Backlog'
 import { Canvas } from './Canvas'
 import { ConflictBar } from './ConflictBar'
+import { ArtifactDecisionTrail } from './DecisionTrail'
 import { Icon, IconButton } from './Icon'
 import { Ikr } from './Ikr'
 import { ProjectOverview } from './ProjectOverview'
@@ -28,9 +29,11 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
           project={state.project}
           members={state.members}
           overview={state.overview}
+          currentUserId={state.profile.id}
           onOpenTeam={() => actions.setTeamModalOpen(true)}
           onOpen={tool => actions.openTool(tool, panel.id)}
           onOpenTrainer={() => actions.openTool('trainer', panel.id)}
+          onOpenHistory={() => actions.openArtifactHistory('ikr')}
           onSave={actions.updateProject}
           onRestore={actions.restoreArtifactVersion}
         />
@@ -44,6 +47,15 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             onChange={state.ikrEditor.change}
             error={state.ikrEditor.error}
             onFieldFocus={field => actions.setActiveField('ikr', field)}
+            decisionTrail={
+              <ArtifactDecisionTrail
+                projectId={state.project.id}
+                module="ikr"
+                version={state.ikrEditor.version ?? 0}
+                currentUserId={state.profile.id}
+                onOpenHistory={actions.openArtifactHistory}
+              />
+            }
           />
         </>
       )
@@ -56,10 +68,23 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             onChange={state.smarterEditor.change}
             error={state.smarterEditor.error}
             onFieldFocus={field => actions.setActiveField('smarter', field)}
+            decisionTrail={
+              <ArtifactDecisionTrail
+                projectId={state.project.id}
+                module="smarter"
+                version={state.smarterEditor.version ?? 0}
+                currentUserId={state.profile.id}
+                onOpenHistory={actions.openArtifactHistory}
+              />
+            }
           />
         </>
       )
-    case 'research':
+    case 'research': {
+      const researchModule = state.researchTab === 'analysis' ? 'research_analysis' : 'research_plan'
+      const researchVersion = state.researchTab === 'analysis'
+        ? (state.analysisEditor.version ?? 0)
+        : (state.researchEditor.version ?? 0)
       return (
         <>
           <ConflictBar controller={state.researchEditor} label="План исследования" />
@@ -81,9 +106,21 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
               state.researchTab === 'analysis' ? 'research_analysis' : 'research_plan', field,
             )}
             onAnalyzeMaterial={code => actions.setMaterialIds([code])}
+            decisionTrail={
+              state.researchTab === 'materials' ? undefined : (
+                <ArtifactDecisionTrail
+                  projectId={state.project.id}
+                  module={researchModule}
+                  version={researchVersion}
+                  currentUserId={state.profile.id}
+                  onOpenHistory={actions.openArtifactHistory}
+                />
+              )
+            }
           />
         </>
       )
+    }
     case 'canvas':
       return (
         <>
@@ -93,6 +130,15 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             onChange={state.canvasEditor.change}
             error={state.canvasEditor.error}
             onFieldFocus={field => actions.setActiveField('canvas', field)}
+            decisionTrail={
+              <ArtifactDecisionTrail
+                projectId={state.project.id}
+                module="canvas"
+                version={state.canvasEditor.version ?? 0}
+                currentUserId={state.profile.id}
+                onOpenHistory={actions.openArtifactHistory}
+              />
+            }
           />
         </>
       )
@@ -105,6 +151,15 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             onChange={state.storyMapEditor.change}
             error={state.storyMapEditor.error}
             onFieldFocus={field => actions.setActiveField('story_map', field)}
+            decisionTrail={
+              <ArtifactDecisionTrail
+                projectId={state.project.id}
+                module="story_map"
+                version={state.storyMapEditor.version ?? 0}
+                currentUserId={state.profile.id}
+                onOpenHistory={actions.openArtifactHistory}
+              />
+            }
           />
         </>
       )

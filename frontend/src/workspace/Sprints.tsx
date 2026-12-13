@@ -591,9 +591,28 @@ export function Sprints({
       )}
 
       <section className="sprints-summary" aria-label="Сводка спринта">
-        <p><strong>Цель:</strong> {currentSprint.goal || 'Пока не задана'}</p>
-        <p><strong>Срок:</strong> {currentSprint.start_date ? currentSprint.start_date.split('-').reverse().join('.') : 'не указан'} — {currentSprint.end_date ? currentSprint.end_date.split('-').reverse().join('.') : 'не указан'}</p>
-        <p><strong>Задач:</strong> {currentSprint.items.length} · <strong>Ёмкость:</strong> {summary.planned_total} / {summary.capacity_limit} {unitLabel}</p>
+        <div className="sprints-summary-grid">
+          <div className="sprints-summary-cell">
+            <span className="sprints-summary-label">Цель</span>
+            <span className="sprints-summary-value">{currentSprint.goal || 'Пока не задана'}</span>
+          </div>
+          <div className="sprints-summary-cell">
+            <span className="sprints-summary-label">Срок</span>
+            <span className="sprints-summary-value sprints-summary-value--num">
+              {currentSprint.start_date ? currentSprint.start_date.split('-').reverse().join('.') : 'не указан'} — {currentSprint.end_date ? currentSprint.end_date.split('-').reverse().join('.') : 'не указан'}
+            </span>
+          </div>
+          <div className="sprints-summary-cell">
+            <span className="sprints-summary-label">Задач</span>
+            <span className="sprints-summary-value sprints-summary-value--num">{currentSprint.items.length}</span>
+          </div>
+          <div className={`sprints-summary-cell${summary.over_capacity ? ' sprints-summary-cell--danger' : ''}`}>
+            <span className="sprints-summary-label">Ёмкость</span>
+            <span className="sprints-summary-value sprints-summary-value--num">
+              {summary.planned_total} / {summary.capacity_limit} {unitLabel}
+            </span>
+          </div>
+        </div>
       </section>
 
       <section className="sprints-section" aria-labelledby="sprint-goal-heading">
@@ -614,9 +633,11 @@ export function Sprints({
       <section className="sprints-section" aria-labelledby="sprint-dates-heading">
         <h2 id="sprint-dates-heading">2. Сроки</h2>
         <div className="sprints-dates-grid">
-          <label className="sprints-field">
-            Начало
+          <div className="sprints-field">
+            <label htmlFor={`sprint-start-${currentSprint.id}`}>Начало</label>
             <RussianDateInput
+              id={`sprint-start-${currentSprint.id}`}
+              aria-label="Начало спринта"
               className="sprints-input"
               disabled={isCompleted}
               value={currentSprint.start_date ?? ''}
@@ -627,10 +648,12 @@ export function Sprints({
                 }))
               }
             />
-          </label>
-          <label className="sprints-field">
-            Окончание
+          </div>
+          <div className="sprints-field">
+            <label htmlFor={`sprint-end-${currentSprint.id}`}>Окончание</label>
             <RussianDateInput
+              id={`sprint-end-${currentSprint.id}`}
+              aria-label="Окончание спринта"
               className="sprints-input"
               disabled={isCompleted}
               value={currentSprint.end_date ?? ''}
@@ -641,7 +664,7 @@ export function Sprints({
                 }))
               }
             />
-          </label>
+          </div>
         </div>
         {dateRangeInvalid && (
           <p className="field-error" role="alert">
@@ -874,7 +897,7 @@ export function Sprints({
 
       <section className="sprints-section" aria-labelledby="sprint-items-heading">
         <h2 id="sprint-items-heading">4. Задачи спринта</h2>
-        <div className="sprints-table-wrap">
+        <div className="sprints-table-wrap" tabIndex={0} role="region" aria-label="Задачи спринта">
           <table className="sprints-table">
             <thead>
               <tr>

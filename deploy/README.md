@@ -57,10 +57,16 @@ DAILY_TURN_LIMIT_PER_USER=100
 DAILY_TURN_LIMIT_GLOBAL=500
 LOG_FORMAT=json
 FORWARDED_ALLOW_IPS=172.28.0.10,127.0.0.1
+
+# Опционально: отображаемый организатор и контакт учебного пилота на страницах /terms, /privacy, /consent
+# VITE_OPERATOR_NAME="Команда учебного проекта DreamForge (УрФУ, ИРИТ-РТФ)"
+# VITE_OPERATOR_CONTACT="через куратора учебного пилота УрФУ (справка по сервису — /faq)"
+# Опционально: публичный HTTPS-URL для og:image, Sitemap и sitemap.xml (по умолчанию берётся из DREAMFORGE_DOMAIN)
+# VITE_SITE_URL=https://<vps-ip>.sslip.io
 ```
 
 > [!WARNING]
-> Порт `8000` у `backend` не публикуется наружу (`expose: ["8000"]`). Весь внешний трафик идёт через `caddy` (`80`/`443`). Приложение и Compose фиксируют `GigaChat-2-Pro`. При `LLM_ENV=prod` и `LLM_PROVIDER=gigachat` без ключа `GIGACHAT_AUTH_KEY` backend не запустится. Маршруты `/docs`, `/redoc` и `/openapi.json` отключены в production.
+> Порт `8000` у `backend` не публикуется наружу (`expose: ["8000"]`). Весь внешний трафик идёт через `caddy` (`80`/`443`). Приложение и Compose фиксируют `GigaChat-2-Pro`. При `LLM_ENV=prod` и `LLM_PROVIDER=gigachat` без ключа `GIGACHAT_AUTH_KEY` backend не запустится. Маршруты `/docs`, `/redoc` и `/openapi.json` отключены в production. В `deploy/Caddyfile` сниппет `(security_headers)` (`object-src 'none'`, `Permissions-Policy`, `X-Frame-Options: DENY`) применяется как к обычным ответам, так и к страницам/JSON ошибок `413`/`5xx`, а ответы `/api/*` всегда отдаются с `Cache-Control: no-store`.
 
 ## 2. Резервная копия, миграции Alembic и запуск
 
@@ -213,7 +219,13 @@ DOMAIN='203.0.113.10.sslip.io'
 curl -fsS "https://${DOMAIN}/api/v1/health"
 
 # 2. SPA deep link должен отдавать index.html с Cache-Control: no-cache и CSP/HSTS
-curl -sSI "https://${DOMAIN}/projects/demo-check" | grep -iE "HTTP/|cache-control|content-security-policy|strict-transport-security|x-frame-options"
+curl -sSI "https://${DOMAIN}/projects/demo-check" | grep -iE "HTTP/|cache-control|content-security-policy|strict-transport-security|x-frame-options|x-robots-tag"
+
+# 2b. SEO-статика и запрет индексации приватных/API маршрутов (ожидается 200 OK на статику и X-Robots-Tag: noindex, nofollow на /api и /projects/*)
+for p in /robots.txt /sitemap.xml /favicon.svg /manifest.webmanifest /og-cover.png; do
+  curl -fsS -o /dev/null -w "%{http_code} ${p}\n" "https://${DOMAIN}${p}"
+done
+curl -sSI "https://${DOMAIN}/api/v1/health" | grep -iE "cache-control|x-robots-tag"
 
 # 3. Отсутствующий ассет под /assets/* должен возвращать 404 (без immutable на 404!)
 curl -sS -o /dev/null -w "%{http_code}\n" "https://${DOMAIN}/assets/missing-check.js"

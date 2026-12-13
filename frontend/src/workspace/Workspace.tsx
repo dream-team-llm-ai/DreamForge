@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AppHeader, SkipLink } from '../ui'
+import { ArtifactHistory } from './ArtifactHistory'
 import { TeamMembersModal } from './TeamMembersModal'
 import { WorkspaceProvider, useWorkspaceContext, type WorkspaceProps } from './WorkspaceContext'
 import { WorkspacePanel } from './WorkspacePanel'
@@ -79,6 +80,14 @@ function WorkspaceErrorView({
   )
 }
 
+export const MIN_SPLIT_PANE_PX = 340
+
+export function shouldCollapseSplitPanels(panelWidth: number, split: number): boolean {
+  if (panelWidth <= 0) return false
+  const narrowRatio = Math.min(split, 100 - split)
+  return (Math.max(0, panelWidth - 8) * narrowRatio) / 100 < MIN_SPLIT_PANE_PX
+}
+
 function WorkspaceShell() {
   const { state, actions, meta } = useWorkspaceContext()
   const { closeMobileNav, openTool, setResearchTab } = actions
@@ -88,6 +97,8 @@ function WorkspaceShell() {
   const [narrowPanels, setNarrowPanels] = useState(false)
   const [panelWidth, setPanelWidth] = useState(0)
   const narrowActiveButton = useRef<HTMLButtonElement>(null)
+  const dividerRef = useRef<HTMLDivElement>(null)
+  const pendingNarrowFocus = useRef<'collapse' | 'expand' | null>(null)
 
   useEffect(() => {
     const area = meta.panelArea.current
@@ -102,14 +113,41 @@ function WorkspaceShell() {
       setNarrowPanels(false)
       return
     }
-    if (!narrowPanels && panelWidth > 0 && panelWidth * Math.min(state.split, 100 - state.split) / 100 < 320) {
-      const restoreFocus = document.activeElement?.getAttribute('role') === 'separator' &&
-        meta.panelArea.current?.contains(document.activeElement)
+    if (!narrowPanels && shouldCollapseSplitPanels(panelWidth, state.split)) {
+      const activeEl = document.activeElement
+      const hiddenSlotIndex = state.renderedPanels.findIndex(panel => panel.id !== state.layout.focused)
+      const hiddenSlot = hiddenSlotIndex >= 0 ? meta.slotRefs.current[hiddenSlotIndex] : null
+      const restoreFocus = Boolean(
+        (activeEl?.getAttribute('role') === 'separator' && meta.panelArea.current?.contains(activeEl)) ||
+          (activeEl && hiddenSlot?.contains(activeEl)),
+      )
+      if (restoreFocus) pendingNarrowFocus.current = 'collapse'
       setNarrowPanels(true)
       actions.setSplit(50)
-      if (restoreFocus) requestAnimationFrame(() => narrowActiveButton.current?.focus())
     }
-  }, [state.isMobile, state.stacked, state.visiblePanels.length, state.split, panelWidth, narrowPanels, actions.setSplit])
+  }, [state.isMobile, state.stacked, state.visiblePanels.length, state.renderedPanels, state.layout.focused, state.split, panelWidth, narrowPanels, actions.setSplit, meta.panelArea, meta.slotRefs])
+
+  useLayoutEffect(() => {
+    const target = pendingNarrowFocus.current
+    if (!target) return
+    if (target === 'collapse' && narrowPanels) {
+      pendingNarrowFocus.current = null
+      narrowActiveButton.current?.focus()
+      return
+    }
+    if (target === 'expand' && !narrowPanels) {
+      pendingNarrowFocus.current = null
+      if (dividerRef.current) {
+        dividerRef.current.focus()
+        return
+      }
+      const focusedPanel = state.visiblePanels.find(p => p.id === state.layout.focused)
+      const fallback = focusedPanel?.active
+        ? document.getElementById(`tab-${focusedPanel.id}-${focusedPanel.active}`)
+        : null
+      fallback?.focus()
+    }
+  }, [narrowPanels, state.visiblePanels, state.layout.focused])
 
   useEffect(() => {
     if (openedSearchResult.current) return
@@ -193,6 +231,7 @@ function WorkspaceShell() {
                   key={panel.id}
                   ref={active ? narrowActiveButton : undefined}
                   type="button"
+                  title={panel.active ? meta.tabLabel(panel.active) : undefined}
                   className={active ? 'workspace-mobile-panel-btn workspace-mobile-panel-btn--active' : 'workspace-mobile-panel-btn'}
                   aria-pressed={active}
                   onClick={() => actions.dispatchLayout({ type: 'focus', panel: panel.id })}
@@ -201,8 +240,18 @@ function WorkspaceShell() {
                 </button>
               )
             })}
-            {narrowPanels && panelWidth >= 640 && <button type="button" className="workspace-mobile-panel-btn"
-              onClick={() => setNarrowPanels(false)}>Показать обе панели</button>}
+            {narrowPanels && panelWidth >= MIN_SPLIT_PANE_PX * 2 + 8 && (
+              <button
+                type="button"
+                className="workspace-mobile-panel-btn"
+                onClick={() => {
+                  pendingNarrowFocus.current = 'expand'
+                  setNarrowPanels(false)
+                }}
+              >
+                Показать обе панели
+              </button>
+            )}
           </div>
         )}
         <div className="workspace-panels" ref={meta.panelArea}>
@@ -224,6 +273,7 @@ function WorkspaceShell() {
               >
                 {index === 1 && !narrowPanels && (
                   <div
+                    ref={dividerRef}
                     className="workspace-divider"
                     role="separator"
                     tabIndex={0}
@@ -272,6 +322,16 @@ function WorkspaceShell() {
         onRemoveMember={actions.removeMember}
         onClose={() => actions.setTeamModalOpen(false)}
       />
+      {state.artifactHistoryModule && (
+        <ArtifactHistory
+          key={state.artifactHistoryModule}
+          projectId={state.project.id}
+          currentUserId={state.profile.id}
+          initialModule={state.artifactHistoryModule}
+          onRestore={actions.restoreArtifactVersion}
+          onClose={actions.closeArtifactHistory}
+        />
+      )}
     </div>
   )
 }

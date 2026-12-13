@@ -339,7 +339,9 @@ async def _get_materials_handler(
         materials_out.append(
             {
                 "code": code,
-                "title": str(title or ""),
+                "title": wrap_untrusted_data(
+                    f"{code}_title", str(title or ""), nonce=ctx.turn_nonce
+                ),
                 "kind": str(kind or "note"),
                 "truncated": truncated,
                 "content": wrap_untrusted_data(code, snippet, nonce=ctx.turn_nonce),

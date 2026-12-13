@@ -8,7 +8,7 @@ from fastapi import APIRouter, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from app.api.deps import SessionFactoryDep
+from app.api.deps import RateLimiterDep, SessionFactoryDep, SettingsDep
 from app.core.errors import COMMON_ERROR_RESPONSES, AppError
 from app.core.security import CurrentUserDep, check_account_ban
 from app.schemas.project import ProjectOut
@@ -86,8 +86,13 @@ async def revoke_project_invite(
 
 @router.post("/project-invites/join")
 async def accept_project_invite(
-    payload: InviteJoinRequest, user: CurrentUserDep, factory: SessionFactoryDep
+    payload: InviteJoinRequest,
+    user: CurrentUserDep,
+    factory: SessionFactoryDep,
+    settings: SettingsDep,
+    limiter: RateLimiterDep,
 ) -> ProjectOut:
+    limiter.check_ip_limit("project_invite_join", user.id, 20, enabled=settings.rate_limit_enabled)
     async with begin_immediate(factory) as session:
         project = await session.scalar(
             select(Project)

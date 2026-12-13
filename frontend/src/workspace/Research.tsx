@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { researchMethods, type Hypothesis, type ResearchItem, type ResearchPlan, type ResearchTask } from '../api/artifacts'
 import type { MaterialCreate, MaterialOut, MaterialUpdate, ResearchAnalysisData } from '../api/types'
 import { IconButton } from './Icon'
@@ -74,6 +74,7 @@ export function Research({
   analysisError,
   onFieldFocus,
   onAnalyzeMaterial,
+  decisionTrail,
 }: {
   plan: ResearchPlan
   onChange: (plan: ResearchPlan) => void
@@ -89,6 +90,7 @@ export function Research({
   analysisError?: string
   onFieldFocus?: (field: string) => void
   onAnalyzeMaterial?: (code: string) => void
+  decisionTrail?: ReactNode
 }) {
   const pendingResearchFocus = useRef<string | null>(null)
   function changeTab(tab: ResearchSubtab) {
@@ -145,6 +147,8 @@ export function Research({
           </div>
         )}
       </div>
+
+      {activeTab !== 'materials' && decisionTrail}
 
       {activeTab === 'materials' && onSaveMaterial ? (
         <ResearchMaterialsView
@@ -251,13 +255,13 @@ export function Research({
             const row = addItem()
             pendingResearchFocus.current = row.id
             onChange({ ...plan, tasks: [...plan.tasks, { ...row, deadline: '', owner: '' }] })
-          }}>Добавить действие</button></header>
+          }}>Добавить задачу</button></header>
         <div className="research-grid">
           <table>
             <thead><tr>{taskColumns.map(([key, title]) => <th key={key} scope="col">{title}</th>)}</tr></thead>
             <tbody>{plan.tasks.length === 0 ? (
               <tr className="research-table-empty-row">
-                <td colSpan={3}>Добавьте действие, чтобы запланировать интервью, опрос или эксперимент.</td>
+                <td colSpan={3}>Добавьте задачу, чтобы запланировать интервью, опрос или эксперимент.</td>
               </tr>
             ) : plan.tasks.map((task, index) => (
               <tr key={task.id}>
@@ -274,7 +278,7 @@ export function Research({
                       maxLength={key === 'text' ? 1000 : 200}
                       onChange={event => editTask(task.id, { [key]: event.target.value })} />
                     {key === 'owner' && <IconButton className="workspace-icon-button research-delete-task"
-                      icon="research-remove" label={`Удалить действие ${index + 1}`}
+                      icon="research-remove" label={`Удалить задачу ${index + 1}`}
                       onClick={() => onChange({ ...plan, tasks: plan.tasks.filter(item => item.id !== task.id) })} />}
                   </td>
                 ))}

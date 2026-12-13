@@ -5,11 +5,12 @@
 
 Можно менять: всё, кроме `backend/` и `team/status/backend.md` (см. [team/scopes.conf](../team/scopes.conf)).
 
-## Текущий статус (Шаг `2.4` — интеграция `/api/v1` выполнена; далее полировка и пилот `14–18.12`)
+## Текущий статус (Этапы 1–12 подготовки на `dev/fullstack` → выкладка и защита `19.12`)
 
-- **Подключено к замороженному `/api/v1` (`46` операций на `33` путях):** все экраны Stage 1 + Волны 2 (`Canvas 92:422`, `USM 92:632`, `Бэклог 92:842`, `Спринты 92:1052`), 3 компактных потока («Материалы и анализ», «Встречи Daily/Demo/Retro», «Команда 5–7 чел.»), двухпанельный `workspace 320:3` и ИИ-тренер (`AIEnvelope`).
-- **Документация и тесты:** оформлен [ADR 0003](../docs/decisions/0003-frontend-stack.md), актуализирован [README.md](README.md), интеграционные unit/SSR-тесты [api-integration.test.mjs](tests/api-integration.test.mjs) (`10/10`) и сквозной `/browser` E2E против локального `uvicorn` (`LLM_PROVIDER=mock`). Замороженный UI на моках оставлен в `maint/frontend-mocks`.
-- **Дальнейший фокус (с `14.12` до `19.12`):** UI-полировка, проверка против VPS-стенда и пилота; не добавлять тяжёлые библиотеки без нового ADR.
+- **Подключено к `/api/v1` (`72` операции на `54` путях):** все экраны Stage 1 + Волны 2 (`Canvas 92:422`, `USM 92:632`, `Бэклог 92:842`, `Спринты 92:1052`), 3 компактных потока («Материалы и анализ», «Встречи Daily/Demo/Retro», «Команда 5–7 чел.»), двухпанельный `workspace 320:3` (с переходом в переключатель панелей при `< 340px`), ИИ-тренер (`AIEnvelope`), карточка «Подтверждённый вклад» (`DecisionTrail` + фильтр «Мой вклад»), серверная причина `review_trigger` на Обзоре, аккаунты, `/admin`, `/search`, `/notifications`, `/export`, `/faq` и правовые страницы `pilot-2026-12`.
+- **Дизайн-система, 60fps, SEO и A11y:** единый стандарт зафиксирован в [DESIGN.md](../DESIGN.md) (`Operate`/`Read`, `Vanilla CSS` без тяжёлых UI/animation-библиотек, локальный `@fontsource/inter`, `dialogFocus` возврат фокуса, `RussianDateInput` `ДД.ММ.ГГГГ` ↔ `YYYY-MM-DD`, только `transform`/`opacity` + `allow-discrete`, `prefers-reduced-motion: reduce`, WCAG AA, `>= 44px` coarse touch-таргеты) + технический SEO ([seo.ts](src/seo.ts), `robots.txt`, `sitemap.xml`, `og-cover.png`, `JSON-LD`).
+- **Документация и тесты:** оформлен [ADR 0003](../docs/decisions/0003-frontend-stack.md), актуализирован [README.md](README.md), `68` unit/SSR/policy тестов (`node --test frontend/tests/*.test.mjs`) + браузерная репетиция на 2 аккаунтах (`360–1920px`). Замороженный UI на моках оставлен в `maint/frontend-mocks`.
+- **Дальнейший фокус (до `19.12`):** проверка против VPS-стенда и пилоты; не добавлять тяжёлые библиотеки без нового ADR.
 
 ## Стек, проверки и источники истины
 
@@ -20,6 +21,6 @@
 
 1. **Границы зоны:** не менять `backend/` и не раскрывать секреты `backend/.env`; любые правки API запрашивать у `backend`.
 2. **Сеть и хранилище:** [client.ts](src/api/client.ts) работает через `/api/v1` (таймаут `90 с` >= `75 с`), `localStorage` хранит **только** JWT `TOKEN_STORAGE_KEY`; тихий фолбэк доменных данных в `localStorage` **запрещён**.
-3. **Auth и участники (`5–7`):** `GET /auth/me` на старте; при `401` (только при `auth !== false`) `unauthorizedHandler` проверяет `failedToken` и уводит на `/login`; `name ↔ title` в `PATCH /projects/{id}` (`extra="forbid"`); `accountCapabilities` в [account.ts](src/api/account.ts) отражает поддерживаемые сервером фичи профиля.
+3. **Auth и участники (`5–7`):** `GET /auth/me` на старте; при `401` (только при `auth !== false`) `unauthorizedHandler` проверяет `failedToken` и уводит на `/login`; `name ↔ title` в `PATCH /projects/{id}` (`extra="forbid"`); профиль, логин, смена пароля, аватар (строгий allowlist `data:image/png|jpeg|webp;base64`), коды почты и удаление аккаунта подключены напрямую в [account.ts](src/api/account.ts) (`/auth/me*`, `/auth/password-reset/*`).
 4. **Workspace `320:3` и версии:** [workspaceStorage.ts](src/workspace/workspaceStorage.ts) и [useSaveQueue.ts](src/workspace/useSaveQueue.ts) работают через `GET/PUT /workspace` + `/users/me/preferences` (`revision`, `409 *_VERSION_CONFLICT` без потери ввода, монотонные `trainer_seen_tools` / `theory_seen_tools`, при `version === 0` нет авто-`PUT`).
 5. **ИИ-тренер:** ленивый `POST /dialogs/first-message`, per-turn `mode`/`active_field`/`target_id`, `2 с` polling при `409 GENERATION_IN_PROGRESS`, `Retry-After` при `429 LLM_BUSY`/`RATE_LIMITED`, обработка `409 DIALOG_ALREADY_EXISTS` и `POST /drafts/{id}/apply` без тела / `{rationale}`.

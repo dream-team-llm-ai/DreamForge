@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { MAX_PROJECT_MEMBERS, RECOMMENDED_TEAM_MIN } from '../api/members'
 import {
   OVERVIEW_STATUS_LABELS,
+  getOverviewReviewAlert,
   getRecommendedStepCopy,
   moduleKeyToToolId,
   projectDescriptionLimit,
@@ -10,6 +11,7 @@ import {
 import { errorMessage } from '../api/client'
 import type { ArtifactModule, ProjectMemberOut, ProjectOverviewOut, ProjectUpdate } from '../api/types'
 import { Field, PrimaryButton } from '../ui'
+import { ExternalLinkIcon } from '../ExternalLinkIcon'
 import { Icon } from './Icon'
 import { ArtifactHistory } from './ArtifactHistory'
 import type { ToolId } from './panels'
@@ -19,14 +21,27 @@ type Props = {
   project: Project
   members: ProjectMemberOut[]
   overview: ProjectOverviewOut
+  currentUserId?: string | null
   onOpenTeam: () => void
   onOpen: (tool: ToolId) => void
   onOpenTrainer?: () => void
+  onOpenHistory?: () => void
   onSave: (project: ProjectUpdate) => Promise<void>
   onRestore?: (module: ArtifactModule, version: number, expected: number) => Promise<void>
 }
 
-export function ProjectOverview({ project, members, overview, onOpenTeam, onOpen, onOpenTrainer, onSave, onRestore }: Props) {
+export function ProjectOverview({
+  project,
+  members,
+  overview,
+  currentUserId,
+  onOpenTeam,
+  onOpen,
+  onOpenTrainer,
+  onOpenHistory,
+  onSave,
+  onRestore,
+}: Props) {
   const [draft, setDraft] = useState<Project | null>(null)
   const [saving, setSaving] = useState(false)
   const [nameError, setNameError] = useState(false)
@@ -36,7 +51,8 @@ export function ProjectOverview({ project, members, overview, onOpenTeam, onOpen
   const stepCopy = getRecommendedStepCopy(overview)
   const modules = overview.phases.flatMap(phase => phase.modules)
   const completed = overview.phases.reduce((count, phase) => count + phase.done, 0)
-  const review = modules.filter(module => module.needs_review)
+  const reviewAlert = getOverviewReviewAlert(overview)
+  const reviewToolId = reviewAlert?.toolId ?? null
 
   function handleRecommendedAction() {
     if (stepCopy.isTrainer && onOpenTrainer) {
@@ -82,31 +98,6 @@ export function ProjectOverview({ project, members, overview, onOpenTeam, onOpen
             setDraft({ ...project })
           }} disabled={Boolean(draft)}>Редактировать</button>
       </header>
-      <section className="overview-recommendation" aria-labelledby="overview-next-step">
-        <span className="overview-step-icon" aria-hidden="true"><Icon name="overview-recommendation" /></span>
-        <div className="overview-step-copy">
-          <p>Рекомендованный шаг</p>
-          <h2 id="overview-next-step">{stepCopy.title}</h2>
-          <p>{stepCopy.hint}</p>
-        </div>
-        <PrimaryButton type="button" onClick={handleRecommendedAction}>
-          {stepCopy.ctaLabel} <Icon name="overview-arrow" />
-        </PrimaryButton>
-      </section>
-      <div className="projects-actions">
-        {onRestore && <button className="overview-secondary" type="button" onClick={() => setHistoryOpen(true)}>История изменений</button>}
-        <a className="text-button" target="_blank" rel="noopener" href={`/projects/${encodeURIComponent(project.id)}/export`}>Экспорт проекта</a>
-      </div>
-      {historyOpen && onRestore && <ArtifactHistory projectId={project.id} onRestore={onRestore} onClose={() => setHistoryOpen(false)} />}
-      <section className="overview-team-strip" aria-label="Готовность проекта">
-        <div className="overview-team-info">
-          <strong>Готовность проекта</strong>
-          <span>Заполнено {completed} из {modules.length} разделов.</span>
-          {review.length
-            ? <span>Требуют проверки: {review.map(module => module.title).join(', ')}.</span>
-            : <span>Качество заполненных разделов проверяет команда.</span>}
-        </div>
-      </section>
       {draft && (
         <form className="overview-edit" onSubmit={save} noValidate aria-label="Редактирование проекта">
           <fieldset className="form-fieldset form-fieldset--stack" disabled={saving}>
@@ -129,6 +120,75 @@ export function ProjectOverview({ project, members, overview, onOpenTeam, onOpen
           {saveError && <p className="field-error" role="alert">{saveError}</p>}
         </form>
       )}
+      <section className="overview-recommendation" aria-labelledby="overview-next-step">
+        <span className="overview-step-icon" aria-hidden="true"><Icon name="overview-recommendation" /></span>
+        <div className="overview-step-copy">
+          <p>Рекомендованный шаг</p>
+          <h2 id="overview-next-step">{stepCopy.title}</h2>
+          <p>{stepCopy.hint}</p>
+        </div>
+        <PrimaryButton type="button" onClick={handleRecommendedAction}>
+          {stepCopy.ctaLabel} <Icon name="overview-arrow" />
+        </PrimaryButton>
+      </section>
+      <div className="overview-secondary-actions">
+        {(onRestore || onOpenHistory) && (
+          <button
+            className="overview-secondary"
+            type="button"
+            onClick={() => (onOpenHistory ? onOpenHistory() : setHistoryOpen(true))}
+          >
+            История изменений
+          </button>
+        )}
+        <a
+          className="overview-secondary overview-secondary--link"
+          target="_blank"
+          rel="noopener"
+          href={`/projects/${encodeURIComponent(project.id)}/export`}
+        >
+          Экспорт проекта <ExternalLinkIcon />
+        </a>
+      </div>
+      {historyOpen && onRestore && (
+        <ArtifactHistory
+          projectId={project.id}
+          currentUserId={currentUserId}
+          onRestore={onRestore}
+          onClose={() => setHistoryOpen(false)}
+        />
+      )}
+      <section
+        className={reviewAlert ? 'overview-team-strip overview-team-strip--review' : 'overview-team-strip'}
+        aria-label="Готовность проекта"
+      >
+        <div className="overview-team-info">
+          {reviewAlert ? (
+            <>
+              <div className="overview-readiness-meta">
+                <strong>Готовность проекта</strong>
+                <span>Заполнено {completed} из {modules.length} разделов.</span>
+              </div>
+              <p className="overview-review-reason">{reviewAlert.reason}</p>
+            </>
+          ) : (
+            <>
+              <strong>Готовность проекта</strong>
+              <span>Заполнено {completed} из {modules.length} разделов.</span>
+              <span>Качество заполненных разделов проверяет команда.</span>
+            </>
+          )}
+        </div>
+        {reviewAlert && reviewToolId ? (
+          <button
+            type="button"
+            className="overview-secondary overview-review-action"
+            onClick={() => onOpen(reviewToolId)}
+          >
+            {reviewAlert.actionLabel}
+          </button>
+        ) : null}
+      </section>
       <section className="overview-team-strip" aria-label="Команда проекта">
         <div className="overview-team-info">
           <strong>Команда проекта</strong>

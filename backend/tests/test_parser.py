@@ -1214,6 +1214,9 @@ def test_live_gigachat_prompt_and_envelope_ratchet() -> None:
     ra_prompt = load_mode_prompt("research_analysis")
     assert 'artifact_type="research_analysis"' in ra_prompt
     assert 'scope="full"' in ra_prompt
+    assert "current_artifact" in ra_prompt
+    assert "уже сохран" in ra_prompt
+    assert "get_materials" in ra_prompt
 
     canvas_prompt = load_mode_prompt("canvas")
     assert 'artifact_type="canvas"' in canvas_prompt
@@ -1525,6 +1528,7 @@ def test_wave2_overview_needs_review_and_llm_base_defaults() -> None:
         build_project_overview,
         build_related_artifacts_summary,
         compute_needs_review_map,
+        compute_review_trigger_map,
     )
 
     t0 = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
@@ -1540,6 +1544,7 @@ def test_wave2_overview_needs_review_and_llm_base_defaults() -> None:
         ArtifactSnapshot("canvas", "in_progress", 1, t2_naive),
     ]
     nr = compute_needs_review_map(snapshots)
+    triggers = compute_review_trigger_map(snapshots)
     assert nr["ikr"] is False
     assert nr["research_plan"] is False
     assert nr["research_analysis"] is False
@@ -1547,6 +1552,31 @@ def test_wave2_overview_needs_review_and_llm_base_defaults() -> None:
     # Равный timestamp (t2 == t2) -> False.
     assert nr["canvas"] is False
     assert nr["story_map"] is False
+    assert triggers == {
+        "ikr": None,
+        "research_plan": None,
+        "research_analysis": None,
+        "smarter": "research_plan",
+        "canvas": None,
+        "story_map": None,
+    }
+
+    # При равных timestamp у двух upstream-модулей выбирается ближайший к цели этап цепочки.
+    tie_snapshots = [
+        ArtifactSnapshot("ikr", "done", 1, t2_naive),
+        ArtifactSnapshot("smarter", "done", 1, t2_naive),
+        ArtifactSnapshot("canvas", "in_progress", 1, t1),
+    ]
+    tie_triggers = compute_review_trigger_map(tie_snapshots)
+    assert compute_needs_review_map(tie_snapshots) == {
+        "ikr": False,
+        "research_plan": False,
+        "research_analysis": False,
+        "smarter": False,
+        "canvas": True,
+        "story_map": False,
+    }
+    assert tie_triggers["canvas"] == "smarter"
 
     summary = build_related_artifacts_summary(snapshots, exclude_mode="canvas")
     assert [row["module"] for row in summary] == ["ikr", "research_plan", "smarter"]
@@ -1561,6 +1591,10 @@ def test_wave2_overview_needs_review_and_llm_base_defaults() -> None:
     )
     assert [(p.done, p.total) for p in ov.phases] == [(2, 2), (1, 3), (0, 2)]
     assert ov.phases[1].modules[0].needs_review is True
+    assert ov.phases[1].modules[0].review_trigger == "research_plan"
+    assert ov.phases[0].modules[0].review_trigger is None
+    assert ov.phases[2].modules[0].review_trigger is None
+    assert ov.phases[2].modules[1].review_trigger is None
     assert ov.current_stage == "canvas"
     assert ov.project_status == "in_progress"
 
@@ -2799,3 +2833,160 @@ def test_confirmed_ikr_prompt_s4_and_budget() -> None:
         )
         == "null"
     )
+
+
+def test_smarter_hint_ladder_prompt_and_consecutive_turns() -> None:
+    """Проверяет лестницу подсказок в smarter-v2.txt и счётчик smarter_consecutive_turns."""
+    from typing import cast
+
+    from app.schemas.dialog import TrainerMode
+
+    load_system_prompt.cache_clear()
+    load_mode_prompt.cache_clear()
+    sys_prompt = load_system_prompt()
+    smarter_prompt = load_mode_prompt("smarter")
+
+    # 1. Сохранены все прежние инварианты режима SMARTER.
+    for token in (
+        "specific, measurable, achievable, relevant, time_bound, evaluate, reevaluate",
+        "вариант для обсуждения",
+        "не предлагай менять порог",
+        "включая тех, кто не сдал работу",
+        "questions: []",
+    ):
+        assert token in smarter_prompt
+
+    # 2. Присутствуют 4 ступени лестницы подсказок и правила сброса / достаточного ответа.
+    for ladder_token in (
+        "Ступень 1",
+        "Ступень 2",
+        "Ступень 3",
+        "Ступень 4",
+        "draft: null",
+        "намёк",
+        "ДРУГОЙ предметной области",
+        "НЕ повышает уровень помощи",
+        "smarter_consecutive_turns: 0",
+    ):
+        assert ladder_token in smarter_prompt
+
+    # 3. build_initial_messages: подсчёт подряд идущих ходов smarter без изменения messages[0].
+    req_fresh = LLMRequest(
+        project_id="p1",
+        dialog_id="d1",
+        mode="smarter",
+        active_field="measurable",
+        user_message="Хочу сделать удобный сканер подписок",
+        history=[],
+    )
+    msgs_fresh = build_initial_messages(req_fresh, nonce="nonce-sm-0")
+    assert msgs_fresh[0] == {"role": "system", "content": sys_prompt}
+    assert "smarter_consecutive_turns: 0" in msgs_fresh[-1]["content"]
+    assert "smarter_ladder_step: 1" in msgs_fresh[-1]["content"]
+
+    req_one = LLMRequest(
+        project_id="p1",
+        dialog_id="d1",
+        mode="smarter",
+        active_field="measurable",
+        user_message="Удобно",
+        history=[
+            {"role": "user", "content": "Ход 1", "mode": "smarter"},
+            {"role": "assistant", "content": "Вопрос 1", "mode": "smarter"},
+        ],
+    )
+    msgs_one = build_initial_messages(req_one, nonce="nonce-sm-1")
+    assert "smarter_consecutive_turns: 1" in msgs_one[-1]["content"]
+    assert "smarter_ladder_step: 2" in msgs_one[-1]["content"]
+
+    req_two = LLMRequest(
+        project_id="p1",
+        dialog_id="d1",
+        mode="smarter",
+        active_field="measurable",
+        user_message="Не знаю",
+        history=[
+            {"role": "user", "content": "Ход 1", "mode": "smarter"},
+            {"role": "assistant", "content": "Вопрос 1", "mode": "smarter"},
+            {"role": "user", "content": "Ход 2", "mode": "smarter"},
+            {"role": "assistant", "content": "Намёк 2", "mode": "smarter"},
+        ],
+    )
+    msgs_two = build_initial_messages(req_two, nonce="nonce-sm-2")
+    assert msgs_two[0] == {"role": "system", "content": sys_prompt}
+    assert "smarter_consecutive_turns: 2" in msgs_two[-1]["content"]
+    assert "smarter_ladder_step: 3" in msgs_two[-1]["content"]
+    assert "ДРУГОЙ предметной области" in msgs_two[-1]["content"]
+
+    req_three = LLMRequest(
+        project_id="p1",
+        dialog_id="d1",
+        mode="smarter",
+        active_field="measurable",
+        user_message="Всё равно не получается",
+        smarter_consecutive_turns=3,
+    )
+    msgs_three = build_initial_messages(req_three, nonce="nonce-sm-3")
+    assert "smarter_consecutive_turns: 3" in msgs_three[-1]["content"]
+    assert "smarter_ladder_step: 4" in msgs_three[-1]["content"]
+    assert "draft" in msgs_three[-1]["content"]
+    assert "вариант для обсуждения" in msgs_three[-1]["content"]
+
+    # Явно заданный smarter_consecutive_turns=0 сбрасывает ступень поверх истории smarter.
+    req_override_zero = LLMRequest(
+        project_id="p1",
+        dialog_id="d1",
+        mode="smarter",
+        active_field="time_bound",
+        user_message="Успеть вовремя",
+        history=req_two.history,
+        smarter_consecutive_turns=0,
+    )
+    msgs_override_zero = build_initial_messages(req_override_zero, nonce="nonce-sm-ov0")
+    assert "smarter_consecutive_turns: 0" in msgs_override_zero[-1]["content"]
+    assert "smarter_ladder_step: 1" in msgs_override_zero[-1]["content"]
+
+    req_tail = LLMRequest(
+        project_id="p1",
+        dialog_id="d1",
+        mode="smarter",
+        active_field="measurable",
+        user_message="Не понимаю",
+        history=[
+            {"role": "user", "content": "ИКР 1", "mode": "ikr"},
+            {"role": "assistant", "content": "Ответ ИКР", "mode": "ikr"},
+            {"role": "user", "content": "SMARTER 1", "mode": "smarter"},
+            {"role": "assistant", "content": "Вопрос 1", "mode": "smarter"},
+        ],
+    )
+    msgs_tail = build_initial_messages(req_tail, nonce="nonce-sm-tail")
+    assert msgs_tail[0] == {"role": "system", "content": sys_prompt}
+    assert "smarter_consecutive_turns: 1" in msgs_tail[-1]["content"]
+
+    # 4. Остальные 9 режимов не получают smarter_consecutive_turns и smarter_ladder_step.
+    other_modes: tuple[str, ...] = (
+        "general",
+        "ikr",
+        "research_plan",
+        "research_analysis",
+        "canvas",
+        "story_map",
+        "backlog",
+        "sprint",
+        "team_review",
+    )
+    for other_mode in other_modes:
+        other_req = LLMRequest(
+            project_id="p1",
+            dialog_id="d1",
+            mode=cast(TrainerMode, other_mode),
+            user_message="Ход",
+            history=[
+                {"role": "user", "content": "SMARTER 1", "mode": "smarter"},
+                {"role": "assistant", "content": "Вопрос 1", "mode": "smarter"},
+            ],
+        )
+        other_msgs = build_initial_messages(other_req, nonce="nonce-sm-other")
+        assert other_msgs[0] == {"role": "system", "content": sys_prompt}
+        assert "smarter_consecutive_turns:" not in other_msgs[-1]["content"]
+        assert "smarter_ladder_step:" not in other_msgs[-1]["content"]

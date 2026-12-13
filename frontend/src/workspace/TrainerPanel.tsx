@@ -23,6 +23,7 @@ export function TrainerPanel() {
   } = state
   const historyRef = useRef<HTMLElement>(null)
   const drawerCloseRef = useRef<HTMLButtonElement>(null)
+  const isNewDialogActive = trainerDialog ? !trainerDialog.messages.length : !trainerDialogSummary
 
   function openHistory() {
     actions.setHistoryOpen(true)
@@ -102,6 +103,8 @@ export function TrainerPanel() {
             <IconButton
               icon="new-dialog"
               label="Новый диалог"
+              className={`workspace-icon-button${isNewDialogActive ? ' trainer-new-dialog--active' : ''}`}
+              aria-pressed={isNewDialogActive}
               onClick={() => actions.selectDialog()}
             />
             <button
@@ -145,7 +148,8 @@ export function TrainerPanel() {
             </button>
             <button
               type="button"
-              className="trainer-mobile-btn"
+              className={`trainer-mobile-btn${isNewDialogActive ? ' trainer-new-dialog--active' : ''}`}
+              aria-pressed={isNewDialogActive}
               onClick={() => actions.selectDialog()}
             >
               Новый диалог
@@ -166,6 +170,8 @@ export function TrainerPanel() {
           activeField={state.activeField}
           reviewTargetId={state.trainerReviewTargetId}
           reviews={state.teamReviews}
+          needsIdeaHelp={state.project.onboarding.needs_idea_help}
+          onOpenOverview={() => actions.openTool('overview')}
           onClearField={() => actions.setActiveField(trainerMode, null)}
           onDraft={actions.setDraft}
           onMaterialIds={actions.setMaterialIds}
@@ -180,7 +186,7 @@ export function TrainerPanel() {
             : 'ИИ-тренер не завершил ответ.'}</p>
           <div className="project-action-row">
             <button type="button" className="text-button" disabled={!draft.trim() || Boolean(pendingDialog)}
-              onClick={() => void actions.send(draft)}>Повторить</button>
+              onClick={() => void actions.send(draft)}>{trainerMode === 'research_analysis' ? 'Повторить анализ' : 'Повторить'}</button>
             {trainerMode === 'research_analysis' && <button type="button" className="text-button" onClick={openManualFinding}>Ввести вывод вручную</button>}
           </div>
           <details><summary>Подробности</summary>{state.sendError}</details>

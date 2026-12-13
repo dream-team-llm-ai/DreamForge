@@ -275,6 +275,7 @@ export function TeamReviews({
     <div className="team-reviews">
       <div className="team-reviews-toolbar">
         <div className="team-reviews-filters">
+          <span className="team-reviews-filter-label">Фильтр:</span>
           <div className="team-reviews-kind-pills" role="group" aria-label="Тип встречи">
             <button
               type="button"
@@ -324,9 +325,24 @@ export function TeamReviews({
           )}
         </div>
 
-        <button type="button" className="sprints-primary-btn" disabled={pending.has('create')} onClick={() => handleCreate()}>
-          + Новая встреча
-        </button>
+        {visibleReviews.length > 0 && currentReview && (
+          <div className="team-reviews-create-group">
+            {REVIEW_KINDS.map(kind => (
+              <button
+                key={kind}
+                type="button"
+                className="sprints-secondary-btn team-reviews-create-btn"
+                disabled={pending.has('create')}
+                onClick={() => handleCreate(kind)}
+              >
+                + {TEAM_REVIEW_KIND_LABELS[kind]}
+              </button>
+            ))}
+            <button type="button" className="sprints-primary-btn" disabled={pending.has('create')} onClick={() => handleCreate()}>
+              + Новая встреча
+            </button>
+          </div>
+        )}
       </div>
 
       {createError && <p className="field-error" role="alert">{createError}</p>}
@@ -430,9 +446,11 @@ export function TeamReviews({
                 </select>
               </label>
 
-              <label className="sprints-field">
-                Дата встречи
+              <div className="sprints-field">
+                <label htmlFor={`review-date-${currentReview.id}`}>Дата встречи</label>
                 <RussianDateInput
+                  id={`review-date-${currentReview.id}`}
+                  aria-label="Дата встречи"
                   className="sprints-input"
                   disabled={busy}
                   required
@@ -443,7 +461,7 @@ export function TeamReviews({
                     updateCurrent(review => ({ ...review, review_date: nextDate }))
                   }}
                 />
-              </label>
+              </div>
 
             </div>
 
@@ -745,21 +763,23 @@ export function TeamReviews({
                     title="Добавить улучшение"
                     disabled={busy || currentReview.items.improvements.length >= MAX_REVIEW_LIST_ITEMS}
                   >
-                    +
+                    Добавить
                   </button>
                 </form>
               </section>
             )}
             {onTrainerTarget && (
-              <label className="sprints-field">
-                ИИ предложит
-                <select className="sprints-select"
-                  value={trainerTargetId === currentReview.id ? 'current' : 'new'}
-                  onChange={event => onTrainerTarget(event.target.value === 'current' ? currentReview.id : null)}>
-                  <option value="new">Новую запись</option>
-                  <option value="current">Изменения текущей записи</option>
-                </select>
-              </label>
+              <div className="team-reviews-ai-box">
+                <label className="sprints-field">
+                  ИИ предложит
+                  <select className="sprints-select"
+                    value={trainerTargetId === currentReview.id ? 'current' : 'new'}
+                    onChange={event => onTrainerTarget(event.target.value === 'current' ? currentReview.id : null)}>
+                    <option value="new">Новую запись</option>
+                    <option value="current">Изменения текущей записи</option>
+                  </select>
+                </label>
+              </div>
             )}
           </div>
         </div>

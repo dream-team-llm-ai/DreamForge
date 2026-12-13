@@ -7,7 +7,7 @@
 
 ## 1. Актуальный канон к защите `19.12`
 
-- **Все 10 режимов в защите (`Backend API Freeze` в `main 2b01d02`):** `general` (`draft: null`), `ikr`, `research_plan`, `research_analysis`, `smarter`, `canvas` (`92:422`), `story_map` (канон `92:632`; `294:684` исключён), `backlog` (`92:842`), `sprint` (`92:1052`), `team_review` (`Daily/Demo/Retro`).
+- **Все 10 режимов в защите (`dev/fullstack`, Этапы 1–12 подготовлены к выкладке и защите):** `general` (`draft: null`), `ikr`, `research_plan`, `research_analysis`, `smarter`, `canvas` (`92:422`), `story_map` (канон `92:632`; `294:684` исключён), `backlog` (`92:842`), `sprint` (`92:1052`), `team_review` (`Daily/Demo/Retro`). В `smarter-v2.txt` (плюс `services/trainer.py` / `agent/runner.py`) добавлена 4-ступенчатая лестница подсказок (`smarter_consecutive_turns` / `smarter_ladder_step`), в `research_analysis-v2.txt` уточнён повторный анализ, а `Material.title` в `get_materials` защищён `nonce`-обёрткой. По умолчанию закреплён `GigaChat-2-Pro`, оформлены [ADR 0004](../../docs/decisions/0004-llm-selection.md) и рубрики [`ai/rubrics-r1-r5.md`](../../ai/rubrics-r1-r5.md).
 - **Полноценный агент (`AgentRunner` на `httpx==0.29.0`):** `5` read-инструментов с per-turn `nonce`, локальный `validate_draft`, multi-target HITL (`target_kind: artifact|backlog|sprint|team_review`, `target_id`, опц. `rationale`) и JSON-first контракт (SSE, `FTS5` и `project_memory` — Post-MVP).
 - **Единый SSOT промптов и реестр проверок:** промпты v2.1 (`10` режимов + `json-first-v2.json`) хранятся и редактируются напрямую в `backend/data/prompts/` (без дублирования в `ai/prompts/`); все сценарии проверяются по единому реестру `E01–E12`.
 
@@ -95,7 +95,7 @@
 
 ---
 
-## 4. Сводка 10 режимов тренера (`main 2b01d02`)
+## 4. Сводка 10 режимов тренера (`dev/fullstack`, `72` операции)
 `general` (`draft: null`), `ikr` (`artifact`), `research_plan` (`artifact`), `research_analysis` (`artifact`), `smarter` (`artifact`), `canvas` (`artifact`), `story_map` (`artifact`), `backlog` (`backlog`), `sprint` (`sprint`), `team_review` (`team_review`) — все 10 режимов и маппинг на экраны Figma `0:1` перечислены в [`backend-architecture-and-plan.md` §2.1](backend-architecture-and-plan.md#21-покрытие-17-экранов-01-и-10-требований-к-19-декабря) и [contracts/backend-ai.md](../../contracts/backend-ai.md).
 
 ---
@@ -238,15 +238,13 @@
 
 | Период | Объём и критерий |
 |---|---|
-| **Stage 1 + Волны 1–2.2 (`main 2b01d02` — готово)** | Все `10` режимов, `46` API, `16` табл., `172` pytest, `smoke.hurl` (`20/20`), `mock evals` (`10/10`), live `GigaChat-2-Pro E01–E08 PASS` (`0 repair`, кэш до `8884` ток.) |
-| **Шаг `2.3` (до объединения с `frontend`)** | Ревью 10 промптов в `backend/data/prompts/`, `ADR 0004` и `R1–R5` (`@salkaroo`, `dev/ai`), подготовка стенда backend, серверный микро-PR `confirmed_ikr` |
-| **Шаг `2.4` (до `14.12` — Feature Freeze)** | Объединение `frontend ↔ backend`, реактивные фиксы с регрессионным `pytest`, локальный 12-шаговый E2E и прогон `E01–E12` |
-| **Полировка, VPS и пилот (`14–18.12`) → `19.12`** | С `14.12` только полировка; VPS-выкат и нагрузка `3/7/15–21` → 3 пилота по `5–7` чел. (`>= 80%`) + `18.12` restore |
+| **Этапы 1–12 (`dev/fullstack` — подготовлено)** | Все `10` режимов (включая лестницу `SMARTER` и уточнение `research_analysis`), `72` операции API, `21` табл. (`0001–0009`), `242` `pytest`, `smoke.hurl` (`20/20`), `mock evals` (`10/10`), контрольные прогоны на живом `GigaChat-2-Pro`, `ADR 0004` + `ai/rubrics-r1-r5.md`, `security-audit`, `DESIGN.md` + SEO |
+| **Выкладка на VPS и пилоты (`14–18.12`) → `19.12`** | VPS-выкат и нагрузка `3/7/15–21` → 3 пилота по `5–7` чел. (`>= 80%`) с оценкой `R1–R5` + `18.12` restore |
 
 ---
 
-## 7. Статус согласования (`9.12 → 14.12 Freeze → 19.12`)
+## 7. Статус согласования (`13.12 → VPS и пилоты 14–18.12 → 19.12`)
 
-1. **`backend` + `ai` (`@salkaroo`, ветка `dev/ai`):** канон v2.1 по всем `10` режимам ведётся напрямую в `backend/data/prompts/` (SSOT); в Шаге `2.3` (до объединения с `frontend`) `@salkaroo` ревьюит `10` промптов, оформляет `ADR 0004` и оценивает `R1–R5`, а `backend` готовит серверный микро-PR `confirmed_ikr` (новые UI-поля `product_concept` и `research_title` отсечены).
-2. **`design` (`@shtukaturka228`) + `frontend` (`@adoroannegare`):** закрывают 3 компактных потока и 2 кейса `320:3` (доп. полей в ИКР и Плане не требуется), затем в Шаге `2.4` (до `14.12` Freeze) подключают Vite SPA к локальному `/api/v1` без фолбэка в `localStorage` и передают замечания backend.
-3. **`analytics` + `teamlead` (`@kwistren`, `@kirillku-02`):** ведут задачи и риски в Miro, готовят `>= 3` команды по `5–7` чел. и протокол 3 метрик (`>= 80%`) к пилоту `14–18.12`, утверждают `ADR 0005`.
+1. **`backend` + `ai` (`@salkaroo`):** единый SSOT промптов в `backend/data/prompts/` проверен; `ADR 0004`, `ai/rubrics-r1-r5.md`, `confirmed_ikr`, 4-ступенчатая лестница `SMARTER` и повторный анализ реализованы и проверены; на пилоте оцениваются живые ответы по `R1–R5`.
+2. **`design` (`@shtukaturka228`) + `frontend` (`@adoroannegare`):** интегрированный SPA и [DESIGN.md](../../DESIGN.md) доведены по всем экранам, адаптиву `360–1920px`, 60fps-анимациям, WCAG AA и SEO (`68` тестов + браузерная репетиция защиты на 2 аккаунтах).
+3. **`analytics` + `teamlead` (`@kwistren`, `@kirillku-02`):** ведут задачи в Miro, координируют выкладку на VPS и `>= 3` команды по `5–7` чел. с протоколом 3 метрик (`>= 80%`) на пилотах `14–18.12`.
