@@ -54,7 +54,7 @@ export function LegalPage({ document }: { document: LegalDocument }) {
   const { title, paragraphs } = legalDocuments[document]
   return (
     <main id="main-content" className="project-main">
-      <article className="project-card legal-document">
+      <article className="project-card legal-document support-card">
         <h1>{title}</h1>
         {document !== 'cookies' && <p role="status">Проект документа для утверждения перед публичным запуском.</p>}
         {document !== 'cookies' && <p>Редакция {PILOT_DOCUMENT_VERSION}</p>}

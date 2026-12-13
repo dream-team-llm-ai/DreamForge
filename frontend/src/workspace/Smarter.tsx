@@ -32,7 +32,7 @@ export function Smarter({ value, onChange, error, onFieldFocus }: {
                 onClick={() => onChange({ ...value, expanded: expanded ? null : id })}>
                 <span className="smarter-letter" aria-hidden="true">{letter}</span>
                 <span className="smarter-criterion-copy">
-                  <span>{name} — {label}</span>
+                  <span>{label} <small lang="en">{name}</small></span>
                   {!expanded && <small title={filled ? value.criteria[id] : undefined}>{filled ? value.criteria[id] : prompt}</small>}
                 </span>
                 {filled && <span className="smarter-done" role="img" aria-label="Заполнено"><Icon name="smarter-done" /></span>}

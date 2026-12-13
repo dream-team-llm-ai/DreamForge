@@ -214,7 +214,13 @@ export function ProjectSwitcher({
                       title={project.title}
                       onClick={() => handleSelectProject(project)}
                     >
-                      <span className="project-switcher-item-title">{project.title}</span>
+                      <span className="project-switcher-item-title">
+                        {project.title}
+                        {loadState.projects.some(item => item.id !== project.id && item.title === project.title) &&
+                          <small className="project-switcher-item-date"> · {new Date(project.updated_at).toLocaleString('ru-RU', {
+                            dateStyle: 'short', timeStyle: 'short',
+                          })}</small>}
+                      </span>
                       {isCurrent && <span className="project-switcher-check" aria-hidden="true">✓</span>}
                     </button>
                   )

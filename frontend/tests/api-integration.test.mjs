@@ -625,18 +625,25 @@ test('workspaceStorage + panels: revision 0 -> initialLayout, раздельны
   assert.deepEqual(restored.layout.visited, ['ikr'])
   assert.deepEqual(restored.layout.theorySeen, ['research'])
 
-  // Открытие 'ikr': visited уже содержит 'ikr' -> не двигает trainer, но theorySeen не содержит 'ikr' -> открывает theory-ikr!
+  // Теория открывается явно, а посещение редактора не меняет отметку о теории.
   const afterIkr = panelsMod.updateLayout(restored.layout, { type: 'open', tool: 'ikr' })
   assert.equal(afterIkr.panels.length, 1)
-  assert.deepEqual(afterIkr.panels[0].tabs, ['trainer', 'ikr', 'theory-ikr'])
-  assert.deepEqual(afterIkr.theorySeen, ['research', 'ikr'])
+  assert.deepEqual(afterIkr.panels[0].tabs, ['trainer', 'ikr'])
+  assert.deepEqual(afterIkr.theorySeen, ['research'])
+  const withTheory = panelsMod.updateLayout(afterIkr, { type: 'open', tool: 'theory-ikr', section: 'ikr' })
+  assert.deepEqual(withTheory.theorySeen, ['research', 'ikr'])
 
-  // Открытие 'research': visited НЕ содержит 'research' -> открывает trainer в правой панели, но theorySeen уже содержит 'research' -> НЕ открывает theory-research!
-  const afterResearch = panelsMod.updateLayout(afterIkr, { type: 'open', tool: 'research' })
+  const afterResearch = panelsMod.updateLayout(withTheory, { type: 'open', tool: 'research' })
   assert.equal(afterResearch.panels.length, 2)
   assert.equal(afterResearch.panels[1].tabs.includes('trainer'), true)
   assert.equal(afterResearch.panels.some(p => p.tabs.includes('theory-research')), false)
   assert.deepEqual(afterResearch.visited, ['ikr', 'research'])
+  const allStages = panelsMod.stageIds.reduce(
+    (layout, tool) => panelsMod.updateLayout(layout, { type: 'open', tool }), afterResearch,
+  )
+  assert.equal(panelsMod.tabCount(allStages), 9)
+  const researchAgain = panelsMod.updateLayout(allStages, { type: 'open', tool: 'research', panel: 'right' })
+  assert.equal(researchAgain.panels.find(panel => panel.id === researchAgain.focused).active, 'research')
 
   const doc = workspaceMod.workspaceDocument(
     {
@@ -850,6 +857,30 @@ test('edge-cases: NETWORK_ERROR, HTTP-date Retry-After, 409 DIALOG_ALREADY_EXIST
     pollIntervalMs: 5,
   })
   assert.equal(recoveredFollowup.turns.at(-1)?.assistant_message?.reply, 'Новый ответ')
+
+  const retryPayload = {
+    dialog_id: '00000000-0000-4000-8000-000000000003',
+    client_message_id: 'cm-new',
+    content: 'Отредактированный вопрос',
+    mode: 'ikr',
+  }
+  const [lastTurn] = recoveredFollowup.turns
+  mockFetch(() => jsonResponse({ error: { code: 'DIALOG_ALREADY_EXISTS', message: 'Уже существует' } }, 409))
+  mockFetch(() => jsonResponse({
+    ...recoveredFollowup,
+    turns: [{ ...lastTurn, assistant_message: null, run_status: 'failed' }],
+  }))
+  mockFetch((url, init) => {
+    assert.match(url, /\/messages$/)
+    assert.equal(JSON.parse(init.body).client_message_id, retryPayload.client_message_id)
+    return jsonResponse(lastTurn)
+  })
+  mockFetch(() => jsonResponse(recoveredFollowup))
+  const retried = await trainerMod.sendTurnWithRecovery({
+    projectId: 'p1', dialogId: retryPayload.dialog_id, isFirst: true, payload: retryPayload,
+  })
+  assert.equal(retried.turns.length, 1)
+  assert.equal(retried.turns[0].run_status, 'succeeded')
 })
 
 test('SSR рендер компонентов и pure-хелперы (ProjectOverview, ProjectSwitcher, AccountMenu, Canvas, StoryMap, ResearchMaterials, Sprints)', async () => {

@@ -10,6 +10,7 @@ import './projectExport.css'
 
 type ExportSection = { title: string; value: unknown }
 type ExportData = { sections: ExportSection[]; backlog: Array<[string, string, string]> }
+const reviewLabels = { daily: 'Дейли', demo: 'Демо', retro: 'Ретроспектива' }
 
 async function loadSections(projectId: string, signal: AbortSignal): Promise<ExportData> {
   const [artifacts, materials, backlog, sprints, reviews] = await Promise.all([
@@ -24,7 +25,9 @@ async function loadSections(projectId: string, signal: AbortSignal): Promise<Exp
       ...artifacts.filter(item => item.version > 0).map(item => ({ title: artifactLabels[item.module_type], value: item.data })),
       { title: 'Материалы', value: materials.map(item => ({ title: `${item.code} · ${item.title}`, text: item.content })) },
       { title: 'Спринты', value: sprints.map(item => ({ title: item.title, goal: item.goal, status: item.status })) },
-      { title: 'Командные встречи', value: reviews.map(item => ({ title: `${item.kind} · ${item.review_date}`, summary: item.summary })) },
+      { title: 'Командные встречи', value: reviews.map(item => ({
+        title: `${reviewLabels[item.kind]} · ${item.review_date.split('-').reverse().join('.')}`, summary: item.summary,
+      })) },
     ],
     backlog: backlog.items.map(item => [item.title, BACKLOG_STATUS_LABELS[item.status], item.acceptance_criteria.join('\n')]),
   }
@@ -46,7 +49,7 @@ export default function ProjectExport({ project }: { project: ProjectOut }) {
 
   return <main className="project-main project-export" id="main-content">
     <article className="project-card">
-      <nav className="projects-actions export-actions" aria-label="Экспорт проекта">
+      <nav className="project-action-row export-actions" aria-label="Экспорт проекта">
         <a href={`/projects/${encodeURIComponent(project.id)}`}>К проекту</a>
         <button type="button" className="primary-button" disabled={!exportData} onClick={() => window.print()}>
           Печать или сохранение в PDF

@@ -54,7 +54,8 @@ export function StoryMap({ value: data, onChange, error, onFieldFocus }: {
   const canAddRole = canAdd && value.roles.length < MAX_USM_ROLES
 
   const activeRole = value.roles.find((role) => role.id === selectedRoleId) ?? value.roles[0] ?? null
-  const activeTask = findTaskInRole(activeRole, selectedTaskId)?.task ?? null
+  const activeEntry = findTaskInRole(activeRole, selectedTaskId)
+  const activeTask = activeEntry?.task ?? null
 
   useEffect(() => {
     if (focusTarget === 'role' && roleInputRef.current) {
@@ -378,6 +379,9 @@ export function StoryMap({ value: data, onChange, error, onFieldFocus }: {
                 </button>
               )}
             </div>
+            {activeEntry && activeRole && <p className="story-map-route">
+              {activeRole.name || 'Роль'} › {activeEntry.goal.title || 'Цель'} › {activeEntry.task.title || 'Задача'}
+            </p>}
 
             {activeTask ? (
               <div className="story-map-inspector-fields">

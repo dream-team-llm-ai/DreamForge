@@ -49,6 +49,7 @@ const ARTIFACT_TYPE_LABELS: Record<DraftArtifactType, string> = {
 type TrainerProps = {
   dialog?: Dialog
   draft: string
+  draftMode?: TrainerMode
   materials: MaterialOut[]
   materialIds: string[]
   draftErrors: Record<string, string>
@@ -351,6 +352,7 @@ function ProposalCard({
 export function Trainer({
   dialog,
   draft,
+  draftMode,
   materials,
   materialIds,
   draftErrors,
@@ -557,9 +559,13 @@ export function Trainer({
         className="trainer-form"
         onSubmit={event => {
           event.preventDefault()
-          if (!busy && valid) onSend(draft)
+          if (!busy && valid && (!draftMode || draftMode === mode)) onSend(draft)
         }}
       >
+        {draft.trim() && draftMode && draftMode !== mode && <div className="trainer-attachments">
+          <span className="trainer-mode-pill">Черновик: {TRAINER_MODE_LABELS[draftMode]}</span>
+          <button type="button" className="text-button" onClick={() => onDraft(draft)}>Использовать в текущем режиме</button>
+        </div>}
         <div className="trainer-attachments" aria-label="Контекст запроса">
           {activeField ? (
             <div className="trainer-attachment">
@@ -605,7 +611,8 @@ export function Trainer({
             value={draft}
             onChange={event => onDraft(event.target.value)}
           />
-          <IconButton icon="send" label="Отправить сообщение" type="submit" disabled={busy || !valid} />
+          <IconButton icon="send" label="Отправить сообщение" type="submit"
+            disabled={busy || !valid || Boolean(draftMode && draftMode !== mode)} />
         </div>
         {draft.length >= 3600 && <small id="trainer-character-count" className="trainer-character-count">{draft.length} / 4000</small>}
       </form>
