@@ -43,6 +43,8 @@
   transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease;
 }
 
+.project-overview > .projects-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+
 .overview-secondary:hover:enabled, .overview-route-item:hover { background: var(--workspace-strip); }
 .overview-secondary:active:enabled { transform: scale(0.97); }
 .overview-secondary:disabled { cursor: default; }

@@ -136,7 +136,7 @@ export function Canvas({ value: data, onChange, error, onFieldFocus }: {
   function renderBlock(spec: CanvasBlockSpec) {
     const items = value[spec.key]
     return (
-      <section key={spec.key} className={`canvas-block ${spec.className}`} aria-label={spec.title}>
+      <section key={spec.key} className={`canvas-block ${spec.className}${items.length === 0 ? ' canvas-block--empty' : ''}`} aria-label={spec.title}>
         <h2 className="canvas-block-title">{spec.title}</h2>
         {items.length === 0 && <small className="canvas-block-hint">Пока пусто</small>}
         <p className="canvas-block-hint">{spec.hint}</p>
@@ -181,6 +181,7 @@ export function Canvas({ value: data, onChange, error, onFieldFocus }: {
   return (
     <div className="artifact canvas">
       <h1>Lean Canvas</h1>
+      <p className="canvas-start">Начните с проблемы и сегментов клиентов, затем опишите решение.</p>
       <div className="canvas-top-grid">{TOP_BLOCKS.map(renderBlock)}</div>
       <div className="canvas-bottom-grid">{BOTTOM_BLOCKS.map(renderBlock)}</div>
       {limitError && <p className="field-error" role="alert">{limitError}</p>}

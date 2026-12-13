@@ -1,3 +1,4 @@
+import { RussianDateInput } from './RussianDateInput'
 import { useEffect, useRef, useState } from 'react'
 import { BACKLOG_EXECUTOR_LABELS, BACKLOG_PRIORITY_LABELS } from '../api/backlog'
 import {
@@ -179,9 +180,6 @@ export function Sprints({
           <h1>Планирование спринта</h1>
           <div className="sprints-header-controls">
             {subtabsBar}
-            <button type="button" className="sprints-primary-btn" disabled={creating} onClick={handleCreateSprint}>
-              + Новый спринт
-            </button>
           </div>
         </header>
         {actionError && (
@@ -592,6 +590,12 @@ export function Sprints({
         </div>
       )}
 
+      <section className="sprints-summary" aria-label="Сводка спринта">
+        <p><strong>Цель:</strong> {currentSprint.goal || 'Пока не задана'}</p>
+        <p><strong>Срок:</strong> {currentSprint.start_date ? currentSprint.start_date.split('-').reverse().join('.') : 'не указан'} — {currentSprint.end_date ? currentSprint.end_date.split('-').reverse().join('.') : 'не указан'}</p>
+        <p><strong>Задач:</strong> {currentSprint.items.length} · <strong>Ёмкость:</strong> {summary.planned_total} / {summary.capacity_limit} {unitLabel}</p>
+      </section>
+
       <section className="sprints-section" aria-labelledby="sprint-goal-heading">
         <h2 id="sprint-goal-heading">1. Цель спринта</h2>
         <textarea
@@ -612,30 +616,28 @@ export function Sprints({
         <div className="sprints-dates-grid">
           <label className="sprints-field">
             Начало
-            <input
-              type="date"
+            <RussianDateInput
               className="sprints-input"
               disabled={isCompleted}
               value={currentSprint.start_date ?? ''}
-              onChange={event =>
+              onChange={value =>
                 updateCurrentSprint(sprint => ({
                   ...sprint,
-                  start_date: event.target.value || null,
+                  start_date: value || null,
                 }))
               }
             />
           </label>
           <label className="sprints-field">
             Окончание
-            <input
-              type="date"
+            <RussianDateInput
               className="sprints-input"
               disabled={isCompleted}
               value={currentSprint.end_date ?? ''}
-              onChange={event =>
+              onChange={value =>
                 updateCurrentSprint(sprint => ({
                   ...sprint,
-                  end_date: event.target.value || null,
+                  end_date: value || null,
                 }))
               }
             />
@@ -1058,14 +1060,13 @@ export function Sprints({
                       </option>
                     ))}
                   </select>
-                  <input
-                    type="date"
+                  <RussianDateInput
                     className="sprints-input"
                     aria-label={`Срок ${index + 1}`}
                     disabled={isCompleted}
                     value={row.deadline ?? ''}
-                    onChange={event =>
-                      handleUpdatePlanRow(index, { deadline: event.target.value || null })
+                    onChange={value =>
+                      handleUpdatePlanRow(index, { deadline: value || null })
                     }
                   />
                   <button
@@ -1145,14 +1146,13 @@ export function Sprints({
                 </option>
               ))}
             </select>
-            <input
-              type="date"
+            <RussianDateInput
               className="sprints-input"
               aria-label="Срок нового действия"
               value={draftPlanRow.deadline ?? ''}
-              onChange={event =>
+              onChange={value =>
                 setDraftPlanRow(prev =>
-                  prev ? { ...prev, deadline: event.target.value || null } : null,
+                  prev ? { ...prev, deadline: value || null } : null,
                 )
               }
             />

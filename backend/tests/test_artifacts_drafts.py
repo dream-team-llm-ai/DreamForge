@@ -3318,6 +3318,83 @@ async def test_research_analysis_multisource_survey_planned_and_draft_stale(
     assert ErrorResponse.model_validate(stale_ra_apply.json()).error.code == "DRAFT_STALE"
 
 
+async def test_repeated_research_analysis_after_apply_does_not_duplicate_finding(
+    client: AsyncClient,
+) -> None:
+    """Повтор анализа источника сохраняет цитату и не дублирует прежний вывод."""
+    token, project_id = await _register_and_create_project(client, email="ra-repeat@example.com")
+    material = await client.post(
+        f"/api/v1/projects/{project_id}/materials",
+        headers=_headers(token),
+        json={"title": "Заметка", "kind": "note", "content": "Студент проверяет выписку вручную."},
+    )
+    assert material.status_code == 201
+    dialog = await client.get(
+        f"/api/v1/projects/{project_id}/modules/research_analysis/dialog", headers=_headers(token)
+    )
+    assert dialog.status_code == 200
+    dialog_id = dialog.json()["id"]
+    first_finding_id = None
+    for turn in (1, 2):
+        response = await client.post(
+            f"/api/v1/projects/{project_id}/dialogs/{dialog_id}/messages",
+            headers=_headers(token),
+            json={
+                "client_message_id": f"ra-repeat-{turn}",
+                "content": "Сделай выводы по M01",
+                "mode": "research_analysis",
+                "material_ids": ["M01"],
+            },
+        )
+        assert response.status_code == 200
+        message = response.json()["assistant_message"]
+        assert message["draft"] is not None
+        assert message["evidence_quotes"][0]["quote"] in "Студент проверяет выписку вручную."
+        applied = await client.post(
+            f"/api/v1/projects/{project_id}/drafts/{message['draft']['id']}/apply",
+            headers=_headers(token),
+            json={"rationale": f"Проверено командой {turn}"},
+        )
+        assert applied.status_code == 200
+        assert applied.json()["rationale"] == f"Проверено командой {turn}"
+        findings = applied.json()["updated_data"]["findings"]
+        if turn == 1:
+            first_finding_id = findings[0]["id"]
+        else:
+            assert findings[0]["id"] == first_finding_id
+    result = await client.get(
+        f"/api/v1/projects/{project_id}/artifacts/research_analysis", headers=_headers(token)
+    )
+    assert result.status_code == 200
+    findings = result.json()["data"]["findings"]
+    assert len(findings) == 1
+    assert findings[0]["cited_source_ids"] == ["M01"]
+    history = await client.get(
+        f"/api/v1/projects/{project_id}/artifacts/research_analysis/versions",
+        headers=_headers(token),
+    )
+    assert history.status_code == 200
+    assert {version["rationale"] for version in history.json()} >= {
+        "Проверено командой 1",
+        "Проверено командой 2",
+    }
+
+
+def test_research_finding_deduplication_keeps_sources_and_existing_id() -> None:
+    from app.services.draft import _deduplicate_new_research_findings
+
+    old = {"id": "f1", "text": "Вывод", "cited_source_ids": ["M01"]}
+    new = {"id": "f2", "text": "Вывод", "cited_source_ids": ["M01"]}
+    other_source = {"id": "f3", "text": "Вывод", "cited_source_ids": ["R02"]}
+    candidate = {"findings": [new, other_source]}
+    _deduplicate_new_research_findings(candidate, {"findings": [old]})
+    assert candidate["findings"] == [old, other_source]
+    changed = {**old, "text": "Уточнённый вывод"}
+    candidate = {"findings": [changed, new]}
+    _deduplicate_new_research_findings(candidate, {"findings": [old]})
+    assert candidate["findings"] == [changed, new]
+
+
 async def test_mock_provider_7_modes_status_planned_and_empty_material() -> None:
     """Проверяет _parse_wire_context (7 режимов, status) и отказ от planned/пустых цитат."""
     provider = MockLLMProvider()

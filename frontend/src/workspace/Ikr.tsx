@@ -41,6 +41,7 @@ export function Ikr({ value, onChange, error, onFieldFocus }: {
           {fields.map(([title, placeholder], index) => (
             <label key={title}>
               <span className="ikr-field-label"><span aria-hidden="true">{index + 1}</span>{title}</span>
+              {index === 0 && <small>Например, система сама напоминает команде о ближайшей встрече.</small>}
               <textarea className="artifact-textarea" placeholder={placeholder} value={value.levels[index]} maxLength={4000}
                 onFocus={() => onFieldFocus?.(ikrLevelFields[index])}
                 onChange={event => {

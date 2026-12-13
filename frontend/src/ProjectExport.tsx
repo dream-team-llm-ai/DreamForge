@@ -48,13 +48,14 @@ export default function ProjectExport({ project }: { project: ProjectOut }) {
   }, [project.id])
 
   return <main className="project-main project-export" id="main-content">
-    <article className="project-card">
-      <nav className="project-action-row export-actions" aria-label="Экспорт проекта">
+    <div className="export-layout">
+      <nav className="project-action-row export-actions" aria-label="Действия с экспортом">
         <a href={`/projects/${encodeURIComponent(project.id)}`}>К проекту</a>
         <button type="button" className="primary-button" disabled={!exportData} onClick={() => window.print()}>
           Печать или сохранение в PDF
         </button>
       </nav>
+    <article className="project-card">
       <h1>{project.title}</h1>
       <p>{project.description}</p>
       {error && <p role="alert">{error}</p>}
@@ -72,5 +73,6 @@ export default function ProjectExport({ project }: { project: ProjectOut }) {
         </table>
       </section>}
     </article>
+    </div>
   </main>
 }
