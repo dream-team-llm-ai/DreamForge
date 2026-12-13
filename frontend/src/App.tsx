@@ -3,6 +3,7 @@ import { accountApi, type Profile } from './api/account'
 import {
   ApiError,
   TOKEN_STORAGE_KEY,
+  apiRequest,
   errorMessage,
   getAccessToken,
   setUnauthorizedHandler,
@@ -10,9 +11,12 @@ import {
 import { projectApi } from './api/projects'
 import type { AuthTokenResponse, ProjectOut } from './api/types'
 import { Login } from './Login'
+import { ErrorPage } from './ErrorPage'
+import { Help } from './Help'
 import { LegalPage, legalDocuments } from './Legal'
 import { Onboarding } from './Onboarding'
 import { ProjectCreation } from './ProjectCreation'
+import { ProjectInvite } from './ProjectInvite'
 import { Registration } from './Registration'
 import { routePath, useRoute, type Route } from './router'
 import { AppHeader, SkipLink } from './ui'
@@ -24,15 +28,24 @@ const titles: Record<Route['name'], string> = {
   projects: 'Проекты',
   'project-new': 'Создание проекта',
   onboarding: 'Онбординг',
+  export: 'Экспорт проекта',
   workspace: 'ИИ-тренер',
   legal: 'Правовые документы',
   admin: 'Администрирование',
+  home: 'Главная',
+  help: 'Частые вопросы',
+  search: 'Поиск',
+  notifications: 'Уведомления',
+  invite: 'Приглашение в команду',
   unknown: 'DreamForge',
 }
 
 const Admin = lazy(() => import('./Admin'))
+const ProjectExport = lazy(() => import('./ProjectExport'))
+const Search = lazy(() => import('./Search'))
+const Notifications = lazy(() => import('./Notifications'))
 
-type ProjectLoad = { key: string; projects: ProjectOut[]; error: string; notFound?: boolean }
+type ProjectLoad = { key: string; projects: ProjectOut[]; error: string; notFound?: boolean; status?: number }
 
 function projectPath(project: ProjectOut): string {
   return routePath({ name: project.onboarding_completed ? 'workspace' : 'onboarding', projectId: project.id })
@@ -45,6 +58,8 @@ export function App() {
   const [authError, setAuthError] = useState('')
   const [authEpoch, setAuthEpoch] = useState(0)
   const [loaded, setLoaded] = useState<ProjectLoad>()
+  const [demoBusy, setDemoBusy] = useState(false)
+  const [demoError, setDemoError] = useState('')
 
   const sessionUserRef = useRef(sessionUser)
   sessionUserRef.current = sessionUser
@@ -151,9 +166,9 @@ export function App() {
   const redirect =
     authLoading || authError
       ? null
-      : !sessionUser && !authRoute && routeName !== 'legal'
+      : !sessionUser && !authRoute && routeName !== 'legal' && routeName !== 'help' && routeName !== 'unknown' && routeName !== 'invite'
         ? '/login'
-        : sessionUser && (routeName === 'unknown' || routeName === 'login')
+        : sessionUser && (routeName === 'home' || routeName === 'login')
           ? '/projects'
           : routeName === 'workspace' && project && !project.onboarding_completed
             ? projectPath(project)
@@ -181,6 +196,7 @@ export function App() {
           projects: [],
           error: errorMessage(error, 'Не удалось загрузить проекты.'),
           notFound: error instanceof ApiError && error.status === 404,
+          status: error instanceof ApiError ? error.status : undefined,
         })
       }
     }
@@ -239,7 +255,7 @@ export function App() {
     setAuthLoading(false)
     setAuthError('')
     setLoaded(undefined)
-    go('/projects', { replace: true })
+    if (route.name !== 'invite') go('/projects', { replace: true })
   }
 
   function handleProfileChange(next: AuthTokenResponse) {
@@ -252,6 +268,18 @@ export function App() {
 
   function openProjects() {
     go('/projects')
+  }
+
+  async function openDemo() {
+    if (demoBusy) return
+    setDemoBusy(true)
+    setDemoError('')
+    try {
+      const demo = await apiRequest<ProjectOut>('/projects/demo', { method: 'POST' })
+      go(projectPath(demo))
+    } catch (reason) {
+      setDemoError(errorMessage(reason, 'Не удалось открыть демонстрационный проект.'))
+    } finally { setDemoBusy(false) }
   }
 
   function projectLink(path: string, label: string, className = 'text-button') {
@@ -272,8 +300,14 @@ export function App() {
 
   if (redirect) return null
   if (route.name === 'legal') return <LegalPage document={route.document} />
+  if (route.name === 'help') return <Help />
+  if (route.name === 'unknown') return <ErrorPage code={404} />
   if (route.name === 'login') return <Login onComplete={completeAuthentication} />
   if (route.name === 'register') return <Registration profile={sessionUser} onComplete={completeAuthentication} />
+  if (route.name === 'invite' && !authLoading && !authError) {
+    if (!sessionUser && /^[A-Za-z0-9_-]{43}$/.test(route.token)) return <Login onComplete={completeAuthentication} />
+    return <ProjectInvite key={route.token} token={route.token} onJoin={item => go(projectPath(item), { replace: true })} />
+  }
 
   if (authLoading) {
     return (
@@ -321,6 +355,12 @@ export function App() {
   }
 
   if (!sessionUser) return null
+  if (route.name === 'search') return <Suspense fallback={<p role="status">Загрузка…</p>}><Search /></Suspense>
+  if (route.name === 'notifications') return <Suspense fallback={<p role="status">Загрузка…</p>}><Notifications /></Suspense>
+  if (result?.notFound) return <ErrorPage code={404} />
+  if (result?.status && result.status >= 500) {
+    return <ErrorPage code={result.status === 500 ? 500 : 503} retry={() => window.location.reload()} />
+  }
   if (route.name === 'admin') {
     return sessionUser.is_admin
       ? <Suspense fallback={<p role="status">Загрузка…</p>}><Admin /></Suspense>
@@ -373,7 +413,10 @@ export function App() {
               {route.name === 'projects'
                 ? projectLink('/projects/new', 'Создать проект', 'primary-button')
                 : projectLink('/projects', 'К списку проектов')}
+              {route.name === 'projects' && <button className="text-button" type="button" disabled={demoBusy}
+                onClick={() => void openDemo()}>{demoBusy ? 'Открываем…' : 'Открыть демопроект'}</button>}
             </div>
+            {demoError && <p role="alert">{demoError}</p>}
           </section>
         </main>
       </div>
@@ -415,6 +458,10 @@ export function App() {
         }}
       />
     )
+  }
+
+  if (route.name === 'export' && project) {
+    return <Suspense fallback={<p role="status">Загрузка…</p>}><ProjectExport key={project.id} project={project} /></Suspense>
   }
 
   if (route.name === 'workspace' && project) {

@@ -113,6 +113,15 @@ async def update_material(
                 status_code=404,
             )
 
+        if (
+            payload.expected_updated_at is not None
+            and payload.expected_updated_at != material.updated_at
+        ):
+            raise AppError(
+                "MATERIAL_VERSION_CONFLICT",
+                "Материал уже изменён. Сохраните свой текст отдельно и откройте свежую версию.",
+                409,
+            )
         fields = payload.model_fields_set
         effective_status = (
             payload.status if "status" in fields and payload.status is not None else material.status

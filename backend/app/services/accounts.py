@@ -46,12 +46,17 @@ async def update_profile(
     async with begin_immediate(factory) as session:
         fresh = await _reload_account(session, user)
         if payload.email and payload.email != fresh.email:
+            if settings.email_codes_enabled:
+                raise AppError(
+                    "EMAIL_VERIFICATION_REQUIRED", "Подтвердите новый адрес кодом из письма", 409
+                )
             check_email_domain(payload.email, settings)
             if await session.scalar(select(User.id).where(User.email == payload.email)):
                 raise AppError(
                     "EMAIL_ALREADY_EXISTS", "Пользователь с таким email уже зарегистрирован", 409
                 )
             fresh.email = payload.email
+            fresh.email_verified_at = None
         if "username" in fields and payload.username != fresh.username:
             if payload.username and await session.scalar(
                 select(User.id).where(User.username == payload.username)

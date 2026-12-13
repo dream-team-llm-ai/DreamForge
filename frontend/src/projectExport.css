@@ -1,0 +1,44 @@
+.project-export {
+  color: #242046;
+  overflow-wrap: anywhere;
+}
+
+.project-export dt, .project-history dt {
+  font-weight: 600;
+}
+
+.project-export dd, .project-history dd {
+  margin-inline-start: 1rem;
+  white-space: pre-wrap;
+}
+
+.project-history {
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.export-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.export-table th, .export-table td { border: 1px solid #d6d3e2; padding: 0.4rem; text-align: left; }
+.export-table td { white-space: pre-wrap; vertical-align: top; }
+
+@media print {
+  @page { margin: 16mm; }
+
+  body { background: white; }
+
+  .project-export, .project-export .project-card {
+    display: block;
+    color: black;
+    max-width: none;
+    padding: 0;
+    margin: 0;
+    box-shadow: none;
+    border: 0;
+    overflow: visible;
+  }
+
+  .project-export h1, .project-export h2, .project-export dt { break-after: avoid-page; }
+  .project-export table { width: 100%; table-layout: fixed; }
+  .project-export thead { display: table-header-group; }
+  .export-actions, .cookie-notice { display: none; }
+}

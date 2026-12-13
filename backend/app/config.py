@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, Self
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
@@ -51,6 +51,12 @@ class Settings(BaseSettings):
     database_url: str = "sqlite+aiosqlite:///./dreamforge.sqlite"
     jwt_secret: str
     jwt_expire_hours: int = Field(default=24, ge=1, le=720)
+    resend_api_key: SecretStr | None = None
+    resend_from_email: str | None = Field(default=None, max_length=320)
+
+    @property
+    def email_codes_enabled(self) -> bool:
+        return bool(self.resend_api_key and self.resend_from_email)
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     stale_run_seconds: int = Field(default=75, ge=10, le=3600)
@@ -85,6 +91,8 @@ class Settings(BaseSettings):
         "registration_invite_code",
         "gigachat_auth_key",
         "gigachat_ca_bundle",
+        "resend_api_key",
+        "resend_from_email",
         mode="before",
     )
     @classmethod
@@ -160,6 +168,12 @@ class Settings(BaseSettings):
         """Гарантирует, что reaper не затронет активную генерацию в пределах дедлайна."""
         if self.stale_run_seconds <= self.llm_turn_deadline_s:
             raise ValueError("STALE_RUN_SECONDS должен быть строго больше LLM_TURN_DEADLINE_S")
+        return self
+
+    @model_validator(mode="after")
+    def validate_resend_config(self) -> Self:
+        if bool(self.resend_api_key) != bool(self.resend_from_email):
+            raise ValueError("Для отправки почты задайте RESEND_API_KEY и RESEND_FROM_EMAIL")
         return self
 
     @model_validator(mode="after")

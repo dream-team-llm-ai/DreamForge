@@ -5,10 +5,16 @@ export type Route =
   | { name: 'login' }
   | { name: 'register' }
   | { name: 'projects' }
+  | { name: 'home' }
+  | { name: 'help' }
+  | { name: 'search' }
+  | { name: 'notifications' }
+  | { name: 'invite'; token: string }
   | { name: 'project-new' }
   | { name: 'admin' }
   | { name: 'legal'; document: LegalDocument }
   | { name: 'onboarding'; projectId: string }
+  | { name: 'export'; projectId: string }
   | { name: 'workspace'; projectId: string }
   | { name: 'unknown'; path: string }
 
@@ -34,6 +40,11 @@ export function parseRoute(pathname = window.location.pathname, hash = window.lo
   if (hash === '#register') return { name: 'register' }
 
   const path = normalizePath(pathname)
+  if (path === '/') return { name: 'home' }
+  if (path === '/faq') return { name: 'help' }
+  if (path === '/search') return { name: 'search' }
+  if (path === '/notifications') return { name: 'notifications' }
+  if (path === '/invite') return { name: 'invite', token: hash.slice(1) }
   if (path === '/login') return { name: 'login' }
   if (path === '/register') return { name: 'register' }
   if (path === '/projects') return { name: 'projects' }
@@ -44,10 +55,10 @@ export function parseRoute(pathname = window.location.pathname, hash = window.lo
   if (path === '/consent') return { name: 'legal', document: 'consent' }
   if (path === '/cookies') return { name: 'legal', document: 'cookies' }
 
-  const onboarding = /^\/projects\/([^/]+)\/onboarding$/.exec(path)
+  const onboarding = /^\/projects\/([^/]+)\/(onboarding|export)$/.exec(path)
   if (onboarding) {
     const projectId = decodeSegment(onboarding[1])
-    if (projectId && projectId !== 'new') return { name: 'onboarding', projectId }
+    if (projectId && projectId !== 'new') return { name: onboarding[2] === 'export' ? 'export' : 'onboarding', projectId }
   }
 
   const workspace = /^\/projects\/([^/]+)$/.exec(path)
@@ -61,6 +72,16 @@ export function parseRoute(pathname = window.location.pathname, hash = window.lo
 
 export function routePath(route: Exclude<Route, { name: 'unknown' }>): string {
   switch (route.name) {
+    case 'home':
+      return '/'
+    case 'help':
+      return '/faq'
+    case 'search':
+      return '/search'
+    case 'notifications':
+      return '/notifications'
+    case 'invite':
+      return `/invite#${route.token}`
     case 'login':
       return '/login'
     case 'register':
@@ -75,6 +96,8 @@ export function routePath(route: Exclude<Route, { name: 'unknown' }>): string {
       return `/${route.document}`
     case 'onboarding':
       return `/projects/${encodeURIComponent(route.projectId)}/onboarding`
+    case 'export':
+      return `/projects/${encodeURIComponent(route.projectId)}/export`
     case 'workspace':
       return `/projects/${encodeURIComponent(route.projectId)}`
   }

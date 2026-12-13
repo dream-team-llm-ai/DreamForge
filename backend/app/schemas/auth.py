@@ -106,6 +106,25 @@ class UserOut(BaseModel):
     username: str | None = None
     avatar_url: str | None = None
     is_admin: bool = False
+    email_verified: bool = False
+    email_codes_enabled: bool = False
+
+
+class PasswordResetRequest(BaseModel):
+    email: EmailField
+
+
+class VerificationCodeRequest(BaseModel):
+    code: str = Field(pattern=r"^[0-9]{6}$")
+
+
+class PasswordResetConfirm(PasswordResetRequest, VerificationCodeRequest):
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class EmailChangeRequest(BaseModel):
+    email: EmailField
+    current_password: str = Field(min_length=1, max_length=128)
 
 
 class AuthTokenResponse(BaseModel):

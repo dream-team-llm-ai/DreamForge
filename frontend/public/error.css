@@ -1,0 +1,18 @@
+:root {
+  color-scheme: light;
+  font: 1rem/1.6 system-ui, sans-serif;
+  color: #242046;
+  background: #f6f4fb;
+}
+
+main {
+  max-width: 35rem;
+  margin: clamp(2rem, 12vh, 7rem) auto;
+  padding: clamp(1.25rem, 5vw, 3rem);
+  background: white;
+  border-radius: 1rem;
+}
+
+h1 { line-height: 1.15; }
+a { color: #4a2ca3; }
+a + a { margin-inline-start: 1rem; }
