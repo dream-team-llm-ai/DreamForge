@@ -38,6 +38,18 @@ _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 _VALID_FINISH_REASONS: frozenset[str] = frozenset(
     {"stop", "function_call", "length", "blacklist", "error"}
 )
+_TRANSIENT_HTTP_STATUSES: frozenset[int] = frozenset({502, 503, 504})
+_TRANSIENT_RETRY_BACKOFF_S = 1.5
+_TRANSIENT_RETRY_MIN_REMAINING_S = 12.0
+_TRANSIENT_NETWORK_ERRORS = (httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError)
+
+
+class _TransientRetryableError(Exception):
+    """Временный сбой /chat/completions (502/503/504 или сетевой обрыв), допускающий 1 retry."""
+
+    def __init__(self, app_error: AppError) -> None:
+        super().__init__(app_error.message)
+        self.app_error = app_error
 
 
 def _sanitize_retry_after(raw: str | None) -> str:
@@ -428,41 +440,49 @@ class GigaChatProvider:
         before_physical_send: BeforePhysicalSendHook | None = None,
         on_completions_http: OnCompletionsHttpHook | None = None,
     ) -> ChatCompletionResponse:
-        """Отправляет /chat/completions в рамках дедлайна с не более чем одним 401-повтором."""
+        """Отправляет /chat/completions с одним 401-refresh и до 1 транзиентного retry."""
         loop = asyncio.get_running_loop()
+        auth_retries = 0
+        transient_retries = 0
         async with asyncio.timeout_at(deadline):
             token = await self._token_manager.get_token(deadline)
-            for attempt in range(2):
-                is_auth_retry = attempt > 0
+            while True:
+                is_retry = (auth_retries + transient_retries) > 0
                 if loop.time() >= deadline:
                     raise TimeoutError("Истёк дедлайн перед вызовом before_physical_send")
                 if before_physical_send is not None:
-                    before_physical_send(request, is_auth_retry)
+                    before_physical_send(request, is_retry)
                 if loop.time() >= deadline:
                     raise TimeoutError("Истёк дедлайн перед отправкой /chat/completions")
 
-                result = await self._send_completions_once(
-                    request=request,
-                    token=token,
-                    is_auth_retry=is_auth_retry,
-                    on_completions_http=on_completions_http,
-                )
+                try:
+                    result = await self._send_completions_once(
+                        request=request,
+                        token=token,
+                        is_auth_retry=auth_retries > 0,
+                        on_completions_http=on_completions_http,
+                    )
+                except _TransientRetryableError as exc:
+                    if (
+                        transient_retries >= 1
+                        or (deadline - loop.time()) <= _TRANSIENT_RETRY_MIN_REMAINING_S
+                    ):
+                        raise exc.app_error from exc
+                    transient_retries += 1
+                    await asyncio.sleep(_TRANSIENT_RETRY_BACKOFF_S)
+                    continue
+
                 if result is not None:
                     return result
 
-                if is_auth_retry:
+                if auth_retries >= 1:
                     raise AppError(
                         code="LLM_PROVIDER_ERROR",
                         message="Провайдер LLM отклонил авторизацию после обновления токена",
                         status_code=502,
                     )
+                auth_retries += 1
                 token = await self._token_manager.refresh_if_same(token, deadline)
-
-        raise AppError(
-            code="LLM_PROVIDER_ERROR",
-            message="Не удалось получить ответ от провайдера LLM",
-            status_code=502,
-        )
 
     def _build_wire_payload(self, request: ChatCompletionRequest) -> dict[str, Any]:
         """Формирует JSON-тело запроса /chat/completions строго по контракту GigaChat."""
@@ -542,6 +562,24 @@ class GigaChatProvider:
                         headers={"Retry-After": retry_after},
                     )
 
+                if status_code in _TRANSIENT_HTTP_STATUSES:
+                    if on_completions_http is not None:
+                        on_completions_http(False)
+                    logger.warning(
+                        "Транзиентная ошибка GigaChat completions: "
+                        "status=%s is_auth_call=%s duration_ms=%d",
+                        status_code,
+                        is_auth_retry,
+                        duration_ms,
+                    )
+                    raise _TransientRetryableError(
+                        AppError(
+                            code="LLM_PROVIDER_ERROR",
+                            message="Ошибка внешнего провайдера LLM",
+                            status_code=502,
+                        )
+                    )
+
                 if status_code != 200:
                     if on_completions_http is not None:
                         on_completions_http(False)
@@ -570,6 +608,22 @@ class GigaChatProvider:
                 duration_ms,
             )
             raise TimeoutError("Превышен таймаут ожидания ответа GigaChat") from exc
+        except _TRANSIENT_NETWORK_ERRORS as exc:
+            duration_ms = int((loop.time() - started) * 1000)
+            logger.warning(
+                "Транзиентный сетевой сбой GigaChat completions: "
+                "exc=%s is_auth_call=%s duration_ms=%d",
+                type(exc).__name__,
+                is_auth_retry,
+                duration_ms,
+            )
+            raise _TransientRetryableError(
+                AppError(
+                    code="LLM_PROVIDER_ERROR",
+                    message="Ошибка соединения с провайдером LLM",
+                    status_code=502,
+                )
+            ) from exc
         except httpx.HTTPError as exc:
             duration_ms = int((loop.time() - started) * 1000)
             logger.warning(

@@ -475,14 +475,6 @@
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
-
-@media (pointer: coarse) {
-  .trainer-dismiss, .trainer-material-select, .trainer-overview-btn, .trainer-rebuild-btn { min-height: 44px; height: auto; }
-}
-
-@media (max-width: 760px) and (pointer: coarse) {
-  .trainer-material-select, .trainer-rationale-field input { font-size: 16px; min-height: 44px; }
-}
 .trainer-conversation-bar {
   display: flex;
   flex: none;
@@ -530,6 +522,73 @@
 .trainer-conversation-hint {
   color: var(--muted);
   font-size: 12px;
+}
+
+.trainer-style-bar {
+  display: grid;
+  flex: none;
+  gap: 5px;
+  width: min(100%, 680px);
+  padding: 7px 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.trainer-style-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f1f5f9;
+}
+
+.trainer-style-option {
+  min-width: 0;
+  min-height: 28px;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #475569;
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.trainer-style-option:hover {
+  color: var(--workspace-text);
+}
+
+.trainer-style-option:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.trainer-style-option[aria-checked="true"] {
+  border-color: #c7d2fe;
+  background: var(--surface);
+  color: var(--accent-hover);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 8%);
+}
+
+.trainer-style-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.trainer-style-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 15.5px;
+  overflow-wrap: anywhere;
 }
 
 .trainer-new-dialog--active {
@@ -590,6 +649,9 @@
 @container (max-width: 440px) {
   .trainer { padding: 8px 8px 10px; }
   .trainer-conversation-bar { padding: 6px 2px; font-size: 12px; }
+  .trainer-style-bar { padding: 6px 2px 7px; gap: 4px; }
+  .trainer-style-option { padding: 3px 4px; font-size: 11.5px; }
+  .trainer-style-hint { font-size: 11px; line-height: 15px; }
   .trainer-messages { gap: 10px; margin-bottom: 8px; padding: 2px 2px 0; }
   .trainer-avatar { display: none; }
   .trainer-message { gap: 6px; }
@@ -600,4 +662,25 @@
   .trainer-proposal-preview { max-height: 140px; overflow-y: auto; overscroll-behavior: contain; padding: 7px 8px; }
   .trainer-proposal-actions { gap: 6px; }
   .trainer-composer { min-height: 42px; padding: 6px 10px; gap: 6px; }
+}
+
+@media (pointer: coarse) {
+  .trainer-dismiss, .trainer-material-select, .trainer-overview-btn, .trainer-rebuild-btn, .trainer-style-option { min-height: 44px; height: auto; }
+}
+
+@media (max-width: 760px) and (pointer: coarse) {
+  .trainer-material-select, .trainer-rationale-field input { font-size: 16px; min-height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trainer-style-option,
+  .trainer-overview-btn,
+  .trainer-rebuild-btn,
+  .trainer-dismiss,
+  .trainer-copy-citation-btn,
+  .trainer-stale-banner,
+  .trainer-error-banner,
+  .trainer-proposal {
+    transition: none;
+  }
 }

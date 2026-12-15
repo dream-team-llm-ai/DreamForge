@@ -1,4 +1,4 @@
-"""Тонкий state-machine loop ИИ-агента (AgentRunner) с бюджетом до 3 вызовов модели."""
+"""State-machine loop ИИ-агента (AgentRunner) с бюджетом до 4 вызовов и 2 repair."""
 
 from __future__ import annotations
 
@@ -36,10 +36,18 @@ from app.llm.prompts import (
 )
 from app.schemas.dialog import AIEnvelope
 
-__all__ = ["MAX_MODEL_REQUESTS", "MIN_NEXT_CALL_REMAINING_S", "AgentRunner"]
+__all__ = [
+    "MAX_JSON_REPAIR_ATTEMPTS",
+    "MAX_MODEL_REQUESTS",
+    "MIN_NEXT_CALL_REMAINING_S",
+    "MIN_REPAIR_REMAINING_S",
+    "AgentRunner",
+]
 
-MAX_MODEL_REQUESTS: Final[int] = 3
+MAX_MODEL_REQUESTS: Final[int] = 4
+MAX_JSON_REPAIR_ATTEMPTS: Final[int] = 2
 MIN_NEXT_CALL_REMAINING_S: Final[float] = 20.0
+MIN_REPAIR_REMAINING_S: Final[float] = 10.0
 
 _STATIC_SECURITY_REPAIR_HINT: Final[str] = (
     "Удали из ответа любые внутренние технические идентификаторы и верни ровно один валидный "
@@ -130,7 +138,7 @@ def _first_question_only(text: str) -> str:
 
 def _normalize_smarter_ladder_envelope(envelope: AIEnvelope, request: LLMRequest) -> AIEnvelope:
     """На Ступенях 1–3 SMARTER ограничивает ответ без draft ровно одним уточняющим вопросом."""
-    if request.mode != "smarter" or envelope.draft is not None:
+    if request.mode != "smarter" or request.style == "autonomous" or envelope.draft is not None:
         return envelope
     if _SMARTER_READY_DRAFT_RE.search(request.user_message):
         return envelope
@@ -261,13 +269,26 @@ def _draft_violation(
         if active_field and draft.scope == "field" and draft.target_field != active_field:
             return "DRAFT_TARGET_FIELD_MISMATCH"
         return None
-    if request.mode == "general" or skip_required:
+    if request.mode == "general" or skip_required or request.style == "consultant":
         return None
 
     conducted_needed = _requested_conducted_codes(request)
     has_loaded_needed = bool(ctx.read_source_slices) and (
         not conducted_needed or all(code in ctx.read_source_slices for code in conducted_needed)
     )
+    if request.style == "autonomous":
+        if (
+            (request.mode == "research_analysis" or bool(request.requested_material_ids))
+            and conducted_needed
+            and not materials_tool_called
+            and not ctx.read_source_slices
+        ):
+            return "MATERIALS_READ_REQUIRED"
+        if not _NO_DRAFT_REQUEST.search(request.user_message) and not _NO_DRAFT_REASON.search(
+            envelope.reply
+        ):
+            return "DRAFT_REQUIRED"
+        return None
     if (
         request.mode == "research_analysis" or bool(request.requested_material_ids)
     ) and _FALSE_UNREAD_CLAIM.search(envelope.reply):
@@ -392,12 +413,22 @@ def _draft_violation(
     return None
 
 
+def _append_final_repair_hint(message: str, repair_attempt: int) -> str:
+    if repair_attempt >= 2:
+        return (
+            f"{message} Последняя попытка: верни максимально короткий валидный JSON-объект "
+            "AIEnvelope без лишнего текста."
+        )
+    return message
+
+
 def _build_safe_repair_message(
     error: AppError,
     ctx: ToolContext,
     active_field: str | None,
     *,
     conducted_codes_to_read: list[str] | None = None,
+    repair_attempt: int = 1,
 ) -> str:
     """Формирует безопасную подсказку на шаг repair без утечки сырых текстов и секретов."""
     if isinstance(error, EvidenceQuoteMismatch):
@@ -416,32 +447,34 @@ def _build_safe_repair_message(
                 )
                 for code, text in snippets
             )
-            return (
+            return _append_final_repair_hint(
                 "Для evidence_quotes скопируй из текста нужного source_id короткую непрерывную "
                 "фразу дословно. Сохрани буквы, регистр, кавычки и тире. Не добавляй многоточие, "
                 "пунктуацию или другие слова. Проверь каждую цитату по её источнику. "
                 "Верни полный JSON-объект AIEnvelope с непустой строкой reply, "
-                "исправленной evidence_quotes и запрошенным draft.\n"
-                f"{examples}"
+                f"исправленной evidence_quotes и запрошенным draft.\n{examples}",
+                repair_attempt,
             )
     reason = error.details.get("reason") if error.details else None
     violations_list = error.details.get("violations") if isinstance(error.details, dict) else None
     if conducted_codes_to_read:
         codes_json = json.dumps(conducted_codes_to_read, ensure_ascii=False)
-        return (
+        return _append_final_repair_hint(
             f"Запрошенные проведённые материалы уже доступны в каталоге проекта ({codes_json}). "
             f"Сначала вызови инструмент get_materials(source_ids={codes_json}) в текущем ходе, "
             "дождись текста и затем верни один валидный JSON-объект AIEnvelope с дословной "
             "цитатой в evidence_quotes и применимым draft (либо при отсутствии новых фактов "
-            "явно напиши в reply, что вывод по этому источнику уже сохранён)."
+            "явно напиши в reply, что вывод по этому источнику уже сохранён).",
+            repair_attempt,
         )
     if reason == "list_diff_guard":
-        return (
+        return _append_final_repair_hint(
             "Черновик нарушил сохранность уже сохранённого списка в current_artifact. "
             "Обязательно сохрани все существующие элементы и их точные id из current_artifact "
             "в исходном порядке (не удаляй и не меняй больше одного существующего элемента), "
             "а новые пункты добавь в конец с новым уникальным id. "
-            "Верни полный JSON-объект AIEnvelope с непустым reply, дословными цитатами и draft."
+            "Верни полный JSON-объект AIEnvelope с непустым reply, дословными цитатами и draft.",
+            repair_attempt,
         )
     if reason == "draft_post_validation" or (active_field and reason == "invalid_patch_keys"):
         target = (
@@ -472,22 +505,24 @@ def _build_safe_repair_message(
             if ctx.mode == "smarter"
             else ""
         )
-        return (
+        return _append_final_repair_hint(
             "Верни полный JSON-объект AIEnvelope: сохрани непустую строку reply (1–2 предложения) "
             "и обязательно добавь применимый объект draft с непустыми summary и patch. "
             f"{target}"
             "Сохрани коды и дословные цитаты уже использованных источников."
             f"{loaded_hint}"
-            f"{smarter_hint}"
+            f"{smarter_hint}",
+            repair_attempt,
         )
     if violations_list and "MATERIALS_READ_REQUIRED" in violations_list:
-        return (
+        return _append_final_repair_hint(
             "Верни полный JSON-объект AIEnvelope на основе загруженных материалов, "
-            "не утверждая, что доступный материал не удалось прочитать."
+            "не утверждая, что доступный материал не удалось прочитать.",
+            repair_attempt,
         )
     if error.code == "LLM_INVALID_JSON" and isinstance(error.details, dict):
         if error.details.get("reason") == "output_security_violation":
-            return _STATIC_SECURITY_REPAIR_HINT
+            return _append_final_repair_hint(_STATIC_SECURITY_REPAIR_HINT, repair_attempt)
         violations = error.details.get("violations")
         errors = error.details.get("errors")
         summary_parts: list[str] = []
@@ -523,35 +558,39 @@ def _build_safe_repair_message(
                     'Если возвращаешь "draft", обязательно заполни все обязательные поля, '
                     'включая непустой объект "patch"; если изменений нет, верни "draft": null. '
                 )
-        return (
+        return _append_final_repair_hint(
             f"Предыдущий ответ нарушил формат JSON-конверта или проверку цитат{details_text}. "
             f"{reply_hint}"
             f"{draft_hint}"
             "Верни строго один валидный JSON-объект AIEnvelope с дословными цитатами "
-            "из уже прочитанных фрагментов и без лишнего текста."
+            "из уже прочитанных фрагментов и без лишнего текста.",
+            repair_attempt,
         )
 
     if error.code == "SOURCE_NOT_IN_PROJECT":
         if not ctx.read_source_codes:
             if ctx.mode == "general":
-                return (
+                return _append_final_repair_hint(
                     'Верни полный JSON-объект AIEnvelope с "draft": null, '
                     '"cited_source_ids": [] и "evidence_quotes": []. '
                     "Опирайся на факты текущего запроса и результаты инструментов текущего хода. "
-                    "Не указывай коды непрочитанных материалов и внутренние ключи модулей."
+                    "Не указывай коды непрочитанных материалов и внутренние ключи модулей.",
+                    repair_attempt,
                 )
-            return (
+            return _append_final_repair_hint(
                 'Верни полный JSON-объект AIEnvelope с "cited_source_ids": [] '
                 'и "evidence_quotes": []. '
                 "Опирайся на факты текущего запроса и результаты инструментов текущего хода. "
-                "Сохрани запрошенный draft и непустой reply."
+                "Сохрани запрошенный draft и непустой reply.",
+                repair_attempt,
             )
-        return (
+        return _append_final_repair_hint(
             "Ты сослался на непрочитанный материал. Убери неподтверждённые source_id и цитаты "
-            "или используй только коды из уже загруженных фрагментов, вернув валидный JSON."
+            "или используй только коды из уже загруженных фрагментов, вернув валидный JSON.",
+            repair_attempt,
         )
 
-    return _STATIC_SECURITY_REPAIR_HINT
+    return _append_final_repair_hint(_STATIC_SECURITY_REPAIR_HINT, repair_attempt)
 
 
 def _safe_assistant_tool_call_arguments(raw_args: dict[str, Any] | str) -> dict[str, Any]:
@@ -631,6 +670,7 @@ class AgentRunner:
         await self._gateway.prepare_auth(deadline=deadline)
 
         requests_used = 0
+        repair_attempts_used = 0
         desired_fc: FunctionCallMode = "auto" if functions else "none"
         functions_state_ids: list[str] = []
         pending_repair_error: AppError | None = None
@@ -639,7 +679,12 @@ class AgentRunner:
 
         while True:
             logical_step_index = requests_used
-            min_remaining_s = 0.0 if logical_step_index == 0 else MIN_NEXT_CALL_REMAINING_S
+            is_repair_step = desired_fc == "none" and pending_repair_error is not None
+            step_min_remaining_s = (
+                0.0
+                if logical_step_index == 0
+                else (MIN_REPAIR_REMAINING_S if is_repair_step else MIN_NEXT_CALL_REMAINING_S)
+            )
 
             chat_request = ChatCompletionRequest(
                 messages=messages,
@@ -656,6 +701,7 @@ class AgentRunner:
                 is_auth_retry: bool,
                 *,
                 step_idx: int = logical_step_index,
+                step_min_s: float = step_min_remaining_s,
             ) -> None:
                 nonlocal messages, requests_used
                 remaining = deadline - loop.time()
@@ -671,10 +717,10 @@ class AgentRunner:
                     req.function_call = "none"
                     if response_format_none is not None:
                         req.response_format = response_format_none
-                # (в) 2-й и 3-й логические шаги строго требуют >= 20 с
-                if step_idx >= 1 and remaining < MIN_NEXT_CALL_REMAINING_S:
+                # (в) Следующие шаги требуют >= 20 с (для чистого repair достаточно >= 10 с)
+                if step_idx >= 1 and remaining < step_min_s:
                     raise InsufficientRemainingTimeError()
-                # (г) Бюджет входного контекста <= 16 000 симв. до списания S1
+                # (г) Бюджет входного контекста до списания S1
                 budget_res = enforce_input_budget(
                     req,
                     requested_material_ids=llm_request.requested_material_ids,
@@ -693,7 +739,7 @@ class AgentRunner:
                 response: ChatCompletionResponse = await self._gateway.call_model(
                     chat_request,
                     deadline=deadline,
-                    min_remaining_s=min_remaining_s,
+                    min_remaining_s=step_min_remaining_s,
                     telemetry=resolved_telemetry,
                     accept_meta=accept_meta,
                     before_physical_send=_before_physical_send,
@@ -831,16 +877,21 @@ class AgentRunner:
                         status_code=502,
                         details={"reason": "length_limit", "violations": ["MAX_TOKENS_REACHED"]},
                     )
-                    if requests_used >= MAX_MODEL_REQUESTS:
+                    if (
+                        requests_used >= MAX_MODEL_REQUESTS
+                        or repair_attempts_used >= MAX_JSON_REPAIR_ATTEMPTS
+                    ):
                         raise length_err
+                    repair_attempts_used += 1
                     pending_repair_error = length_err
                     resolved_telemetry.repair_triggered = True
                     messages.append(
                         {
                             "role": "user",
-                            "content": (
+                            "content": _append_final_repair_hint(
                                 "Твой ответ был оборван по длине. Сформируй более краткий "
-                                "завершённый JSON-объект по контракту AIEnvelope."
+                                "завершённый JSON-объект по контракту AIEnvelope.",
+                                repair_attempts_used,
                             ),
                         }
                     )
@@ -850,11 +901,32 @@ class AgentRunner:
             else:
                 # Ветка фактически отправленного function_call == "none"
                 if response.finish_reason == "error":
-                    raise AppError(
+                    provider_err = AppError(
                         code="LLM_PROVIDER_ERROR",
                         message="Провайдер модели вернул ошибку на шаге синтеза",
                         status_code=502,
                     )
+                    if (
+                        requests_used >= MAX_MODEL_REQUESTS
+                        or repair_attempts_used >= MAX_JSON_REPAIR_ATTEMPTS
+                    ):
+                        raise provider_err
+                    repair_attempts_used += 1
+                    pending_repair_error = provider_err
+                    resolved_telemetry.repair_triggered = True
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": _append_final_repair_hint(
+                                "Предыдущий шаг синтеза завершился временной ошибкой провайдера. "
+                                "Повтори и верни строго один короткий валидный JSON-объект "
+                                "AIEnvelope без вызова инструментов.",
+                                repair_attempts_used,
+                            ),
+                        }
+                    )
+                    desired_fc = "none"
+                    continue
 
                 if response.finish_reason in {"function_call", "length"} or response.text is None:
                     none_err = AppError(
@@ -866,16 +938,21 @@ class AgentRunner:
                             "violations": [f"FINISH_{response.finish_reason.upper()}"],
                         },
                     )
-                    if requests_used >= MAX_MODEL_REQUESTS:
+                    if (
+                        requests_used >= MAX_MODEL_REQUESTS
+                        or repair_attempts_used >= MAX_JSON_REPAIR_ATTEMPTS
+                    ):
                         raise none_err
+                    repair_attempts_used += 1
                     pending_repair_error = none_err
                     resolved_telemetry.repair_triggered = True
                     messages.append(
                         {
                             "role": "user",
-                            "content": (
+                            "content": _append_final_repair_hint(
                                 "Вызов инструментов на этом шаге запрещён. "
-                                "Верни ровно один краткий валидный JSON-объект AIEnvelope."
+                                "Верни ровно один краткий валидный JSON-объект AIEnvelope.",
+                                repair_attempts_used,
                             ),
                         }
                     )
@@ -897,6 +974,8 @@ class AgentRunner:
                     functions_state_ids=functions_state_ids,
                     untrusted_urls=untrusted_urls,
                 )
+                if llm_request.style == "consultant" and envelope.draft is not None:
+                    envelope = envelope.model_copy(update={"draft": None})
                 envelope = _normalize_smarter_ladder_envelope(envelope, llm_request)
                 violation = _draft_violation(
                     envelope,
@@ -914,8 +993,13 @@ class AgentRunner:
                     )
                 break
             except AppError as val_err:
-                if val_err.code == "LLM_REFUSED" or requests_used >= MAX_MODEL_REQUESTS:
+                if (
+                    val_err.code == "LLM_REFUSED"
+                    or requests_used >= MAX_MODEL_REQUESTS
+                    or repair_attempts_used >= MAX_JSON_REPAIR_ATTEMPTS
+                ):
                     raise
+                repair_attempts_used += 1
                 pending_repair_error = val_err
                 resolved_telemetry.repair_triggered = True
                 val_details = val_err.details if isinstance(val_err.details, dict) else {}
@@ -969,6 +1053,8 @@ class AgentRunner:
                     previous_content = "[черновик нарушил сохранность списка]"
                 elif val_err.code == "SOURCE_NOT_IN_PROJECT":
                     previous_content = "[ответ сослался на непрочитанные материалы]"
+                elif len(previous_content) > 1200:
+                    previous_content = f"{previous_content[:1200]}…[сокращено]"
                 messages.append({"role": "assistant", "content": previous_content})
                 messages.append(
                     {
@@ -978,6 +1064,7 @@ class AgentRunner:
                             ctx,
                             llm_request.active_field,
                             conducted_codes_to_read=codes_for_tool_retry or None,
+                            repair_attempt=repair_attempts_used,
                         ),
                     }
                 )

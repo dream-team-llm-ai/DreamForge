@@ -279,3 +279,9 @@
     min-height: 44px;
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .projects-demo-btn {
+    transition: none;
+  }
+}

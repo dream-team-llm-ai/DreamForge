@@ -839,3 +839,17 @@
     border-bottom: 0;
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .sprints-primary-btn,
+  .sprints-secondary-btn,
+  .sprints-ghost-btn,
+  .sprints-progress-fill,
+  .sprints-remove-btn,
+  .sprints-notice,
+  .sprints-picker,
+  .sprints-done-banner {
+    animation: none;
+    transition: none;
+  }
+}

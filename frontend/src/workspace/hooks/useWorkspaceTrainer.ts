@@ -19,6 +19,7 @@ import type {
   FirstMessageRequest,
   SendMessageRequest,
   TrainerMode,
+  TrainerStyle,
 } from '../../api/types'
 
 const ARTIFACT_MODULES: ReadonlySet<string> = new Set<ArtifactModule>([
@@ -129,6 +130,18 @@ export function buildRebuildDraftPrompt(draft: DraftOut, fieldLabel?: string | n
   return `Пересобери черновик для раздела «${sectionLabel}»${fieldPart} с учётом последней сохранённой версии.`
 }
 
+/** Временно переопределяет стиль тренера при пересборке черновика из режима «Консультант». */
+export function resolveRebuildStyleOverride(
+  draftItem: Pick<DraftOut, 'artifact_type' | 'scope'>,
+  trainerStyle: TrainerStyle,
+): { style?: TrainerStyle; statusNotice?: string } {
+  if (trainerStyle !== 'consultant') return {}
+  return {
+    style: draftItem.artifact_type === 'canvas' && draftItem.scope === 'full' ? 'autonomous' : 'coach',
+    statusNotice: 'Для пересборки черновика временно используется режим с черновиками (ваш режим «Консультант» сохранён)…',
+  }
+}
+
 type EnqueueFn = <T>(key: string, save: () => Promise<T>) => Promise<T>
 
 export function trainerTurnPayload(
@@ -140,12 +153,19 @@ export function trainerTurnPayload(
   materialIds: string[],
   quickReplySourceIds?: string[],
   useOriginalSources = false,
+  style?: TrainerStyle,
 ) {
   const targetId = mode === 'sprint' || mode === 'team_review' ? targets[mode] : null
   const sourceIds = useOriginalSources ? (quickReplySourceIds ?? []).slice(0, 20)
     : materialIds.length ? [...materialIds] : (quickReplySourceIds ?? []).slice(0, 20)
-  const payload = { content, mode, active_field: activeField, target_id: targetId, material_ids: sourceIds }
-  const key = JSON.stringify([dialogId, content, mode, activeField, targetId, sourceIds])
+  const payload = style
+    ? { content, mode, style, active_field: activeField, target_id: targetId, material_ids: sourceIds }
+    : { content, mode, active_field: activeField, target_id: targetId, material_ids: sourceIds }
+  const key = JSON.stringify(
+    style
+      ? [dialogId, content, mode, activeField, targetId, sourceIds, style]
+      : [dialogId, content, mode, activeField, targetId, sourceIds],
+  )
   return { payload, key }
 }
 
@@ -220,6 +240,7 @@ export function useWorkspaceTrainer(params: {
   scope: StageId | undefined
   dialogScope: StageId | 'general'
   trainerMode: TrainerMode
+  trainerStyle: TrainerStyle
   activeField: string | null
   targetSprintId: string | null
   targetReviewId: string | null
@@ -246,6 +267,7 @@ export function useWorkspaceTrainer(params: {
     scope,
     dialogScope,
     trainerMode,
+    trainerStyle,
     activeField,
     targetSprintId,
     targetReviewId,
@@ -269,7 +291,7 @@ export function useWorkspaceTrainer(params: {
     initialActiveDialog ? { [initialActiveDialog.id]: dialogDetailToView(initialActiveDialog) } : {},
   )
   const persistedDialogIdsRef = useRef(new Set(initialDialogs.map(dialog => dialog.id)))
-  const pendingNewDialogIdRef = useRef<string | null>(null)
+  const pendingNewDialogIdRef = useRef(new Map<StageId | 'general', string>())
   const lastFailedDraftRef = useRef('')
   const [activeDialogs, setActiveDialogs] = useState<DialogSelection>(initialActiveDialogs)
   const [draft, setDraft] = useState(params.initialDraft ?? '')
@@ -375,7 +397,7 @@ export function useWorkspaceTrainer(params: {
         sendLock.current = false
         setPendingDialog(undefined)
       }
-      pendingNewDialogIdRef.current = null
+      pendingNewDialogIdRef.current.delete(dialogScope)
       lastFailedDraftRef.current = ''
       setActiveDialogs(current => ({ ...current, [dialogScope]: id ?? null }))
       setDraft('')
@@ -402,21 +424,49 @@ export function useWorkspaceTrainer(params: {
       _topic?: PromptId,
       quickReplySourceIds?: string[],
       useOriginalSources = false,
-      override?: { mode?: TrainerMode; activeField?: string | null; targetId?: string | null },
+      override?: {
+        mode?: TrainerMode
+        activeField?: string | null
+        targetId?: string | null
+        style?: TrainerStyle
+        statusNotice?: string
+      },
     ) => {
       const content = text.trim()
       const effectiveMode = override?.mode ?? trainerMode
+      const effectiveStyle = override?.style ?? trainerStyle
       const effectiveActiveField = override?.activeField !== undefined ? override.activeField : activeField
       const hasTooManyMaterials = !useOriginalSources && quickReplySourceIds === undefined && materialIds.length > 20
       if (sendLock.current || content.length < 1 || content.length > 4000 || hasTooManyMaterials) return
       if (!override && !useOriginalSources && quickReplySourceIds === undefined && content === draft.trim() && draftMode !== trainerMode) return
 
+      const effectiveDialogScope = override?.mode
+        ? dialogModuleToScope(override.mode === 'general' ? null : override.mode)
+        : dialogScope
+      const effectiveSavedSelection = override?.mode && override.mode !== trainerMode
+        ? activeDialogs[effectiveDialogScope]
+        : savedSelection
+      const effectiveDialogSummary = override?.mode && override.mode !== trainerMode
+        ? (effectiveSavedSelection === null
+            ? undefined
+            : dialogs.find(dialog => dialog.id === effectiveSavedSelection) ??
+              dialogs.find(dialog => dialog.module_type === (override.mode === 'general' ? null : override.mode)))
+        : trainerDialogSummary
+
       const isFirst =
-        !trainerDialogSummary || !persistedDialogIdsRef.current.has(trainerDialogSummary.id)
-      const targetDialogId =
-        !isFirst && trainerDialogSummary
-          ? trainerDialogSummary.id
-          : (pendingNewDialogIdRef.current ??= crypto.randomUUID())
+        !effectiveDialogSummary || !persistedDialogIdsRef.current.has(effectiveDialogSummary.id)
+      let targetDialogId: string
+      if (!isFirst && effectiveDialogSummary) {
+        targetDialogId = effectiveDialogSummary.id
+      } else {
+        const existingPendingId = pendingNewDialogIdRef.current.get(effectiveDialogScope)
+        if (existingPendingId) {
+          targetDialogId = existingPendingId
+        } else {
+          targetDialogId = crypto.randomUUID()
+          pendingNewDialogIdRef.current.set(effectiveDialogScope, targetDialogId)
+        }
+      }
 
       const { payload: context, key } = trainerTurnPayload(
         targetDialogId, content, effectiveMode, effectiveActiveField,
@@ -424,7 +474,7 @@ export function useWorkspaceTrainer(params: {
           sprint: override?.targetId !== undefined ? override.targetId : targetSprintId,
           team_review: override?.targetId !== undefined ? override.targetId : targetReviewId,
         },
-        materialIds, quickReplySourceIds, useOriginalSources,
+        materialIds, quickReplySourceIds, useOriginalSources, effectiveStyle,
       )
       const sentMaterialIds = context.material_ids
       if (!override && (!draft.trim() || quickReplySourceIds !== undefined)) changeDraft(text)
@@ -466,7 +516,7 @@ export function useWorkspaceTrainer(params: {
           id: targetDialogId,
           title: content.slice(0, 80),
           scope,
-          module_type: trainerMode === 'general' ? null : trainerMode,
+          module_type: effectiveMode === 'general' ? null : effectiveMode,
           messages: [],
         }
         return {
@@ -487,7 +537,7 @@ export function useWorkspaceTrainer(params: {
       setPendingDialog(targetDialogId)
       setChatError('')
       setSendError(undefined)
-      setChatStatusNotice('')
+      setChatStatusNotice(override?.statusNotice ?? '')
 
       let resetFailedFirst = false
       try {
@@ -518,7 +568,9 @@ export function useWorkspaceTrainer(params: {
         else pendingClientMessageIdRef.current.delete(key)
         setDialogCache(current => ({ ...current, [detail.id]: mergeDialogDetail(detail, current[detail.id]) }))
         persistedDialogIdsRef.current.add(detail.id)
-        if (pendingNewDialogIdRef.current === targetDialogId) pendingNewDialogIdRef.current = null
+        if (pendingNewDialogIdRef.current.get(effectiveDialogScope) === targetDialogId) {
+          pendingNewDialogIdRef.current.delete(effectiveDialogScope)
+        }
 
         const nowIso = new Date().toISOString()
         setDialogs(current => {
@@ -545,15 +597,15 @@ export function useWorkspaceTrainer(params: {
 
         setActiveDialogs(previous => {
           const resolvedScope = dialogModuleToScope(detail.module_type)
-          if (resolvedScope === dialogScope) {
-            return previous[dialogScope] === savedSelection
-              ? { ...previous, [dialogScope]: detail.id }
+          if (resolvedScope === effectiveDialogScope) {
+            return previous[effectiveDialogScope] === effectiveSavedSelection
+              ? { ...previous, [effectiveDialogScope]: detail.id }
               : previous
           }
           return { ...previous, [resolvedScope]: detail.id }
         })
         if (matchingTurn.run_status === 'failed') {
-          setSendError({ mode: trainerMode, details: 'Предыдущий ход завершился ошибкой.' })
+          setSendError({ mode: effectiveMode, details: 'Предыдущий ход завершился ошибкой.' })
           return
         }
         if (!override) {
@@ -577,7 +629,7 @@ export function useWorkspaceTrainer(params: {
           resetFailedFirst = true
         }
         setSendError({
-          mode: trainerMode,
+          mode: effectiveMode,
           details: error instanceof ApiError && error.code === 'LLM_CONTEXT_TOO_LARGE'
             ? 'Контекст слишком велик для модели. Уменьшите текст сообщения или открепите часть материалов.'
             : errorMessage(error, 'Не удалось получить ответ. Отправьте сообщение ещё раз.'),
@@ -596,8 +648,8 @@ export function useWorkspaceTrainer(params: {
             return { ...current, [targetDialogId]: { ...existing, messages: remaining } }
           })
           if (resetFailedFirst) {
-            if (pendingNewDialogIdRef.current === targetDialogId) {
-              pendingNewDialogIdRef.current = null
+            if (pendingNewDialogIdRef.current.get(effectiveDialogScope) === targetDialogId) {
+              pendingNewDialogIdRef.current.delete(effectiveDialogScope)
             }
             pendingClientMessageIdRef.current.delete(key)
           }
@@ -612,10 +664,12 @@ export function useWorkspaceTrainer(params: {
       }
     },
     [
+      activeDialogs,
       activeField,
       authorName,
       changeDraft,
       dialogScope,
+      dialogs,
       draft,
       draftMode,
       enqueue,
@@ -628,6 +682,7 @@ export function useWorkspaceTrainer(params: {
       targetReviewId,
       trainerDialogSummary,
       trainerMode,
+      trainerStyle,
     ],
   )
 
@@ -635,7 +690,6 @@ export function useWorkspaceTrainer(params: {
     async (dialogId: string): Promise<void> => {
       if (sendingDialogRef.current === dialogId) return
       const generation = invalidateDialog(dialogId)
-      let resetFailedFirst = false
       try {
         const fresh = await trainerApi.getDialog(projectId, dialogId, unmountAbortRef.current?.signal)
         if (!mountedRef.current || cacheGeneration.current.get(dialogId) !== generation) return
@@ -660,7 +714,6 @@ export function useWorkspaceTrainer(params: {
       setApplyingModules(new Set(moduleLocks.current))
       setDraftErrors(current => ({ ...current, [draftItem.id]: '' }))
 
-      let resetFailedFirst = false
       try {
         if (draftItem.target_kind === 'sprint') await flushSprints()
         else if (draftItem.target_kind === 'team_review') await flushReviews()
@@ -740,7 +793,6 @@ export function useWorkspaceTrainer(params: {
       setApplyingModules(new Set(moduleLocks.current))
       setDraftErrors(current => ({ ...current, [draftItem.id]: '' }))
 
-      let resetFailedFirst = false
       try {
         await trainerApi.dismissDraft(projectId, draftItem.id)
         invalidateDialog(dialogId)
@@ -781,6 +833,7 @@ export function useWorkspaceTrainer(params: {
       const fieldLabel = targetField ? (PATCH_FIELD_LABELS[targetField] ?? targetField) : null
       const prompt = buildRebuildDraftPrompt(draftItem, fieldLabel)
       const hasCitedSources = Boolean(draftItem.cited_source_ids?.length)
+      const rebuildStyleOverride = resolveRebuildStyleOverride(draftItem, trainerStyle)
       await send(
         prompt,
         undefined,
@@ -790,10 +843,11 @@ export function useWorkspaceTrainer(params: {
           mode: draftItem.artifact_type,
           activeField: targetField,
           targetId: draftItem.target_id,
+          ...rebuildStyleOverride,
         },
       )
     },
-    [send],
+    [send, trainerStyle],
   )
 
   return {

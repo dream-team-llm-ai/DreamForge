@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
-from app.schemas.dialog import AIEnvelope, TrainerMode
+from app.schemas.dialog import AIEnvelope, TrainerMode, TrainerStyle
 
 FunctionCallMode = Literal["auto", "none"]
 FinishReason = Literal["stop", "function_call", "length", "blacklist", "error"]
@@ -22,7 +22,7 @@ class ChatCompletionRequest:
     session_id: str
     function_call: FunctionCallMode = "auto"
     functions: list[dict[str, Any]] = field(default_factory=list)
-    max_tokens: int = 1500
+    max_tokens: int = 2200
     response_format: dict[str, Any] | None = None
     model: str | None = None
     temperature: float | None = None
@@ -152,3 +152,4 @@ class LLMRequest:
     project_description: str = ""
     onboarding: dict[str, Any] = field(default_factory=dict)
     smarter_consecutive_turns: int | None = None
+    style: TrainerStyle = "coach"

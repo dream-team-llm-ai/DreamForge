@@ -14,6 +14,7 @@ import type {
   SendMessageRequest,
   SendMessageResponse,
   TrainerMode,
+  TrainerStyle,
 } from './types'
 
 export type DraftOperation = 'applying' | 'dismissing'
@@ -239,6 +240,7 @@ function toSendMessagePayload(payload: SendMessageRequest | FirstMessageRequest)
     client_message_id: payload.client_message_id,
     content: payload.content,
     mode: payload.mode,
+    style: (payload.style ?? 'coach') as TrainerStyle,
     active_field: payload.active_field ?? null,
     target_id: payload.target_id ?? null,
     material_ids: payload.material_ids ?? null,
