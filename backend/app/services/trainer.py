@@ -36,6 +36,7 @@ from app.schemas.dialog import (
     SendMessageRequest,
     SendMessageResponse,
     TrainerMode,
+    TrainerStyle,
     UserMessageOut,
 )
 from app.schemas.project import ArtifactSnapshot, build_related_artifacts_summary
@@ -473,10 +474,12 @@ def _assert_same_client_payload(
     norm_active_field: str | None,
     norm_target_id: str | None,
     norm_material_ids: list[str],
+    norm_style: TrainerStyle = "coach",
 ) -> None:
     meta = existing_user_msg.meta_json or {}
     existing_active = meta.get("active_field")
     existing_target = meta.get("target_id")
+    existing_style = meta.get("style") or "coach"
     existing_materials = sorted(
         {
             str(code).strip().upper()
@@ -490,6 +493,7 @@ def _assert_same_client_payload(
         or existing_active != norm_active_field
         or existing_target != norm_target_id
         or existing_materials != norm_material_ids
+        or existing_style != norm_style
     ):
         raise AppError(
             code="CLIENT_MESSAGE_ID_CONFLICT",
@@ -877,6 +881,7 @@ async def _inspect_client_turn(
     norm_target_id: str | None,
     norm_material_ids: list[str],
     stale_run_seconds: int,
+    norm_style: TrainerStyle = "coach",
 ) -> _TurnLookupResult:
     """Проверяет конфликт client_message_id, готовый ответ, активный запуск или retryable-ход."""
     existing_msg = await session.scalar(
@@ -896,6 +901,7 @@ async def _inspect_client_turn(
         norm_active_field,
         norm_target_id,
         norm_material_ids,
+        norm_style=norm_style,
     )
     cached = await _load_existing_turn_response(session, existing_msg)
     if cached is not None:
@@ -1015,6 +1021,7 @@ async def _execute_turn(
                     norm_target_id=norm_target_id,
                     norm_material_ids=norm_material_ids,
                     stale_run_seconds=settings.stale_run_seconds,
+                    norm_style=payload.style,
                 )
                 if lookup.status == "completed" and lookup.response is not None:
                     return lookup.response
@@ -1037,6 +1044,7 @@ async def _execute_turn(
                         norm_target_id=norm_target_id,
                         norm_material_ids=norm_material_ids,
                         stale_run_seconds=settings.stale_run_seconds,
+                        norm_style=payload.style,
                     )
                     if lookup.status == "completed" and lookup.response is not None:
                         return lookup.response
@@ -1134,6 +1142,7 @@ async def _execute_turn(
                             norm_target_id=norm_target_id,
                             norm_material_ids=norm_material_ids,
                             stale_run_seconds=settings.stale_run_seconds,
+                            norm_style=payload.style,
                         )
                         if rechecked.status == "completed" and rechecked.response is not None:
                             return rechecked.response
@@ -1243,6 +1252,7 @@ async def _execute_locked_turn(
                     norm_active_field,
                     norm_target_id,
                     norm_material_ids,
+                    norm_style=payload.style,
                 )
                 cached_response = await _load_existing_turn_response(
                     session,
@@ -1298,6 +1308,7 @@ async def _execute_locked_turn(
                             "active_field": norm_active_field,
                             "target_id": norm_target_id,
                             "material_ids": norm_material_ids,
+                            "style": payload.style,
                         },
                         client_message_id=payload.client_message_id,
                     )
@@ -1485,6 +1496,7 @@ async def _execute_locked_turn(
                     project_description=project.description,
                     onboarding=copy.deepcopy(project.onboarding_json),
                     smarter_consecutive_turns=smarter_turns,
+                    style=payload.style,
                 )
     except asyncio.CancelledError:
         await _abort_turn(

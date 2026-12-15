@@ -250,6 +250,7 @@ export interface WorkspaceState {
   maximized_panel_id: string | null
   sidebar_collapsed: boolean
   active_dialog_id: string | null
+  trainer_style?: TrainerStyle
   trainer_draft?: string | null
   trainer_draft_mode?: TrainerMode | null
   material_draft?: { draft: MaterialDraftState; initial: MaterialDraftState | null } | null
@@ -778,6 +779,8 @@ export type TrainerMode =
   | 'sprint'
   | 'team_review'
 
+export type TrainerStyle = 'autonomous' | 'coach' | 'consultant'
+
 export type DraftArtifactType = Exclude<TrainerMode, 'general'>
 export type DialogModule = DraftArtifactType
 export type DraftTargetKind = 'artifact' | 'backlog' | 'sprint' | 'team_review'
@@ -832,6 +835,7 @@ export interface SendMessageRequest {
   client_message_id: string
   content: string
   mode: TrainerMode
+  style?: TrainerStyle
   active_field?: string | null
   target_id?: string | null
   material_ids?: string[] | null

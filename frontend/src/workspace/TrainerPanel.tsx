@@ -169,12 +169,14 @@ export function TrainerPanel() {
           busy={Boolean(pendingDialog)}
           statusNotice={chatStatusNotice}
           mode={trainerMode}
+          style={state.trainerStyle}
           activeField={state.activeField}
           reviewTargetId={state.trainerReviewTargetId}
           reviews={state.teamReviews}
           needsIdeaHelp={state.project.onboarding.needs_idea_help}
           onOpenOverview={() => actions.openTool('overview')}
           onClearField={() => actions.setActiveField(trainerMode, null)}
+          onStyleChange={actions.setTrainerStyle}
           onDraft={actions.setDraft}
           onMaterialIds={actions.setMaterialIds}
           onSend={actions.send}

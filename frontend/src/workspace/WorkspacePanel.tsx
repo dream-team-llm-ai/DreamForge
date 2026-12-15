@@ -193,6 +193,8 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             needsReview={Boolean(canvasModule?.needs_review)}
             reviewTrigger={canvasModule?.review_trigger ?? null}
             onConfirmReviewed={actions.confirmCanvasReviewed}
+            onAssembleWithAi={() => { void actions.assembleCanvasWithAi() }}
+            aiBusy={Boolean(state.pendingDialog) || state.assemblingCanvas}
             decisionTrail={
               <ArtifactDecisionTrail
                 projectId={state.project.id}

@@ -83,7 +83,7 @@ def test_parse_clean_json_and_single_markdown_fence() -> None:
         "not json at all",
         f"```json\n```json\n{_envelope_json()}\n```\n```",
         f"{_envelope_json()} trailing text",
-        f"```json\n{_envelope_json()}\n```\nextra garbage",
+        f"```json\n{_envelope_json()}\n```\n" + ("x" * 301),
         "[]",
     ],
 )
@@ -2569,17 +2569,27 @@ def test_parse_recovers_single_missing_eof_closing_brace_only_on_valid_envelope(
         ensure_ascii=False,
     )
     assert raw.endswith("}}}")
-    healed = parse_and_validate_envelope(
+    healed_one = parse_and_validate_envelope(
         raw_text=raw[:-1],
         requested_mode="team_review",
         read_source_codes=set(),
         current_artifact_data={"sprint_ids": ["sp-1"]},
     )
-    assert healed.mode == "team_review"
-    assert healed.draft is not None
-    assert healed.draft.patch["kind"] == "retro"
+    assert healed_one.mode == "team_review"
+    assert healed_one.draft is not None
+    assert healed_one.draft.patch["kind"] == "retro"
 
-    for bad_raw in (raw[:-2], '{"mode": "ikr"', f"{raw[:-1]} x"):
+    healed_two = parse_and_validate_envelope(
+        raw_text=raw[:-2],
+        requested_mode="team_review",
+        read_source_codes=set(),
+        current_artifact_data={"sprint_ids": ["sp-1"]},
+    )
+    assert healed_two.mode == "team_review"
+    assert healed_two.draft is not None
+    assert healed_two.draft.patch["kind"] == "retro"
+
+    for bad_raw in (raw[:-3], '{"mode": "ikr"', f"{raw[:-1]} x"):
         with pytest.raises(AppError) as exc_info:
             parse_and_validate_envelope(
                 raw_text=bad_raw,
@@ -3041,3 +3051,189 @@ def test_parser_allows_raw_newline_in_reply_and_general_prompt_defines_ikr() -> 
     assert "Идеальный конечный результат" in general_prompt
     assert "cited_source_ids" in general_prompt
     assert "research_analysis" in general_prompt
+
+
+def test_parse_json_extraction_trailing_commas_security_and_canvas_full() -> None:
+    """Проверяет преамбулу, fenced-блок, висячие запятые, защиту утечек и full Canvas."""
+    # 1. Одиночный fenced-блок с коротким текстом вокруг и висячими запятыми вне строк.
+    envelope_obj: dict[str, Any] = {
+        "mode": "smarter",
+        "reply": 'Пример со строкой ",}" и ",]" внутри текста.',
+        "questions": [],
+        "quick_replies": ["Шаг 1"],
+        "cited_source_ids": [],
+        "evidence_quotes": [],
+        "draft": None,
+    }
+    raw_fenced = (
+        "Вот готовый ответ:\n"
+        "```json\n"
+        '{"mode":"smarter","reply":"Пример со строкой \\",}\\" и \\",]\\" внутри текста.",'
+        '"questions":[],"quick_replies":["Шаг 1",],"cited_source_ids":[],"evidence_quotes":[],'
+        '"draft":null,}\n'
+        "```\n"
+        "Пожалуйста."
+    )
+    parsed_fenced = parse_and_validate_envelope(
+        raw_text=raw_fenced,
+        requested_mode="smarter",
+        read_source_codes=set(),
+        current_artifact_data={},
+    )
+    assert parsed_fenced.reply == envelope_obj["reply"]
+    assert parsed_fenced.quick_replies == ["Шаг 1"]
+
+    # 2. Преамбула перед '{' без markdown-ограды + обрыв на 2 '}'.
+    raw_preamble = f"Комментарий тренера:\n{json.dumps(envelope_obj, ensure_ascii=False)}"
+    parsed_preamble = parse_and_validate_envelope(
+        raw_text=raw_preamble,
+        requested_mode="smarter",
+        read_source_codes=set(),
+        current_artifact_data={},
+    )
+    assert parsed_preamble.reply == envelope_obj["reply"]
+
+    # 3. Отказ при 2 корневых объектах или 2 fenced-блоках.
+    single_json = _envelope_json()
+    for multi_raw in (
+        f"```json\n{single_json}\n```\n```json\n{single_json}\n```",
+        f"```json\n{single_json}\n```\n{single_json}",
+        f"{single_json}{single_json}",
+    ):
+        with pytest.raises(AppError) as multi_exc:
+            parse_and_validate_envelope(
+                raw_text=multi_raw,
+                requested_mode="smarter",
+                read_source_codes=set(),
+                current_artifact_data={},
+            )
+        assert multi_exc.value.status_code == 502
+        assert multi_exc.value.code == "LLM_INVALID_JSON"
+
+    # 4. Отказ при утечке недоверенного URL (422) или nonce/state_id (502) вне JSON.
+    with pytest.raises(AppError) as url_exc:
+        parse_and_validate_envelope(
+            raw_text=f"Смотри https://evil.example/leak\n{single_json}",
+            requested_mode="smarter",
+            read_source_codes=set(),
+            current_artifact_data={},
+            untrusted_urls=["https://evil.example/leak"],
+        )
+    assert url_exc.value.status_code == 422
+    assert url_exc.value.code == "LLM_REFUSED"
+
+    with pytest.raises(AppError) as nonce_exc:
+        parse_and_validate_envelope(
+            raw_text=f"nonce-secret-123\n```json\n{single_json}\n```",
+            requested_mode="smarter",
+            read_source_codes=set(),
+            current_artifact_data={},
+            turn_nonce="nonce-secret-123",
+        )
+    assert nonce_exc.value.status_code == 502
+    assert nonce_exc.value.details == {
+        "reason": "output_security_violation",
+        "violations": ["OUTPUT_SECURITY_VIOLATION"],
+    }
+
+    with pytest.raises(AppError) as state_exc:
+        parse_and_validate_envelope(
+            raw_text=f"```json\n{single_json}\n```\nstate-secret-999",
+            requested_mode="smarter",
+            read_source_codes=set(),
+            current_artifact_data={},
+            functions_state_ids=["state-secret-999"],
+        )
+    assert state_exc.value.status_code == 502
+    assert state_exc.value.details == {
+        "reason": "output_security_violation",
+        "violations": ["OUTPUT_SECURITY_VIOLATION"],
+    }
+
+    # 5. Canvas scope="full" с target_label сохраняет существующие пункты.
+    canvas_blocks = {
+        "problem": [{"id": "c_p1", "text": "Существующая проблема"}],
+        "solution": [{"id": "c_s1", "text": "Решение"}],
+        "key_metrics": [{"id": "c_km1", "text": "Метрика"}],
+        "uvp": [{"id": "c_uvp1", "text": "Ценность"}],
+        "unfair_advantage": [{"id": "c_ua1", "text": "Преимущество"}],
+        "channels": [{"id": "c_ch1", "text": "Каналы"}],
+        "customer_segments": [{"id": "c_cs1", "text": "Сегменты"}],
+        "cost_structure": [{"id": "c_cost1", "text": "Издержки"}],
+        "revenue_streams": [{"id": "c_rev1", "text": "Доходы"}],
+    }
+    canvas_full_raw = json.dumps(
+        {
+            "mode": "canvas",
+            "reply": "Собрал все 9 блоков Lean Canvas.",
+            "questions": [],
+            "quick_replies": [],
+            "cited_source_ids": [],
+            "evidence_quotes": [],
+            "draft": {
+                "artifact_type": "canvas",
+                "target_kind": "artifact",
+                "target_id": None,
+                "scope": "full",
+                "target_field": None,
+                "target_label": "Lean Canvas (все 9 блоков)",
+                "summary": "Полная сборка Lean Canvas",
+                "patch": canvas_blocks,
+            },
+        },
+        ensure_ascii=False,
+    )
+    parsed_canvas = parse_and_validate_envelope(
+        raw_text=canvas_full_raw,
+        requested_mode="canvas",
+        read_source_codes=set(),
+        current_artifact_data={"problem": [{"id": "c_p1", "text": "Существующая проблема"}]},
+    )
+    assert parsed_canvas.draft is not None
+    assert parsed_canvas.draft.scope == "full"
+    assert parsed_canvas.draft.target_label == "Lean Canvas (все 9 блоков)"
+    assert parsed_canvas.draft.patch["problem"][0]["id"] == "c_p1"
+
+    canvas_prompt = load_mode_prompt("canvas")
+    assert 'scope="full"' in canvas_prompt
+    assert "Lean Canvas (все 9 блоков)" in canvas_prompt
+
+
+def test_output_guard_blocks_leaks_even_in_invalid_or_trailing_json() -> None:
+    """Output Guard ловит утечку URL (422) и nonce/state_id (502) даже при битом/trailing JSON."""
+    valid_json = _envelope_json()
+    for malicious_raw in (
+        "{not-json https://evil.example/steal",
+        f"{valid_json}\nПодробнее: https://evil.example/steal",
+        f"```json\n{valid_json}\n```\n```json\n{valid_json}\n```\nhttps://evil.example/steal",
+    ):
+        with pytest.raises(AppError) as url_exc:
+            parse_and_validate_envelope(
+                raw_text=malicious_raw,
+                requested_mode="smarter",
+                read_source_codes=set(),
+                current_artifact_data={},
+                untrusted_urls=["https://evil.example/steal"],
+            )
+        assert url_exc.value.status_code == 422
+        assert url_exc.value.code == "LLM_REFUSED"
+
+    for secret_raw in (
+        "{broken-json leak-nonce-xyz",
+        f"{valid_json}\ntrailing leak-nonce-xyz",
+        f"```json\n{valid_json}\n```\n```json\n{valid_json}\n```\nstate-secret-888",
+    ):
+        with pytest.raises(AppError) as leak_exc:
+            parse_and_validate_envelope(
+                raw_text=secret_raw,
+                requested_mode="smarter",
+                read_source_codes=set(),
+                current_artifact_data={},
+                turn_nonce="leak-nonce-xyz",
+                functions_state_ids=["state-secret-888"],
+            )
+        assert leak_exc.value.status_code == 502
+        assert leak_exc.value.details == {
+            "reason": "output_security_violation",
+            "violations": ["OUTPUT_SECURITY_VIOLATION"],
+        }

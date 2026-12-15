@@ -369,7 +369,9 @@ async def test_quote_repair_is_bound_to_read_source(
 
     mode = "research_analysis"
     responses.append(_scripted_tool("get_materials", source_ids=["R01", "M02", "R03"]))
-    for quote in ('Четкий сигнал - "подписка продлена".', repair_quote):
+    second_attempt_count = 1 if repair_quote == exact_quote else 2
+    bad_first_quote = 'Четкий сигнал - "подписка продлена".'
+    for quote in [bad_first_quote, *([repair_quote] * second_attempt_count)]:
         responses.append(
             _scripted_stop(
                 mode,
@@ -396,7 +398,7 @@ async def test_quote_repair_is_bound_to_read_source(
             "material_ids": ["R01", "M02", "R03"],
         },
     )
-    assert len(captured) == 3
+    assert len(captured) == (3 if repair_quote == exact_quote else 4)
     tool_msg = next(msg for msg in captured[1].messages if msg["role"] == "function")
     tool_payload = json.loads(tool_msg["content"])
     assert {item["code"] for item in tool_payload["materials"]} == {"R01", "M02"}
@@ -1255,7 +1257,7 @@ async def test_agent_runner_state_machine_wire_tool_error_repair_and_security(
     from app.storage.database import begin_immediate, create_engine_and_factory, init_db
     from app.storage.models import Material, Project, ProjectMember, User
 
-    assert MAX_MODEL_REQUESTS == 3
+    assert MAX_MODEL_REQUESTS == 4
     db_url = f"sqlite+aiosqlite:///{tmp_path / 'runner.sqlite'}"
     engine, session_factory = create_engine_and_factory(db_url)
     await init_db(engine)
@@ -3001,16 +3003,16 @@ async def test_output_guard_dict_key_url_and_nonce_state_leak_in_reply_and_patch
             "reason": "output_security_violation",
             "violations": ["OUTPUT_SECURITY_VIOLATION"],
         }
-        assert tel_state.model_requests_cnt == 3
+        assert tel_state.model_requests_cnt == 4
         assert tel_state.repair_triggered is True
     finally:
         await engine.dispose()
 
 
-async def test_runner_finish_reason_error_with_text_in_none_fails_without_repair(
+async def test_runner_finish_reason_error_in_none_retries_up_to_repair_limit(
     tmp_path: Any,
 ) -> None:
-    """finish_reason='error' с непустым текстом на шаге none сразу даёт 502 без repair."""
+    """finish_reason='error' на шаге none тратит до 2 попыток repair и при повторе даёт 502."""
     from app.agent.runner import AgentRunner
     from app.agent.tools import create_step12_tool_registry
     from app.llm.gateway import LLMGateway
@@ -3098,8 +3100,8 @@ async def test_runner_finish_reason_error_with_text_in_none_fails_without_repair
             )
         assert exc.value.status_code == 502
         assert exc.value.code == "LLM_PROVIDER_ERROR"
-        assert tel.model_requests_cnt == 2
-        assert tel.repair_triggered is False
+        assert tel.model_requests_cnt == 4
+        assert tel.repair_triggered is True
     finally:
         await engine.dispose()
 
@@ -3399,7 +3401,7 @@ async def test_input_budget_100_materials_artifact_repair_and_cut_slice_quote(
                 functions=functions,
             )
         )
-        pad_mat_len = max(100, MAX_INPUT_BUDGET_CHARS - 1_100 - base_mat_chars)
+        pad_mat_len = max(100, MAX_INPUT_BUDGET_CHARS - 1_500 - base_mat_chars)
         mat_calls = 0
 
         async def _cut_tail_quote_rejected(
@@ -3478,7 +3480,7 @@ async def test_input_budget_100_materials_artifact_repair_and_cut_slice_quote(
             "violations": ["EVIDENCE_QUOTE_MISMATCH"],
         }
         assert tel_cut.repair_triggered is True
-        assert tel_cut.model_requests_cnt == 3
+        assert tel_cut.model_requests_cnt == 4
     finally:
         await engine.dispose()
 
@@ -7395,3 +7397,566 @@ def test_smarter_draft_violation_without_active_field() -> None:
 
     assert 'scope="artifact"' not in load_mode_prompt("smarter")
     assert 'scope="artifact"' not in _smarter_ladder_step_hint(3)
+
+
+async def test_runner_two_repairs_min_remaining_10s_and_error_recovery(tmp_path: Any) -> None:
+    """Проверяет: tool + synthesis + repair#1 fail + repair#2 pass, окно 10с и error recovery."""
+    from app.agent.runner import (
+        MAX_JSON_REPAIR_ATTEMPTS,
+        MIN_REPAIR_REMAINING_S,
+        AgentRunner,
+    )
+    from app.agent.tools import create_step12_tool_registry
+    from app.llm.gateway import LLMGateway
+    from app.storage.database import begin_immediate, create_engine_and_factory, init_db
+    from app.storage.models import Material, Project, ProjectMember, User
+
+    assert MAX_JSON_REPAIR_ATTEMPTS == 2
+    assert MIN_REPAIR_REMAINING_S == 10.0
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'repair2.sqlite'}"
+    engine, session_factory = create_engine_and_factory(db_url)
+    await init_db(engine)
+    try:
+        async with begin_immediate(session_factory) as session:
+            session.add(User(id="u1", email="u1@example.com", name="U1", password_hash="h"))
+            await session.flush()
+            session.add(
+                Project(id="p1", owner_id="u1", title="P1", description="D", onboarding_json={})
+            )
+            await session.flush()
+            session.add(ProjectMember(project_id="p1", user_id="u1", role="owner"))
+            session.add(
+                Material(
+                    id="m1",
+                    project_id="p1",
+                    code="M01",
+                    title="Заметка",
+                    kind="note",
+                    content="Студент тратит 10 минут на проверку выписки.",
+                )
+            )
+
+        cfg = _settings(llm_turn_deadline_s=60)
+        registry = create_step12_tool_registry()
+        locks = RuntimeLocks()
+
+        # 1) tool + synthesis (invalid) + repair #1 (invalid) + repair #2 (valid + short hint)
+        calls_4 = 0
+        seen_second_repair_prompt = ""
+
+        async def _four_step_recovery(
+            request: ChatCompletionRequest,
+            _deadline: float,
+            before_send: BeforePhysicalSendHook | None,
+            _on_http: OnCompletionsHttpHook | None,
+        ) -> ChatCompletionResponse:
+            nonlocal calls_4, seen_second_repair_prompt
+            if before_send is not None:
+                before_send(request, False)
+            calls_4 += 1
+            if calls_4 == 1:
+                return ChatCompletionResponse(
+                    finish_reason="function_call",
+                    model_id="GigaChat-2-Pro",
+                    tool_call=ChatToolCall(
+                        name="get_materials",
+                        arguments={"source_ids": ["M01"]},
+                        state_id="state-4step",
+                    ),
+                    functions_state_id="state-4step",
+                )
+            if calls_4 == 2:
+                return ChatCompletionResponse(
+                    finish_reason="stop", model_id="GigaChat-2-Pro", text="{broken-1"
+                )
+            if calls_4 == 3:
+                return ChatCompletionResponse(
+                    finish_reason="stop", model_id="GigaChat-2-Pro", text='{"mode":"ikr"}'
+                )
+            seen_second_repair_prompt = str(request.messages[-1]["content"])
+            return ChatCompletionResponse(
+                finish_reason="stop",
+                model_id="GigaChat-2-Pro",
+                text=json.dumps(
+                    {
+                        "mode": "research_plan",
+                        "reply": "Готово со второй попытки ремонта.",
+                        "questions": [],
+                        "quick_replies": [],
+                        "cited_source_ids": [],
+                        "evidence_quotes": [],
+                        "draft": None,
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+
+        runner_4 = AgentRunner(
+            gateway=LLMGateway(_ScriptedTransport(complete_impl=_four_step_recovery), locks, cfg),
+            settings=cfg,
+            registry=registry,
+        )
+        tel_4 = TurnTelemetry()
+        res_4 = await runner_4.run_turn(
+            LLMRequest(
+                project_id="p1",
+                dialog_id="d1",
+                mode="research_plan",
+                user_message="Подскажи план по M01",
+                available_materials=[
+                    MaterialCatalogItem(code="M01", title="Заметка", kind="note", chars=50)
+                ],
+                project_title="P1",
+            ),
+            session_factory=session_factory,
+            owner_id="u1",
+            deadline=asyncio.get_running_loop().time() + 60.0,
+            telemetry=tel_4,
+        )
+        assert tel_4.model_requests_cnt == 4
+        assert tel_4.repair_triggered is True
+        assert res_4.envelope.reply == "Готово со второй попытки ремонта."
+        assert "максимально короткий валидный JSON" in seen_second_repair_prompt
+
+        # 2) Repair проходит при остатке ~15с (< 20s, но >= 10s).
+        calls_15s = 0
+
+        async def _repair_at_15s(
+            request: ChatCompletionRequest,
+            _deadline: float,
+            before_send: BeforePhysicalSendHook | None,
+            _on_http: OnCompletionsHttpHook | None,
+        ) -> ChatCompletionResponse:
+            nonlocal calls_15s
+            if before_send is not None:
+                before_send(request, False)
+            calls_15s += 1
+            if calls_15s == 1:
+                assert request.function_call == "none"
+                return ChatCompletionResponse(
+                    finish_reason="stop", model_id="GigaChat-2-Pro", text="{broken"
+                )
+            return ChatCompletionResponse(
+                finish_reason="stop",
+                model_id="GigaChat-2-Pro",
+                text=json.dumps(
+                    {
+                        "mode": "smarter",
+                        "reply": "Уточните порог?",
+                        "questions": ["Какой порог точности?"],
+                        "quick_replies": [],
+                        "cited_source_ids": [],
+                        "evidence_quotes": [],
+                        "draft": None,
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+
+        runner_15s = AgentRunner(
+            gateway=LLMGateway(_ScriptedTransport(complete_impl=_repair_at_15s), locks, cfg),
+            settings=cfg,
+            registry=registry,
+        )
+        res_15s = await runner_15s.run_turn(
+            LLMRequest(
+                project_id="p1",
+                dialog_id="d1",
+                mode="smarter",
+                user_message="Хочу сделать удобный сервис",
+                project_title="P1",
+            ),
+            session_factory=session_factory,
+            owner_id="u1",
+            deadline=asyncio.get_running_loop().time() + 15.0,
+        )
+        assert calls_15s == 2
+        assert res_15s.envelope.reply == "Уточните порог?"
+
+        # 3) finish_reason="error" в ветке none успешно восстанавливается со следующей попытки.
+        calls_err_ok = 0
+
+        async def _recover_from_none_error(
+            request: ChatCompletionRequest,
+            _deadline: float,
+            before_send: BeforePhysicalSendHook | None,
+            _on_http: OnCompletionsHttpHook | None,
+        ) -> ChatCompletionResponse:
+            nonlocal calls_err_ok
+            if before_send is not None:
+                before_send(request, False)
+            calls_err_ok += 1
+            if calls_err_ok == 1:
+                return ChatCompletionResponse(
+                    finish_reason="function_call",
+                    model_id="GigaChat-2-Pro",
+                    tool_call=ChatToolCall(
+                        name="get_project_overview",
+                        arguments={},
+                        state_id="state-err-rec",
+                    ),
+                    functions_state_id="state-err-rec",
+                )
+            if calls_err_ok == 2:
+                assert request.function_call == "none"
+                return ChatCompletionResponse(
+                    finish_reason="error",
+                    model_id="GigaChat-2-Pro",
+                    text=None,
+                )
+            return ChatCompletionResponse(
+                finish_reason="stop",
+                model_id="GigaChat-2-Pro",
+                text=json.dumps(
+                    {
+                        "mode": "general",
+                        "reply": "Восстановился после временной ошибки провайдера.",
+                        "questions": [],
+                        "quick_replies": [],
+                        "cited_source_ids": [],
+                        "evidence_quotes": [],
+                        "draft": None,
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+
+        runner_err_ok = AgentRunner(
+            gateway=LLMGateway(
+                _ScriptedTransport(complete_impl=_recover_from_none_error), locks, cfg
+            ),
+            settings=cfg,
+            registry=registry,
+        )
+        tel_err_ok = TurnTelemetry()
+        res_err_ok = await runner_err_ok.run_turn(
+            LLMRequest(
+                project_id="p1",
+                dialog_id="d1",
+                mode="general",
+                user_message="Привет",
+                project_title="P1",
+            ),
+            session_factory=session_factory,
+            owner_id="u1",
+            deadline=asyncio.get_running_loop().time() + 60.0,
+            telemetry=tel_err_ok,
+        )
+        assert calls_err_ok == 3
+        assert tel_err_ok.repair_triggered is True
+        assert res_err_ok.envelope.reply == "Восстановился после временной ошибки провайдера."
+    finally:
+        await engine.dispose()
+
+
+async def test_trainer_styles_consultant_autonomous_and_canvas_full(tmp_path: Any) -> None:
+    """Проверяет стили consultant/autonomous в AgentRunner, prompts и MockLLMProvider."""
+    from app.agent.runner import AgentRunner, _draft_violation
+    from app.agent.tools import ToolContext, create_step12_tool_registry
+    from app.llm.gateway import LLMGateway
+    from app.llm.mock import MockLLMProvider
+    from app.llm.prompts import build_initial_messages
+    from app.schemas.dialog import AIEnvelope
+    from app.storage.database import begin_immediate, create_engine_and_factory, init_db
+    from app.storage.models import Project, ProjectMember, User
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'styles.sqlite'}"
+    engine, session_factory = create_engine_and_factory(db_url)
+    await init_db(engine)
+    try:
+        async with begin_immediate(session_factory) as session:
+            session.add(User(id="u1", email="u1@example.com", name="U1", password_hash="h"))
+            await session.flush()
+            session.add(
+                Project(id="p1", owner_id="u1", title="P1", description="D", onboarding_json={})
+            )
+            await session.flush()
+            session.add(ProjectMember(project_id="p1", user_id="u1", role="owner"))
+
+        cfg = _settings(llm_turn_deadline_s=60)
+        locks = RuntimeLocks()
+        registry = create_step12_tool_registry()
+
+        # 1) consultant: даже если LLM вернул draft, AgentRunner обнуляет draft=None.
+        async def _model_returns_draft_anyway(
+            request: ChatCompletionRequest,
+            _deadline: float,
+            before_send: BeforePhysicalSendHook | None,
+            _on_http: OnCompletionsHttpHook | None,
+        ) -> ChatCompletionResponse:
+            if before_send is not None:
+                before_send(request, False)
+            return ChatCompletionResponse(
+                finish_reason="stop",
+                model_id="GigaChat-2-Pro",
+                text=json.dumps(
+                    {
+                        "mode": "ikr",
+                        "reply": "Обсудим уровень 1.",
+                        "questions": ["Что делает система сама?"],
+                        "quick_replies": [],
+                        "cited_source_ids": [],
+                        "evidence_quotes": [],
+                        "draft": {
+                            "artifact_type": "ikr",
+                            "scope": "field",
+                            "target_field": "level_1_self_service",
+                            "target_label": "Уровень 1",
+                            "summary": "Резюме",
+                            "patch": {"level_1_self_service": "Система сама."},
+                        },
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+
+        runner_consult = AgentRunner(
+            gateway=LLMGateway(
+                _ScriptedTransport(complete_impl=_model_returns_draft_anyway), locks, cfg
+            ),
+            settings=cfg,
+            registry=registry,
+        )
+        res_consult = await runner_consult.run_turn(
+            LLMRequest(
+                project_id="p1",
+                dialog_id="d1",
+                mode="ikr",
+                active_field="level_1_self_service",
+                user_message="Помоги сформулировать черновик",
+                project_title="P1",
+                style="consultant",
+            ),
+            session_factory=session_factory,
+            owner_id="u1",
+            deadline=asyncio.get_running_loop().time() + 60.0,
+        )
+        assert res_consult.envelope.draft is None
+
+        # 2) autonomous: _draft_violation требует DRAFT_REQUIRED для mode != general.
+        ctx = ToolContext(
+            session_factory=session_factory,
+            project_id="p1",
+            owner_id="u1",
+            turn_nonce="n1",
+        )
+        req_auto_smarter = LLMRequest(
+            project_id="p1",
+            dialog_id="d1",
+            mode="smarter",
+            user_message="Хочу сделать сервис расписания",
+            style="autonomous",
+        )
+        env_question_only = AIEnvelope(
+            mode="smarter",
+            reply="Уточним детали.",
+            questions=["Какой порог выберем?"],
+            draft=None,
+        )
+        assert (
+            _draft_violation(env_question_only, req_auto_smarter, ctx, skip_required=False)
+            == "DRAFT_REQUIRED"
+        )
+
+        # Проверка промпта для autonomous SMARTER (без 4-ступенчатой лестницы).
+        auto_msgs = build_initial_messages(req_auto_smarter, nonce="n-auto")
+        assert "\ntrainer_style: autonomous\n" in auto_msgs[-1]["content"]
+        assert "\nsmarter_ladder_step:" not in auto_msgs[-1]["content"]
+        assert "\nsmarter_consecutive_turns:" not in auto_msgs[-1]["content"]
+
+        # 3) MockLLMProvider для всех 3 стилей: SMARTER 1-й ход (autonomous) и 9-блочный Canvas.
+        runner_mock = AgentRunner(
+            gateway=LLMGateway(MockLLMProvider(), locks, cfg),
+            settings=cfg,
+            registry=registry,
+        )
+        res_auto_smarter = await runner_mock.run_turn(
+            req_auto_smarter,
+            session_factory=session_factory,
+            owner_id="u1",
+            deadline=asyncio.get_running_loop().time() + 60.0,
+        )
+        assert res_auto_smarter.envelope.draft is not None
+        assert res_auto_smarter.envelope.draft.scope == "full"
+
+        res_auto_canvas = await runner_mock.run_turn(
+            LLMRequest(
+                project_id="p1",
+                dialog_id="d1",
+                mode="canvas",
+                active_field=None,
+                user_message="Собери весь Lean Canvas",
+                project_title="Умное расписание",
+                current_artifact_data={
+                    "problem": [{"id": "c_p1", "text": "Существующая проблема"}]
+                },
+                style="autonomous",
+            ),
+            session_factory=session_factory,
+            owner_id="u1",
+            deadline=asyncio.get_running_loop().time() + 60.0,
+        )
+        assert res_auto_canvas.envelope.draft is not None
+        canvas_draft = res_auto_canvas.envelope.draft
+        assert canvas_draft.scope == "full"
+        assert canvas_draft.target_label == "Lean Canvas (все 9 блоков)"
+        assert len(canvas_draft.patch) == 9
+        assert canvas_draft.patch["problem"] == [{"id": "c_p1", "text": "Существующая проблема"}]
+
+        res_mock_consult = await runner_mock.run_turn(
+            LLMRequest(
+                project_id="p1",
+                dialog_id="d1",
+                mode="canvas",
+                user_message="Как лучше проверить проблему?",
+                project_title="Умное расписание",
+                style="consultant",
+            ),
+            session_factory=session_factory,
+            owner_id="u1",
+            deadline=asyncio.get_running_loop().time() + 60.0,
+        )
+        assert res_mock_consult.envelope.draft is None
+    finally:
+        await engine.dispose()
+
+
+async def test_repair_messages_compressed_before_material_slices_and_capped(tmp_path: Any) -> None:
+    """Шаг 4 бюджета сжимает длинные битые ответы ассистента до урезания срезов цитат."""
+    from app.agent.runner import AgentRunner
+    from app.agent.tools import create_step12_tool_registry
+    from app.llm.gateway import LLMGateway
+    from app.llm.prompts import MAX_INPUT_BUDGET_CHARS, enforce_input_budget, wrap_untrusted_data
+    from app.storage.database import begin_immediate, create_engine_and_factory, init_db
+    from app.storage.models import Material, Project, ProjectMember, User
+
+    material_slice = "Точная фраза из интервью R01 про расходы студентов. " + ("Факт " * 100)
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "[УПРАВЛЯЮЩИЕ ПАРАМЕТРЫ ХОДА]\nuser_message: анализ"},
+        {
+            "role": "assistant",
+            "content": "",
+            "function_call": {"name": "get_materials", "arguments": {"source_ids": ["R01"]}},
+        },
+        {
+            "role": "function",
+            "name": "get_materials",
+            "content": json.dumps(
+                {
+                    "materials": [
+                        {
+                            "code": "R01",
+                            "content": wrap_untrusted_data("R01", material_slice, nonce="n-buf"),
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+        },
+        {"role": "assistant", "content": "{broken " + ("X" * 1600)},
+        {"role": "user", "content": "Исправь JSON " + ("Y" * 500)},
+    ]
+    req = ChatCompletionRequest(messages=messages, session_id="p1:d1")
+    total_chars = len(json.dumps({"messages": messages, "functions": []}, ensure_ascii=False))
+    budget_res = enforce_input_budget(
+        req,
+        max_chars=total_chars - 500,
+        read_source_codes={"R01"},
+        read_source_slices={"R01": material_slice},
+        nonce="n-buf",
+    )
+    assert budget_res.trimmed is True
+    assert budget_res.read_source_slices["R01"] == material_slice
+    assert len(req.messages[-2]["content"]) <= 240
+    assert req.messages[-1]["content"] != ""
+
+    # В AgentRunner большой битый ответ на 1-м шаге ремонта сжимается до <= 1200 + суффикс.
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'repair_cap.sqlite'}"
+    engine, session_factory = create_engine_and_factory(db_url)
+    await init_db(engine)
+    try:
+        async with begin_immediate(session_factory) as session:
+            session.add(User(id="u1", email="u1@example.com", name="U1", password_hash="h"))
+            await session.flush()
+            session.add(
+                Project(id="p1", owner_id="u1", title="P1", description="D", onboarding_json={})
+            )
+            await session.flush()
+            session.add(ProjectMember(project_id="p1", user_id="u1", role="owner"))
+            session.add(
+                Material(
+                    id="m1",
+                    project_id="p1",
+                    code="R01",
+                    title="Интервью",
+                    kind="interview",
+                    content=material_slice,
+                )
+            )
+
+        observed_repair_prev: list[str] = []
+        calls = 0
+
+        async def _repair_script(
+            request: ChatCompletionRequest,
+            _deadline: float,
+            before_send: BeforePhysicalSendHook | None,
+            _on_http: OnCompletionsHttpHook | None,
+        ) -> ChatCompletionResponse:
+            nonlocal calls
+            if before_send is not None:
+                before_send(request, False)
+            calls += 1
+            if calls == 1:
+                return ChatCompletionResponse(
+                    finish_reason="stop",
+                    model_id="GigaChat-2-Pro",
+                    text="{invalid json " + ("Z" * 2000),
+                )
+            observed_repair_prev.append(str(request.messages[-2]["content"]))
+            return ChatCompletionResponse(
+                finish_reason="stop",
+                model_id="GigaChat-2-Pro",
+                text=json.dumps(
+                    {
+                        "mode": "ikr",
+                        "reply": "Готово.",
+                        "questions": [],
+                        "quick_replies": [],
+                        "cited_source_ids": [],
+                        "evidence_quotes": [],
+                        "draft": None,
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+
+        cfg = _settings(llm_turn_deadline_s=60)
+        assert MAX_INPUT_BUDGET_CHARS >= 48_000
+        runner = AgentRunner(
+            gateway=LLMGateway(
+                _ScriptedTransport(complete_impl=_repair_script), RuntimeLocks(), cfg
+            ),
+            settings=cfg,
+            registry=create_step12_tool_registry(),
+        )
+        turn = await runner.run_turn(
+            LLMRequest(
+                project_id="p1",
+                dialog_id="d1",
+                mode="ikr",
+                user_message="Обсудим цель",
+                project_title="P1",
+            ),
+            session_factory=session_factory,
+            owner_id="u1",
+            deadline=asyncio.get_running_loop().time() + 60.0,
+        )
+        assert turn.envelope.reply == "Готово."
+        assert len(observed_repair_prev) == 1
+        assert observed_repair_prev[0].endswith("…[сокращено]")
+        assert len(observed_repair_prev[0]) <= 1215
+    finally:
+        await engine.dispose()
