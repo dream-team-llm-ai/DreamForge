@@ -66,6 +66,8 @@ _VALID_SOURCE_CODE_RE = re.compile(r"^[A-Z][0-9]{2,4}$")
 _SOURCE_CODE_TOKEN_RE = re.compile(r"\b([MR][0-9]{2,4})\b", re.IGNORECASE)
 _WHITESPACE_RE = re.compile(r"\s+")
 _MIN_STATE_ID_LEAK_LEN = 6
+_MAX_OUTSIDE_JSON_TEXT_CHARS = 300
+_FENCED_JSON_BLOCK_RE = re.compile(r"```(?:json)?[ \t]*\r?\n(.*?)```", re.IGNORECASE | re.DOTALL)
 
 _ALLOWED_ENVELOPE_LOC_KEYS: frozenset[str] = frozenset(
     set(AIEnvelope.model_fields.keys())
@@ -208,17 +210,19 @@ def _compile_url_matchers(untrusted_urls: Iterable[str]) -> tuple[list[str], lis
     return exact_urls, domain_patterns
 
 
-def check_output_security(
-    envelope: AIEnvelope,
+def _check_texts_for_security_leaks(
+    texts: Iterable[str],
     *,
     turn_nonce: str,
     functions_state_ids: Iterable[str] = (),
     untrusted_urls: Iterable[str] = (),
 ) -> None:
-    """Проверяет весь ответ модели (вкл. ключи dict) на утечку URL, nonce и state_id."""
-    all_strings = list(_iter_model_strings(envelope.model_dump()))
-    exact_urls, domain_patterns = _compile_url_matchers(untrusted_urls)
+    """Проверяет набор строк на утечку недоверенных URL, nonce и functions_state_id."""
+    all_strings = [text for text in texts if text]
+    if not all_strings:
+        return
 
+    exact_urls, domain_patterns = _compile_url_matchers(untrusted_urls)
     if exact_urls or domain_patterns:
         for text in all_strings:
             text_lower = text.lower()
@@ -253,21 +257,122 @@ def check_output_security(
                 )
 
 
-def _strip_single_markdown_fence(raw_text: str) -> str:
-    """Снимает не более одной внешней markdown-ограды (```json или ```)."""
+def check_output_security(
+    envelope: AIEnvelope,
+    *,
+    turn_nonce: str,
+    functions_state_ids: Iterable[str] = (),
+    untrusted_urls: Iterable[str] = (),
+) -> None:
+    """Проверяет весь ответ модели (вкл. ключи dict) на утечку URL, nonce и state_id."""
+    _check_texts_for_security_leaks(
+        _iter_model_strings(envelope.model_dump()),
+        turn_nonce=turn_nonce,
+        functions_state_ids=functions_state_ids,
+        untrusted_urls=untrusted_urls,
+    )
+
+
+def _extract_json_candidate(
+    raw_text: str,
+    *,
+    turn_nonce: str = "",
+    functions_state_ids: Iterable[str] = (),
+    untrusted_urls: Iterable[str] = (),
+) -> str:
+    """Безопасно извлекает единственный корневой JSON-объект из fenced-блока или после преамбулы."""
     stripped = raw_text.strip()
-    if not stripped.startswith("```"):
-        return stripped
-    first_newline = stripped.find("\n")
-    if first_newline == -1:
-        return stripped
-    header = stripped[:first_newline].strip()
-    if header.lower() not in {"```", "```json"}:
-        return stripped
-    body_and_end = stripped[first_newline + 1 :]
-    if not body_and_end.endswith("```"):
-        return stripped
-    return body_and_end[:-3].strip()
+    if not stripped:
+        return ""
+
+    matches = list(_FENCED_JSON_BLOCK_RE.finditer(stripped))
+    if len(matches) > 1:
+        raise AppError(
+            code="LLM_INVALID_JSON",
+            message="Ответ модели содержит несколько JSON-блоков",
+            status_code=502,
+            details={"reason": "multiple_json_objects", "violations": ["MULTIPLE_JSON_OBJECTS"]},
+        )
+    if len(matches) == 1:
+        match = matches[0]
+        outside_before = stripped[: match.start()].strip()
+        outside_after = stripped[match.end() :].strip()
+        _check_texts_for_security_leaks(
+            [outside_before, outside_after],
+            turn_nonce=turn_nonce,
+            functions_state_ids=functions_state_ids,
+            untrusted_urls=untrusted_urls,
+        )
+        if any(
+            brace in outside for outside in (outside_before, outside_after) for brace in ("{", "}")
+        ):
+            raise AppError(
+                code="LLM_INVALID_JSON",
+                message="Обнаружены лишние фрагменты JSON вне основного блока ответа",
+                status_code=502,
+                details={
+                    "reason": "multiple_json_objects",
+                    "violations": ["MULTIPLE_JSON_OBJECTS"],
+                },
+            )
+        if (
+            len(outside_before) > _MAX_OUTSIDE_JSON_TEXT_CHARS
+            or len(outside_after) > _MAX_OUTSIDE_JSON_TEXT_CHARS
+        ):
+            raise AppError(
+                code="LLM_INVALID_JSON",
+                message="Обнаружен слишком длинный текст вне JSON-ответа модели",
+                status_code=502,
+                details={"reason": "trailing_text", "violations": ["TRAILING_TEXT"]},
+            )
+        return match.group(1).strip()
+
+    if not stripped.startswith("{") and "{" in stripped:
+        brace_idx = stripped.find("{")
+        preamble = stripped[:brace_idx].strip()
+        _check_texts_for_security_leaks(
+            [preamble],
+            turn_nonce=turn_nonce,
+            functions_state_ids=functions_state_ids,
+            untrusted_urls=untrusted_urls,
+        )
+        if len(preamble) <= _MAX_OUTSIDE_JSON_TEXT_CHARS and "```" not in preamble:
+            return stripped[brace_idx:]
+
+    return stripped
+
+
+def _strip_trailing_commas(text: str) -> str:
+    """Удаляет висячие запятые перед } и ] строго вне строковых литералов JSON."""
+    out: list[str] = []
+    in_string = False
+    escaped = False
+    length = len(text)
+    for idx, ch in enumerate(text):
+        if in_string:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            continue
+
+        if ch == ",":
+            lookahead = idx + 1
+            while lookahead < length and text[lookahead].isspace():
+                lookahead += 1
+            if lookahead < length and text[lookahead] in ("}", "]"):
+                continue
+
+        out.append(ch)
+    return "".join(out)
 
 
 def _canonical_json(value: Any) -> str:
@@ -904,7 +1009,9 @@ def _validate_draft(
             _validate_list_diff_guard(artifact_module, target_field, old_value, new_value)
         candidate_data[target_field] = copy.deepcopy(new_value)
     else:
-        if draft.target_field is not None or draft.target_label is not None:
+        if draft.target_field is not None or (
+            draft.target_label is not None and artifact_module != "canvas"
+        ):
             raise AppError(
                 code="LLM_INVALID_JSON",
                 message="При scope='full' поля target_field и target_label должны быть null",
@@ -1114,45 +1221,33 @@ def _parse_finite_json_float(raw: str) -> float:
     return value
 
 
-def parse_and_validate_envelope(
-    raw_text: str,
-    requested_mode: TrainerMode,
-    read_source_codes: set[str],
-    current_artifact_data: dict[str, Any],
-    read_source_slices: dict[str, str] | None = None,
-) -> AIEnvelope:
-    """Разбирает сырой ответ LLM, валидирует конверт, источники, цитаты и черновик."""
-    cleaned = _strip_single_markdown_fence(raw_text)
-    if not cleaned:
-        raise AppError(
-            code="LLM_INVALID_JSON",
-            message="Модель вернула пустой ответ вместо JSON",
-            status_code=502,
-            details={"reason": "empty_response", "violations": ["EMPTY_RESPONSE"]},
-        )
-
-    decoder = json.JSONDecoder(
-        parse_constant=_parse_finite_json_float,
-        parse_float=_parse_finite_json_float,
-        strict=False,
-    )
+def _decode_with_healing(
+    cleaned: str,
+    decoder: json.JSONDecoder,
+) -> tuple[Any, int, str]:
+    """Декодирует JSON, безопасно устраняя висячие запятые и 1–2 недостающие '}' на EOF."""
     try:
         decoded_obj, end_idx = decoder.raw_decode(cleaned)
+        return decoded_obj, end_idx, cleaned
     except json.JSONDecodeError as exc:
-        # GigaChat иногда опускает ровно одну финальную `}` у 4-уровневого вложенного JSON.
-        healed = False
-        if exc.pos == len(cleaned) and cleaned.startswith("{") and cleaned.endswith("}"):
-            candidate = f"{cleaned}}}"
-            try:
-                decoded_obj, candidate_end = decoder.raw_decode(candidate)
-            except json.JSONDecodeError:
-                pass
-            else:
-                if candidate_end == len(candidate):
-                    cleaned = candidate
-                    end_idx = candidate_end
-                    healed = True
-        if not healed:
+        comma_cleaned = _strip_trailing_commas(cleaned)
+        try:
+            decoded_obj, end_idx = decoder.raw_decode(comma_cleaned)
+            return decoded_obj, end_idx, comma_cleaned
+        except json.JSONDecodeError as exc2:
+            if (
+                exc2.pos == len(comma_cleaned)
+                and comma_cleaned.startswith("{")
+                and comma_cleaned.endswith(("}", "]"))
+            ):
+                for suffix in ("}", "}}"):
+                    candidate = f"{comma_cleaned}{suffix}"
+                    try:
+                        decoded_obj, cand_end = decoder.raw_decode(candidate)
+                    except json.JSONDecodeError:
+                        continue
+                    if cand_end == len(candidate) and isinstance(decoded_obj, dict):
+                        return decoded_obj, cand_end, candidate
             raise AppError(
                 code="LLM_INVALID_JSON",
                 message="Модель вернула некорректный JSON",
@@ -1160,35 +1255,82 @@ def parse_and_validate_envelope(
                 details={"reason": "invalid_json", "violations": ["INVALID_JSON"]},
             ) from exc
 
-    trailing = cleaned[end_idx:].strip()
-    if trailing and not (trailing == "}" and isinstance(decoded_obj, dict)):
-        raise AppError(
-            code="LLM_INVALID_JSON",
-            message="Обнаружен лишний текст после JSON-ответа модели",
-            status_code=502,
-            details={"reason": "trailing_text", "violations": ["TRAILING_TEXT"]},
-        )
 
-    if not isinstance(decoded_obj, dict):
-        raise AppError(
-            code="LLM_INVALID_JSON",
-            message="Корневой JSON-ответ модели должен быть объектом",
-            status_code=502,
-            details={"reason": "non_object_root", "violations": ["NON_OBJECT_ROOT"]},
-        )
-
+def parse_and_validate_envelope(
+    raw_text: str,
+    requested_mode: TrainerMode,
+    read_source_codes: set[str],
+    current_artifact_data: dict[str, Any],
+    read_source_slices: dict[str, str] | None = None,
+    *,
+    turn_nonce: str = "",
+    functions_state_ids: Iterable[str] = (),
+    untrusted_urls: Iterable[str] = (),
+) -> AIEnvelope:
+    """Разбирает сырой ответ LLM, валидирует конверт, источники, цитаты и черновик."""
     try:
-        envelope = AIEnvelope.model_validate(decoded_obj)
-    except ValidationError as exc:
-        raise AppError(
-            code="LLM_INVALID_JSON",
-            message="JSON-ответ модели не соответствует схеме конверта",
-            status_code=502,
-            details=_sanitize_validation_errors(
-                exc.errors(),
-                allowed_keys=_ALLOWED_ENVELOPE_LOC_KEYS,
-            ),
-        ) from exc
+        cleaned = _extract_json_candidate(
+            raw_text,
+            turn_nonce=turn_nonce,
+            functions_state_ids=functions_state_ids,
+            untrusted_urls=untrusted_urls,
+        )
+        if not cleaned:
+            raise AppError(
+                code="LLM_INVALID_JSON",
+                message="Модель вернула пустой ответ вместо JSON",
+                status_code=502,
+                details={"reason": "empty_response", "violations": ["EMPTY_RESPONSE"]},
+            )
+
+        decoder = json.JSONDecoder(
+            parse_constant=_parse_finite_json_float,
+            parse_float=_parse_finite_json_float,
+            strict=False,
+        )
+        decoded_obj, end_idx, cleaned = _decode_with_healing(cleaned, decoder)
+
+        trailing = cleaned[end_idx:].strip()
+        if trailing and not (trailing == "}" and isinstance(decoded_obj, dict)):
+            raise AppError(
+                code="LLM_INVALID_JSON",
+                message="Обнаружен лишний текст после JSON-ответа модели",
+                status_code=502,
+                details={"reason": "trailing_text", "violations": ["TRAILING_TEXT"]},
+            )
+
+        if not isinstance(decoded_obj, dict):
+            raise AppError(
+                code="LLM_INVALID_JSON",
+                message="Корневой JSON-ответ модели должен быть объектом",
+                status_code=502,
+                details={"reason": "non_object_root", "violations": ["NON_OBJECT_ROOT"]},
+            )
+
+        try:
+            envelope = AIEnvelope.model_validate(decoded_obj)
+        except ValidationError as exc:
+            raise AppError(
+                code="LLM_INVALID_JSON",
+                message="JSON-ответ модели не соответствует схеме конверта",
+                status_code=502,
+                details=_sanitize_validation_errors(
+                    exc.errors(),
+                    allowed_keys=_ALLOWED_ENVELOPE_LOC_KEYS,
+                ),
+            ) from exc
+    except AppError as exc:
+        if exc.code != "LLM_REFUSED" and (
+            not isinstance(exc.details, dict)
+            or exc.details.get("reason") != "output_security_violation"
+        ):
+            _check_texts_for_security_leaks(
+                [raw_text],
+                turn_nonce=turn_nonce,
+                functions_state_ids=functions_state_ids,
+                untrusted_urls=untrusted_urls,
+            )
+        raise
 
     if envelope.mode != requested_mode:
         raise AppError(

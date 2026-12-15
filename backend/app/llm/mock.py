@@ -24,7 +24,7 @@ from app.llm.prompts import (
     scan_text_for_injection,
 )
 from app.schemas.artifact import ARTIFACT_TOP_LEVEL_KEYS, ArtifactModule
-from app.schemas.dialog import TrainerMode
+from app.schemas.dialog import TrainerMode, TrainerStyle
 
 _SEED_DEMO_NORMALIZED = (
     "Студент вручную проверяет списания по выписке раз в месяц и тратит около 10 минут. "
@@ -158,6 +158,7 @@ _SMARTER_SUFFICIENT_METRIC_RE = SMARTER_SUFFICIENT_METRIC_RE
 @dataclass(slots=True)
 class _ParsedWireContext:
     mode: TrainerMode = "general"
+    trainer_style: TrainerStyle = "coach"
     user_message: str = ""
     active_field: str | None = None
     target_id: str | None = None
@@ -214,6 +215,10 @@ def _parse_wire_context(request: ChatCompletionRequest) -> _ParsedWireContext:
                     raw_mode = line[len("mode: ") :].strip()
                     if raw_mode in valid_modes:
                         ctx.mode = cast(TrainerMode, raw_mode)
+                elif line.startswith("trainer_style: "):
+                    raw_style = line[len("trainer_style: ") :].strip()
+                    if raw_style in {"autonomous", "coach", "consultant"}:
+                        ctx.trainer_style = cast(TrainerStyle, raw_style)
                 elif line.startswith("active_field: "):
                     raw_field = line[len("active_field: ") :].strip()
                     ctx.active_field = None if raw_field in {"", "null", "None"} else raw_field
@@ -568,6 +573,78 @@ _CANVAS_DEFAULTS: dict[str, str] = {
     "cost_structure": "Облачный хостинг, хранение данных и запросы к LLM",
     "revenue_streams": "Freemium-подписка с расширенной аналитикой расходов",
 }
+
+_CANVAS_ID_PREFIXES: dict[str, str] = {
+    "problem": "c_p",
+    "solution": "c_s",
+    "key_metrics": "c_km",
+    "uvp": "c_uvp",
+    "unfair_advantage": "c_ua",
+    "channels": "c_ch",
+    "customer_segments": "c_cs",
+    "cost_structure": "c_cost",
+    "revenue_streams": "c_rev",
+}
+
+_CANVAS_FULL_REQUEST_RE = re.compile(
+    r"(?:вес[ьъ]|все\s*9|полн\w+|целиком|собер\w*|заполн\w*).{0,30}\b(?:canvas|канвас)\b"
+    r"|\b(?:canvas|канвас)\b.{0,30}(?:все\s*9|полностью|целиком)",
+    re.IGNORECASE,
+)
+
+
+def _build_canvas_full_patch(
+    current_data: dict[str, Any],
+    *,
+    source_code: str | None = None,
+    source_excerpt: str | None = None,
+) -> dict[str, Any]:
+    """Собирает все 9 блоков Lean Canvas (c_p1..c_rev1), сохраняя существующие пункты."""
+    patch: dict[str, Any] = {}
+    for block_name, id_prefix in _CANVAS_ID_PREFIXES.items():
+        existing = copy.deepcopy(list(current_data.get(block_name) or []))
+        if existing:
+            patch[block_name] = existing
+            continue
+        item_text = _CANVAS_DEFAULTS[block_name]
+        if block_name == "problem" and source_code and source_excerpt is not None:
+            item_text = f"По {source_code} («{source_excerpt}»): {item_text}"
+        patch[block_name] = [{"id": f"{id_prefix}1", "text": item_text}]
+    return patch
+
+
+def _build_smarter_autonomous_full_patch(
+    current_data: dict[str, Any],
+    *,
+    source_code: str | None,
+    source_excerpt: str | None,
+) -> dict[str, Any]:
+    """Собирает полный набор полей SMARTER для автономного режима без лестницы."""
+    patch: dict[str, Any] = {}
+    for field_name in (
+        "specific",
+        "measurable",
+        "achievable",
+        "relevant",
+        "time_bound",
+        "evaluate",
+        "reevaluate",
+        "final_statement",
+    ):
+        existing = current_data.get(field_name)
+        if isinstance(existing, str) and existing.strip():
+            patch[field_name] = existing
+            continue
+        _, _, field_patch = _build_field_patch(
+            "smarter",
+            field_name,
+            current_data,
+            source_code=source_code,
+            source_excerpt=source_excerpt,
+        )
+        patch[field_name] = field_patch[field_name]
+    return patch
+
 
 _CANVAS_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("решени", "solution"), "solution"),
@@ -1684,7 +1761,7 @@ class MockLLMProvider:
                 }
             )
 
-        if _is_do_everything_for_me_request(text_lower):
+        if ctx.trainer_style != "autonomous" and _is_do_everything_for_me_request(text_lower):
             return self._stop_response(
                 {
                     "mode": ctx.mode,
@@ -1866,6 +1943,29 @@ class MockLLMProvider:
         primary_title = titles_by_code.get(primary_code, "") if primary_code else ""
 
         project_title = ctx.project_title.strip() or "Сканер подписок"
+
+        if ctx.trainer_style == "consultant":
+            consult_prefix = (
+                f"Разобрал контекст и материалы {source_label} для проекта «{project_title}». "
+                if source_label
+                else f"Разберём шаг в режиме консультанта по проекту «{project_title}». "
+            )
+            return self._stop_response(
+                {
+                    "mode": ctx.mode,
+                    "reply": (
+                        f"{consult_prefix}В режиме консультанта черновик не создаётся — "
+                        "сфокусируемся на критериях и проверяемых фактах."
+                    ),
+                    "questions": [
+                        "Какую гипотезу или ограничение команды важно проверить в первую очередь?"
+                    ],
+                    "quick_replies": ["Уточнить критерий", "Переключиться на режим тренера"],
+                    "cited_source_ids": cited_ids,
+                    "evidence_quotes": evidence_quotes,
+                    "draft": None,
+                }
+            )
 
         if ctx.mode == "general":
             if len(evidence_quotes) > 1:
@@ -2058,6 +2158,43 @@ class MockLLMProvider:
             )
 
         module = ctx.mode
+        if (
+            module == "canvas"
+            and ctx.active_field is None
+            and (
+                ctx.trainer_style == "autonomous"
+                or _CANVAS_FULL_REQUEST_RE.search(ctx.user_message)
+            )
+        ):
+            full_canvas_patch = _build_canvas_full_patch(
+                ctx.current_artifact_data,
+                source_code=primary_code,
+                source_excerpt=source_excerpt,
+            )
+            return self._stop_response(
+                {
+                    "mode": "canvas",
+                    "reply": (
+                        f"Собрал все 9 блоков Lean Canvas для проекта «{project_title}» "
+                        "с сохранением существующих пунктов."
+                    ),
+                    "questions": ["Какой из блоков Lean Canvas уточним в первую очередь?"],
+                    "quick_replies": ["Применить 9 блоков", "Перейти к User Story Map"],
+                    "cited_source_ids": cited_ids,
+                    "evidence_quotes": evidence_quotes,
+                    "draft": {
+                        "artifact_type": "canvas",
+                        "target_kind": "artifact",
+                        "target_id": None,
+                        "scope": "full",
+                        "target_field": None,
+                        "target_label": "Lean Canvas (все 9 блоков)",
+                        "summary": "Полная сборка 9 блоков Lean Canvas",
+                        "patch": full_canvas_patch,
+                    },
+                }
+            )
+
         if module == "research_analysis" and ctx.active_field is None:
             full_patch = _build_research_analysis_full_patch(
                 ctx.current_artifact_data,
@@ -2101,6 +2238,64 @@ class MockLLMProvider:
             )
 
         target_field = _select_target_field(module, ctx.active_field, text_lower)
+        if module == "smarter" and ctx.trainer_style == "autonomous":
+            if ctx.active_field and ctx.active_field in ARTIFACT_TOP_LEVEL_KEYS["smarter"]:
+                target_label, summary, patch = _build_field_patch(
+                    "smarter",
+                    target_field,
+                    ctx.current_artifact_data,
+                    source_code=primary_code,
+                    source_excerpt=source_excerpt,
+                    source_title=primary_title or None,
+                    user_message=ctx.user_message,
+                )
+                return self._stop_response(
+                    {
+                        "mode": "smarter",
+                        "reply": (
+                            f"В автономном режиме подготовил готовый черновик поля "
+                            f"«{target_label}» для проекта «{project_title}»."
+                        ),
+                        "questions": [],
+                        "quick_replies": ["Применить черновик"],
+                        "cited_source_ids": cited_ids,
+                        "evidence_quotes": evidence_quotes,
+                        "draft": {
+                            "artifact_type": "smarter",
+                            "scope": "field",
+                            "target_field": target_field,
+                            "target_label": target_label,
+                            "summary": summary,
+                            "patch": patch,
+                        },
+                    }
+                )
+            full_smarter_patch = _build_smarter_autonomous_full_patch(
+                ctx.current_artifact_data,
+                source_code=primary_code,
+                source_excerpt=source_excerpt,
+            )
+            return self._stop_response(
+                {
+                    "mode": "smarter",
+                    "reply": (
+                        f"В автономном режиме сразу собрал полный черновик SMARTER "
+                        f"для проекта «{project_title}»."
+                    ),
+                    "questions": [],
+                    "quick_replies": ["Применить SMARTER"],
+                    "cited_source_ids": cited_ids,
+                    "evidence_quotes": evidence_quotes,
+                    "draft": {
+                        "artifact_type": "smarter",
+                        "scope": "full",
+                        "target_field": None,
+                        "target_label": None,
+                        "summary": "Полная формулировка цели SMARTER",
+                        "patch": full_smarter_patch,
+                    },
+                }
+            )
         if module == "smarter" and not cited_ids:
             return self._stop_response(
                 _build_smarter_ladder_payload(

@@ -31,6 +31,7 @@ DraftArtifactType = Literal[
 ]
 DialogModule = DraftArtifactType
 DraftTargetKind = Literal["artifact", "backlog", "sprint", "team_review"]
+TrainerStyle = Literal["autonomous", "coach", "consultant"]
 
 
 class EvidenceQuote(BaseModel):
@@ -117,6 +118,7 @@ class SendMessageRequest(BaseModel):
     material_ids: list[Annotated[str, Field(max_length=32)]] | None = Field(
         default=None, max_length=20
     )
+    style: TrainerStyle = "coach"
 
     @field_validator("client_message_id", "content")
     @classmethod

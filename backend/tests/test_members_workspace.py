@@ -441,3 +441,42 @@ async def test_storage_quotas_and_materials_pagination(
         )
         assert page.status_code == 200
         assert [item["code"] for item in page.json()] == ["M02", "M03"]
+
+
+async def test_workspace_trainer_style_roundtrip_and_default(
+    app_client_factory: ClientOpener,
+    test_settings_factory: Callable[..., Settings],
+) -> None:
+    """Проверяет сохранение WorkspaceState.trainer_style и дефолт 'coach' для старых записей."""
+    from app.schemas.workspace import WorkspaceState
+
+    assert WorkspaceState().trainer_style == "coach"
+    assert WorkspaceState.model_validate({"panels": []}).trainer_style == "coach"
+
+    settings = test_settings_factory(db_name="ws_style.sqlite")
+    async with app_client_factory(settings=settings) as (_app, client):
+        tok, _ = await _register(client, "Стиль", "style@example.com")
+        proj = await client.post("/api/v1/projects", headers=_auth(tok), json={"title": "StyleP"})
+        assert proj.status_code == 201
+        pid = proj.json()["id"]
+
+        initial = await client.get(f"/api/v1/projects/{pid}/workspace", headers=_auth(tok))
+        assert initial.status_code == 200
+        assert initial.json()["state"]["trainer_style"] == "coach"
+
+        for rev, style in ((0, "autonomous"), (1, "consultant"), (2, "coach")):
+            put_resp = await client.put(
+                f"/api/v1/projects/{pid}/workspace",
+                headers=_auth(tok),
+                json={
+                    "expected_revision": rev,
+                    "schema_version": 1,
+                    "state": {"trainer_style": style},
+                },
+            )
+            assert put_resp.status_code == 200
+            assert put_resp.json()["state"]["trainer_style"] == style
+
+        get_resp = await client.get(f"/api/v1/projects/{pid}/workspace", headers=_auth(tok))
+        assert get_resp.status_code == 200
+        assert get_resp.json()["state"]["trainer_style"] == "coach"

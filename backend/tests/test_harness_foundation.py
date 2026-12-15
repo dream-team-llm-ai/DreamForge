@@ -31,7 +31,7 @@ def _make_settings(**overrides: object) -> Settings:
 def test_gigachat_settings_defaults_and_no_max_model_requests() -> None:
     """Проверяет дефолты GigaChat/max_tokens и отсутствие llm_max_model_requests."""
     settings = _make_settings()
-    assert settings.llm_max_tokens == 1500
+    assert settings.llm_max_tokens == 2200
     assert settings.gigachat_scope == "GIGACHAT_API_PERS"
     assert settings.gigachat_model == "GigaChat-2-Pro"
     assert settings.gigachat_oauth_url == "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
@@ -210,7 +210,7 @@ async def test_llm_chat_transport_dtos_and_backward_compatibility() -> None:
 
     req = ChatCompletionRequest(messages=[{"role": "system", "content": "hi"}], session_id="p1:d1")
     assert req.function_call == "auto"
-    assert req.max_tokens == 1500
+    assert req.max_tokens == 2200
     assert req.functions == []
     req.function_call = "none"
     assert req.function_call == "none"

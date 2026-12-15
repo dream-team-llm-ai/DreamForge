@@ -49,6 +49,25 @@ export function getCanvasReviewBanner(
   }
 }
 
+/** Возвращает ключи блоков Canvas, изменившихся между двумя состояниями. */
+export function diffCanvasUpdatedBlocks(prev: CanvasData, next: CanvasData): CanvasBlockKey[] {
+  const allBlocks = [...TOP_BLOCKS, ...BOTTOM_BLOCKS]
+  const changed: CanvasBlockKey[] = []
+  for (const spec of allBlocks) {
+    const prevItems = Array.isArray(prev[spec.key]) ? prev[spec.key] : []
+    const nextItems = Array.isArray(next[spec.key]) ? next[spec.key] : []
+    if (prevItems.length !== nextItems.length) {
+      changed.push(spec.key)
+      continue
+    }
+    const hasDiff = nextItems.some(
+      (item, index) => item.id !== prevItems[index]?.id || item.text !== prevItems[index]?.text,
+    )
+    if (hasDiff) changed.push(spec.key)
+  }
+  return changed
+}
+
 interface CanvasBlockSpec {
   key: CanvasBlockKey
   title: string
@@ -125,6 +144,8 @@ export function Canvas({
   needsReview = false,
   reviewTrigger = null,
   onConfirmReviewed,
+  onAssembleWithAi,
+  aiBusy = false,
 }: {
   value: CanvasData
   onFieldFocus?: (field: string) => void
@@ -134,6 +155,8 @@ export function Canvas({
   needsReview?: boolean
   reviewTrigger?: string | null
   onConfirmReviewed?: () => Promise<void> | void
+  onAssembleWithAi?: () => void
+  aiBusy?: boolean
 }) {
   const value = Array.isArray(data.problem) && [...TOP_BLOCKS, ...BOTTOM_BLOCKS].every(block => Array.isArray(data[block.key]))
     ? data : normalizeCanvas({ ...data })
@@ -142,9 +165,45 @@ export function Canvas({
   const [confirming, setConfirming] = useState(false)
   const [confirmError, setConfirmError] = useState('')
   const [expandedReading, setExpandedReading] = useState(false)
+  const [highlightedBlocks, setHighlightedBlocks] = useState<ReadonlySet<CanvasBlockKey>>(() => new Set())
   const itemRefs = useRef<Record<string, HTMLTextAreaElement | null>>({})
+  const prevValueRef = useRef<CanvasData>(value)
+  const localEditRef = useRef(false)
+  const highlightTimerRef = useRef<number | null>(null)
   const reviewBanner = getCanvasReviewBanner(needsReview, reviewTrigger)
   const priorityBlockSet = new Set<CanvasBlockKey>(reviewBanner?.priorityBlocks ?? [])
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    const prevValue = prevValueRef.current
+    prevValueRef.current = value
+    if (localEditRef.current) {
+      localEditRef.current = false
+      return
+    }
+    const changed = diffCanvasUpdatedBlocks(prevValue, value)
+    if (changed.length === 0) return
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (reducedMotion) return
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current)
+    }
+    setHighlightedBlocks(new Set(changed))
+    highlightTimerRef.current = window.setTimeout(() => {
+      highlightTimerRef.current = null
+      setHighlightedBlocks(new Set())
+    }, 1100)
+  }, [value])
 
   useEffect(() => {
     if (!focusItemId) return
@@ -177,6 +236,7 @@ export function Canvas({
       return false
     }
     setLimitError('')
+    localEditRef.current = true
     onChange(next)
     return true
   }
@@ -211,6 +271,7 @@ export function Canvas({
     const isEmpty = items.length === 0
     const isReviewFocus = priorityBlockSet.has(spec.key)
     const isStarter = !isReviewFocus && isEmpty && (spec.key === 'problem' || spec.key === 'customer_segments')
+    const isUpdated = highlightedBlocks.has(spec.key)
     return (
       <section
         key={spec.key}
@@ -220,6 +281,7 @@ export function Canvas({
           isEmpty ? 'canvas-block--empty' : '',
           isStarter ? 'canvas-block--starter' : '',
           isReviewFocus ? 'canvas-block--review-focus' : '',
+          isUpdated ? 'canvas-block--updated' : '',
         ]
           .filter(Boolean)
           .join(' ')}
@@ -277,14 +339,30 @@ export function Canvas({
       <h1>Lean Canvas</h1>
       <div className="canvas-header-row">
         <p className="canvas-start">Начните с проблемы и сегментов клиентов, затем опишите решение.</p>
-        <button
-          type="button"
-          className="canvas-reading-toggle"
-          aria-pressed={expandedReading}
-          onClick={() => setExpandedReading((prev) => !prev)}
-        >
-          Развёрнутое чтение
-        </button>
+        <div className="canvas-header-actions">
+          {onAssembleWithAi && (
+            <button
+              type="button"
+              className="canvas-assemble-btn"
+              disabled={aiBusy}
+              aria-busy={aiBusy || undefined}
+              aria-label={aiBusy
+                ? 'Собираем Canvas… ИИ-тренер формирует 9 блоков'
+                : 'Собрать Canvas с ИИ — все 9 блоков Lean Canvas'}
+              onClick={onAssembleWithAi}
+            >
+              {aiBusy ? 'Собираем Canvas…' : 'Собрать Canvas с ИИ'}
+            </button>
+          )}
+          <button
+            type="button"
+            className="canvas-reading-toggle"
+            aria-pressed={expandedReading}
+            onClick={() => setExpandedReading((prev) => !prev)}
+          >
+            Развёрнутое чтение
+          </button>
+        </div>
       </div>
       {reviewBanner && (
         <aside className="canvas-review-banner" aria-label="Требуется пересмотр Lean Canvas">

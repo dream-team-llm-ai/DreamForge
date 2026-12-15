@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { BACKLOG_TYPE_LABELS } from '../api/backlog'
 import { TEAM_REVIEW_KIND_LABELS } from '../api/teamReviews'
 import {
@@ -18,6 +18,7 @@ import type {
   TeamReviewDraftPatch,
   TeamReviewOut,
   TrainerMode,
+  TrainerStyle,
   MaterialOut,
 } from '../api/types'
 import { PrimaryButton } from '../ui'
@@ -53,6 +54,28 @@ const ARTIFACT_TYPE_LABELS: Record<DraftArtifactType, string> = {
   team_review: 'Встреча команды',
 }
 
+export const TRAINER_STYLES: ReadonlyArray<{
+  id: TrainerStyle
+  label: string
+  description: string
+}> = [
+  {
+    id: 'autonomous',
+    label: 'Авто',
+    description: 'Сам заполняет артефакт, вопросы — только при необходимости',
+  },
+  {
+    id: 'coach',
+    label: 'Тренер',
+    description: 'Ведёт по шагам, задаёт вопросы и предлагает черновики',
+  },
+  {
+    id: 'consultant',
+    label: 'Консультант',
+    description: 'Только консультирует и задаёт вопросы, сам не заполняет',
+  },
+] as const
+
 type TrainerProps = {
   dialog?: Dialog
   draft: string
@@ -65,12 +88,14 @@ type TrainerProps = {
   busy: boolean
   statusNotice?: string
   mode: TrainerMode
+  style?: TrainerStyle
   activeField?: string | null
   reviewTargetId?: string | null
   reviews?: TeamReviewOut[]
   needsIdeaHelp?: boolean
   onOpenOverview?: () => void
   onClearField?: () => void
+  onStyleChange?: (next: TrainerStyle) => void
   onDraft: (value: string) => void
   onMaterialIds: (ids: string[]) => void
   onSend: (text: string, topic?: PromptId, quickReplySourceIds?: string[], useOriginalSources?: boolean) => void
@@ -484,12 +509,14 @@ export function Trainer({
   busy,
   statusNotice,
   mode,
+  style = 'coach',
   activeField,
   reviewTargetId,
   reviews = [],
   needsIdeaHelp = false,
   onOpenOverview,
   onClearField,
+  onStyleChange,
   onDraft,
   onMaterialIds,
   onSend,
@@ -502,6 +529,8 @@ export function Trainer({
   const valid = draft.trim().length > 0 && draft.trim().length <= 4000
   const availableMaterials = materials.filter(item => !materialIds.includes(item.code))
   const modeLabel = TRAINER_MODE_LABELS[mode]
+  const activeStyle = TRAINER_STYLES.find(item => item.id === style) ?? TRAINER_STYLES[1]
+  const styleRefs = useRef<Array<HTMLButtonElement | null>>([])
   const end = useRef<HTMLDivElement>(null)
   const orderedPrompts = needsIdeaHelp
     ? [
@@ -512,6 +541,34 @@ export function Trainer({
 
   function sendQuickReply(text: string, index: number) {
     onSend(text, undefined, quickReplySourceIds(dialog?.messages ?? [], index, mode, materials))
+  }
+
+  function handleStyleKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const count = TRAINER_STYLES.length
+    let nextIndex: number
+    switch (event.key) {
+      case 'ArrowLeft':
+      case 'ArrowUp':
+        nextIndex = (index - 1 + count) % count
+        break
+      case 'ArrowRight':
+      case 'ArrowDown':
+        nextIndex = (index + 1) % count
+        break
+      case 'Home':
+        nextIndex = 0
+        break
+      case 'End':
+        nextIndex = count - 1
+        break
+      default:
+        return
+    }
+    event.preventDefault()
+    const nextStyle = TRAINER_STYLES[nextIndex]
+    onStyleChange?.(nextStyle.id)
+    styleRefs.current[nextIndex]?.focus()
   }
 
   useEffect(() => {
@@ -532,6 +589,36 @@ export function Trainer({
             <span className="trainer-conversation-hint">Сохранится после отправки</span>
           </>
         )}
+      </div>
+      <div className="trainer-style-bar">
+        <div
+          className="trainer-style-group"
+          role="radiogroup"
+          aria-label="Режим работы ИИ-тренера"
+        >
+          {TRAINER_STYLES.map((item, index) => {
+            const selected = item.id === activeStyle.id
+            return (
+              <button
+                key={item.id}
+                ref={el => {
+                  styleRefs.current[index] = el
+                }}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                tabIndex={selected ? 0 : -1}
+                className="trainer-style-option"
+                title={item.description}
+                onClick={() => onStyleChange?.(item.id)}
+                onKeyDown={event => handleStyleKeyDown(event, index)}
+              >
+                {item.label}
+              </button>
+            )
+          })}
+        </div>
+        <p className="trainer-style-hint">{activeStyle.description}</p>
       </div>
       {dialog?.messages.length ? (
         <div className="trainer-messages" role="log" aria-label="Диалог с ИИ-тренером">

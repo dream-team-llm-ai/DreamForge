@@ -415,7 +415,7 @@ def build_initial_messages(
         request.mode, request.current_artifact_data
     )
     smarter_sections: list[str] = []
-    if request.mode == "smarter":
+    if request.mode == "smarter" and request.style != "autonomous":
         smarter_turns = (
             max(0, request.smarter_consecutive_turns)
             if request.smarter_consecutive_turns is not None
@@ -426,15 +426,33 @@ def build_initial_messages(
             f"smarter_ladder_step: {_smarter_ladder_step_hint(smarter_turns)}",
         ]
 
+    style_sections: list[str] = []
+    if request.style == "autonomous":
+        style_sections = [
+            "style_instruction: Автономный стиль работы команды: самостоятельно подтягивай "
+            "контекст проекта через get_artifact, get_materials и get_project_overview, "
+            "сразу формируй максимально полный готовый draft (включая SMARTER с 1-го хода без "
+            "4-ступенчатой лестницы и все 9 блоков Lean Canvas при active_field=null) и задавай "
+            "0–1 вопрос только при критическом пробеле данных."
+        ]
+    elif request.style == "consultant":
+        style_sections = [
+            "style_instruction: Стиль консультанта: только консультируй команду, разбирай "
+            "гипотезы и задавай уточняющие вопросы; НЕ создавай черновик и всегда возвращай "
+            '"draft": null.'
+        ]
+
     sections = [
         _CONTEXT_HEADER,
         f"mode: {request.mode}",
+        f"trainer_style: {request.style}",
         f"active_field: {effective_active_field if effective_active_field else 'null'}",
         f"target_id: {request.target_id if request.target_id else 'null'}",
         f"requested_material_ids: {json.dumps(request.requested_material_ids, ensure_ascii=False)}",
         f"current_artifact_version: {request.current_artifact_version}",
         f"related_artifacts_summary: {summary_json}",
         *smarter_sections,
+        *style_sections,
         f"stage_instruction: {stage_instruction}",
         "",
         "project_title:",
@@ -862,6 +880,18 @@ def _compress_artifact_and_repair_step(
                 payload["truncated"] = True
                 payload["data"] = {"truncated": True}
                 msg["content"] = json.dumps(payload, ensure_ascii=False)
+
+    for idx in range(ctx_idx + 1, len(messages)):
+        if _measure_parts(messages, functions, response_format) <= max_chars:
+            return
+        msg = messages[idx]
+        if (
+            msg.get("role") == "assistant"
+            and "function_call" not in msg
+            and isinstance(msg.get("content"), str)
+            and len(msg["content"]) > 240
+        ):
+            msg["content"] = _truncate_text_value(msg["content"], 240)
 
     for idx in range(ctx_idx + 1, len(messages)):
         if _measure_parts(messages, functions, response_format) <= max_chars:

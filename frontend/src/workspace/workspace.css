@@ -408,6 +408,7 @@
   border-radius: var(--radius);
   background: var(--surface);
   box-shadow: 0 4px 12px rgb(0 0 0 / 10%);
+  transform-origin: top left;
   opacity: 1;
   transform: translateY(0) scale(1);
   transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
@@ -438,7 +439,7 @@
 
 .workspace-menu button > span { display: grid; flex: none; place-items: center; width: 16px; height: 16px; }
 .workspace-menu-count, .workspace-menu-group-label { padding: 4px 8px; color: var(--workspace-muted); font-size: 11px; }
-.workspace-tabs-menu { right: 8px; left: auto; width: min(260px, calc(100% - 16px)); }
+.workspace-tabs-menu { right: 8px; left: auto; width: min(260px, calc(100% - 16px)); transform-origin: top right; }
 .workspace-tabs-menu button[aria-current="true"] { background: #eef2ff; color: var(--accent); font-weight: 600; }
 .workspace-menu [role="group"] { border-top: 1px solid var(--border); }
 .workspace-menu button:hover, .workspace-menu button[aria-current] { background: var(--workspace-strip); }
@@ -688,7 +689,21 @@
 .trainer-message--user { align-self: flex-end; max-width: 85%; border-radius: var(--radius); padding: 9px 12px; background: #eef2ff; }
 .trainer-message--user small { color: var(--workspace-muted); }
 .trainer-avatar { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: 50%; background: #eef2ff; }
-.trainer-thinking { color: var(--workspace-muted); animation: df-pulse 1.4s ease-in-out infinite; }
+.trainer-thinking {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--workspace-muted);
+}
+.trainer-thinking::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: df-pulse 2.2s ease-in-out infinite;
+}
 @keyframes df-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.45; }
@@ -914,5 +929,5 @@
   .trainer-mobile-btn, .trainer-history-close-btn,
   .workspace-tabs-list-trigger svg,
   .workspace-menu, .workspace-tab-limit, .workspace-error-banner, .workspace-chat-error { transition: none; }
-  .trainer-thinking { animation: none; opacity: 0.8; }
+  .trainer-thinking, .trainer-thinking::before { animation: none; opacity: 1; }
 }

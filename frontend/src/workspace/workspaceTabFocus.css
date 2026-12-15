@@ -94,6 +94,7 @@
   color: var(--accent);
   font-size: 11.5px;
   font-weight: 600;
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
 }
 
 .workspace-menu .workspace-menu-move-btn:hover,
@@ -104,9 +105,19 @@
   outline-offset: 2px;
 }
 
+.workspace-menu .workspace-menu-move-btn:active:enabled {
+  transform: scale(0.97);
+}
+
 @media (pointer: coarse) {
   .workspace-menu .workspace-menu-move-btn {
     min-height: 44px;
     padding-inline: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-menu .workspace-menu-move-btn {
+    transition: none;
   }
 }

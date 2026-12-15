@@ -1255,6 +1255,10 @@ dialog.backlog-dialog--brief {
   dialog.backlog-dialog[open],
   dialog.backlog-dialog::backdrop,
   dialog.backlog-dialog[open]::backdrop,
+  .backlog-primary-btn,
+  .backlog-secondary-btn,
+  .backlog-ghost-btn,
+  .backlog-action-btn,
   .backlog-action-menu .backlog-actions,
   .backlog-action-menu summary,
   .backlog-menu-chevron {

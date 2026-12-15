@@ -39,6 +39,7 @@ import type {
   StoryMapData,
   TeamReviewOut,
   TrainerMode,
+  TrainerStyle,
 } from '../api/types'
 import type { Ikr as IkrValue, ResearchPlan, SmarterDraft } from '../api/artifacts'
 import type { Dialog, DraftOperation } from '../api/trainer'
@@ -108,6 +109,7 @@ export interface WorkspaceState {
   selectedTool: ToolId | null | undefined
   scope: StageId | undefined
   trainerMode: TrainerMode
+  trainerStyle: TrainerStyle
   activeField: string | null
   trainerReviewTargetId: string | null
   teamModalOpen: boolean
@@ -149,6 +151,7 @@ export interface WorkspaceState {
   draftOperations: ReadonlyMap<string, DraftOperation>
   applyingModules: ReadonlySet<string>
   pendingDialog: string | undefined
+  assemblingCanvas: boolean
   chatError: string
   sendError?: string
   chatStatusNotice: string
@@ -157,6 +160,8 @@ export interface WorkspaceState {
 export interface WorkspaceActions {
   setActiveField: (mode: TrainerMode, field: string | null) => void
   setTrainerReviewTargetId: (id: string | null) => void
+  setTrainerStyle: (style: TrainerStyle) => void
+  assembleCanvasWithAi: () => Promise<void>
   onProjects?: () => void
   onLogout?: () => void
   onProfileChange?: (next: AuthTokenResponse) => void
@@ -235,6 +240,9 @@ export interface WorkspaceContextValue {
   actions: WorkspaceActions
   meta: WorkspaceMeta
 }
+
+export const CANVAS_FULL_ASSEMBLE_PROMPT =
+  'Собери все 9 блоков Lean Canvas по материалам и артефактам проекта, сохранив уже заполненные тезисы.'
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null)
 
@@ -343,6 +351,7 @@ export function WorkspaceProvider({
     researchTab: artifacts.researchTab,
     sprintsTab: planning.sprintsTab,
   })
+  const [trainerStyle, setTrainerStyle] = useState<TrainerStyle>(initialWorkspace.trainerStyle)
   const [fieldMode, setFieldMode] = useState(layoutState.trainerMode)
   const [selectedField, setSelectedField] = useState<string | null>(null)
   const [trainerReviewTargetId, setTrainerReviewTargetId] = useState<string | null>(null)
@@ -483,6 +492,7 @@ export function WorkspaceProvider({
     scope: layoutState.scope,
     dialogScope: layoutState.dialogScope,
     trainerMode: layoutState.trainerMode,
+    trainerStyle,
     activeField,
     targetSprintId: planning.activeSprintId,
     targetReviewId: trainerReviewTargetId,
@@ -517,6 +527,7 @@ export function WorkspaceProvider({
     activeDialogs: trainer.activeDialogs,
     persistedDialogIds: trainer.persistedDialogIds,
     activeSprintId: planning.activeSprintId,
+    trainerStyle,
     trainerDraft: trainer.draft,
     trainerDraftMode: trainer.draftMode,
     materialDraft: materialEditor.draft ? { draft: materialEditor.draft, initial: materialEditor.initial } : null,
@@ -659,6 +670,39 @@ export function WorkspaceProvider({
     [planning.mutateBacklog, projectId],
   )
 
+  const assemblingCanvasRef = useRef(false)
+  const [assemblingCanvas, setAssemblingCanvas] = useState(false)
+  const assembleCanvasWithAi = useCallback(async () => {
+    if (assemblingCanvasRef.current || trainer.pendingDialog) return
+    assemblingCanvasRef.current = true
+    setAssemblingCanvas(true)
+    try {
+      try {
+        await artifacts.flushArtifact('canvas')
+      } catch {
+        // Ошибку/конфликт сохранения редактор уже отображает в canvasEditor.error / ConflictBar.
+        return
+      }
+      layoutState.dispatch({ type: 'open-trainer-beside', stage: 'canvas' })
+      setSelectedField(null)
+      try {
+        await trainer.send(CANVAS_FULL_ASSEMBLE_PROMPT, undefined, undefined, false, {
+          mode: 'canvas',
+          activeField: null,
+          style: 'autonomous',
+          statusNotice: trainerStyle === 'consultant'
+            ? 'Для полной сборки Lean Canvas используется режим «Авто» (ваш режим «Консультант» сохранён)…'
+            : undefined,
+        })
+      } catch {
+        // Ошибки отправки обрабатывает useWorkspaceTrainer (sendError / chatError).
+      }
+    } finally {
+      assemblingCanvasRef.current = false
+      setAssemblingCanvas(false)
+    }
+  }, [artifacts.flushArtifact, layoutState.dispatch, trainer.pendingDialog, trainer.send, trainerStyle])
+
   const value = useMemo<WorkspaceContextValue>(
     () => ({
       state: {
@@ -685,6 +729,7 @@ export function WorkspaceProvider({
         selectedTool: layoutState.selectedTool,
         scope: layoutState.scope,
         trainerMode: layoutState.trainerMode,
+        trainerStyle,
         activeField,
         trainerReviewTargetId,
         teamModalOpen,
@@ -726,6 +771,7 @@ export function WorkspaceProvider({
         draftOperations: trainer.draftOperations,
         applyingModules: trainer.applyingModules,
         pendingDialog: trainer.pendingDialog,
+        assemblingCanvas,
         chatError: trainer.chatError,
         sendError: trainer.sendError,
         chatStatusNotice: trainer.chatStatusNotice,
@@ -733,6 +779,8 @@ export function WorkspaceProvider({
       actions: {
         setActiveField,
         setTrainerReviewTargetId,
+        setTrainerStyle,
+        assembleCanvasWithAi,
         onProjects: guardNavigation(onProjects),
         onLogout: guardNavigation(onLogout),
         onProfileChange,
@@ -814,8 +862,11 @@ export function WorkspaceProvider({
     }),
     [
       activeField,
+      assembleCanvasWithAi,
+      assemblingCanvas,
       setActiveField,
       trainerReviewTargetId,
+      trainerStyle,
       artifacts.analysisEditor,
       artifactHistoryModule,
       artifacts.canvasEditor,
