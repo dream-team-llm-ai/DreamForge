@@ -321,14 +321,16 @@
 
 .workspace-tab-strip, .workspace-tabs, .workspace-tab, .workspace-toolbar-actions { display: flex; align-items: center; height: 100%; }
 .workspace-tab-strip { flex: 1; min-width: 0; }
-.workspace-add-tab { display: grid; flex: none; place-items: center; width: 36.18px; height: 100%; }
+.workspace-add-tab { display: flex; flex: none; align-items: center; justify-content: center; gap: 2px; min-width: 36.18px; height: 100%; padding-inline: 2px; }
 .workspace-add-tab [aria-expanded="true"] { background: var(--border); }
+.workspace-tabs-list-trigger svg { display: block; transition: transform var(--dur-fast) var(--ease-out); }
+.workspace-tabs-list-trigger[aria-expanded="true"] svg { transform: rotate(180deg); }
 .workspace-tabs { min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .workspace-tab {
   position: relative;
   flex: 0 1 160px;
   width: 160px;
-  min-width: 116px;
+  min-width: 96px;
   padding: 0 6px 0 11.511px;
   gap: 6.579px;
   color: var(--workspace-muted);
@@ -336,7 +338,16 @@
 
 .workspace-tab--dragging { opacity: 0.55; }
 .workspace-tab--active { color: var(--workspace-text); background: var(--surface); }
-.workspace-tab.workspace-tab--active { flex: 0 0 max-content; width: auto; max-width: min(320px, 75%); }
+.workspace-tab.workspace-tab--active { flex: 0 0 max-content; width: auto; min-width: max-content; max-width: min(360px, 100%); }
+@container (max-width: 560px) {
+  .workspace-tab:not(.workspace-tab--active) {
+    flex: 0 1 112px;
+    width: auto;
+    min-width: 64px;
+    padding: 0 4px 0 8px;
+    gap: 4px;
+  }
+}
 .workspace-tab--active::before { position: absolute; inset: 0 0 auto; height: 1.647px; background: #7165ff; content: ""; }
 .workspace-tab button[role="tab"] {
   display: flex;
@@ -427,6 +438,8 @@
 
 .workspace-menu button > span { display: grid; flex: none; place-items: center; width: 16px; height: 16px; }
 .workspace-menu-count, .workspace-menu-group-label { padding: 4px 8px; color: var(--workspace-muted); font-size: 11px; }
+.workspace-tabs-menu { right: 8px; left: auto; width: min(260px, calc(100% - 16px)); }
+.workspace-tabs-menu button[aria-current="true"] { background: #eef2ff; color: var(--accent); font-weight: 600; }
 .workspace-menu [role="group"] { border-top: 1px solid var(--border); }
 .workspace-menu button:hover, .workspace-menu button[aria-current] { background: var(--workspace-strip); }
 .trainer-recovery { flex: none; overflow-wrap: anywhere; }
@@ -832,9 +845,9 @@
   }
   .workspace-panels { padding: 6px max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
   .trainer, .trainer--context { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
-  .workspace-tab { flex: 0 0 auto; width: auto; min-width: 108px; max-width: 180px; padding: 0 6px 0 10px; }
-  .workspace-tab.workspace-tab--active { max-width: min(260px, 72vw); }
-  .workspace-add-tab { width: 38px; }
+  .workspace-tab { flex: 0 0 auto; width: auto; min-width: 84px; max-width: 160px; padding: 0 6px 0 10px; }
+  .workspace-tab.workspace-tab--active { min-width: max-content; max-width: min(300px, 78vw); }
+  .workspace-add-tab { min-width: 38px; }
   .workspace-toolbar-actions { gap: 4px; padding-right: 4px; }
 }
 
@@ -875,7 +888,8 @@
   .workspace-icon-button { width: 44px; height: 44px; }
   .workspace-tab .workspace-icon-button { width: 44px; height: 44px; }
   .workspace-toolbar { height: 44px; }
-  .workspace-add-tab { width: 44px; }
+  .workspace-add-tab { min-width: 44px; width: auto; }
+  .workspace-tabs-list-trigger { width: 44px; height: 44px; }
   .workspace-menu { top: 48px; max-height: calc(100% - 52px); }
   .trainer-composer .workspace-icon-button:first-of-type { width: 44px; height: 44px; }
   .trainer-composer .workspace-icon-button[type="submit"] { width: 44px; height: 44px; }
@@ -898,6 +912,7 @@
   .workspace-sidebar, .workspace-sidebar-backdrop, .trainer-history, .trainer-history-backdrop,
   .workspace-sidebar-close, .workspace-mobile-nav-trigger, .workspace-mobile-panel-btn,
   .trainer-mobile-btn, .trainer-history-close-btn,
+  .workspace-tabs-list-trigger svg,
   .workspace-menu, .workspace-tab-limit, .workspace-error-banner, .workspace-chat-error { transition: none; }
   .trainer-thinking { animation: none; opacity: 0.8; }
 }

@@ -23,6 +23,44 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.sprints-launch-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.sprints-launch-group .sprints-primary-btn {
+  flex: none;
+}
+
+.sprints-launch-hint {
+  flex: 1 1 200px;
+  min-width: 0;
+  color: var(--workspace-muted);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.sprints-alerts {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+
+.sprints-alerts .field-error,
+.sprints-alerts .sprints-warning {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .sprints-top-bar {
@@ -669,6 +707,10 @@
 @container (max-width: 640px) {
   .artifact.sprints {
     padding: 14px 12px 20px;
+  }
+
+  .sprints-header-controls {
+    width: 100%;
   }
 
   .sprints-dates-grid {

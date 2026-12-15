@@ -1,14 +1,16 @@
 """Тесты Wave 2 Подэтап 3B: CRUD бэклога, фильтры, reorder, agent-brief и снятие участника."""
 
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 
 from fastapi import FastAPI
 from httpx import AsyncClient
 
 from app.config import Settings
 from app.core.errors import ErrorResponse
+from app.schemas.backlog import compute_backlog_cycle_time
 from app.storage.database import begin_immediate
-from app.storage.models import Artifact, Sprint
+from app.storage.models import Artifact, BacklogItem, Sprint
 from tests.conftest import ClientOpener
 
 
@@ -70,7 +72,11 @@ async def test_backlog_crud_filters_cyrillic_and_positions(client: AsyncClient) 
         f"/api/v1/projects/{project_id}/backlog", headers=_auth(member_tok)
     )
     assert empty_list.status_code == 200, empty_list.text
-    assert empty_list.json() == {"backlog_version": 0, "items": []}
+    assert empty_list.json() == {
+        "backlog_version": 0,
+        "items": [],
+        "cycle_time": {"median_hours": None, "sample_size": 0},
+    }
 
     # Создаём 3 задачи с разными типами, приоритетами, исполнителями и кириллицей.
     r1 = await client.post(
@@ -528,6 +534,9 @@ async def test_backlog_agent_brief_and_member_removal(
         assert "Запустить пилот сканера CSV среди 50 студентов" in brief["brief_markdown"]
         assert "Спринт 1: Ядро импорта" in brief["brief_markdown"]
         assert item["title"] in brief["brief_markdown"]
+        assert "Передача внешнему агенту и приёмка" in brief["brief_markdown"]
+        assert "вне DreamForge" in brief["brief_markdown"]
+        assert "подтвердите статус задачи в бэклоге DreamForge" in brief["brief_markdown"]
 
     # Удаляем m1 (у него есть задача human_item) -> assignee_user_id сбрасывается,
     # version у human_item становится 2, version у agent_item остаётся 1, backlog_version 2 -> 3.
@@ -561,3 +570,284 @@ async def test_backlog_agent_brief_and_member_removal(
     )
     assert list_after_m2.status_code == 200
     assert list_after_m2.json()["backlog_version"] == 3
+
+
+async def test_backlog_result_url_validation_and_agent_brief(client: AsyncClient) -> None:
+    """Проверяет строгую валидацию result_url (http/https), очистку и вывод в agent-brief."""
+    owner_tok, _owner_id = await _register_user(
+        client, name="Владелец URL", email="url-own@example.com"
+    )
+    project_id = await _create_project(client, owner_tok, title="Проект ссылок")
+
+    for bad_url in (
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "file:///etc/passwd",
+        "/relative/path",
+        "https://",
+        "https://example.com/with space",
+        "https://example.com/" + "a" * 490,
+    ):
+        bad_post = await client.post(
+            f"/api/v1/projects/{project_id}/backlog",
+            headers=_auth(owner_tok),
+            json={"title": "Некорректная ссылка", "result_url": bad_url},
+        )
+        assert bad_post.status_code == 422, (bad_url, bad_post.text)
+
+    created = await client.post(
+        f"/api/v1/projects/{project_id}/backlog",
+        headers=_auth(owner_tok),
+        json={
+            "title": "Ссылка с пробелами",
+            "executor": "agent",
+            "result_url": "  https://github.com/org/repo/pull/42  ",
+            "acceptance_criteria": ["PR открыт"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    item = created.json()
+    assert item["result_url"] == "https://github.com/org/repo/pull/42"
+
+    brief_resp = await client.post(
+        f"/api/v1/projects/{project_id}/backlog/{item['id']}/agent-brief",
+        headers=_auth(owner_tok),
+    )
+    assert brief_resp.status_code == 200, brief_resp.text
+    brief = brief_resp.json()
+    assert brief["result_url"] == "https://github.com/org/repo/pull/42"
+    assert "Ссылка на результат: https://github.com/org/repo/pull/42" in brief["brief_markdown"]
+
+    bad_patch = await client.patch(
+        f"/api/v1/projects/{project_id}/backlog/{item['id']}",
+        headers=_auth(owner_tok),
+        json={"expected_version": 1, "result_url": "javascript:void(0)"},
+    )
+    assert bad_patch.status_code == 422
+
+    for bad_url in ("https:example.com", "https://example.com:99999"):
+        bad_scheme_or_port = await client.patch(
+            f"/api/v1/projects/{project_id}/backlog/{item['id']}",
+            headers=_auth(owner_tok),
+            json={"expected_version": 1, "result_url": bad_url},
+        )
+        assert bad_scheme_or_port.status_code == 422, bad_url
+
+    # Обновляем на http:// и затем очищаем через "" и null.
+    http_patch = await client.patch(
+        f"/api/v1/projects/{project_id}/backlog/{item['id']}",
+        headers=_auth(owner_tok),
+        json={"expected_version": 1, "result_url": "http://localhost:8000/artifact"},
+    )
+    assert http_patch.status_code == 200, http_patch.text
+    assert http_patch.json()["result_url"] == "http://localhost:8000/artifact"
+
+    clear_empty = await client.patch(
+        f"/api/v1/projects/{project_id}/backlog/{item['id']}",
+        headers=_auth(owner_tok),
+        json={"expected_version": 2, "result_url": "   "},
+    )
+    assert clear_empty.status_code == 200
+    assert clear_empty.json()["result_url"] is None
+
+    set_again = await client.patch(
+        f"/api/v1/projects/{project_id}/backlog/{item['id']}",
+        headers=_auth(owner_tok),
+        json={"expected_version": 3, "result_url": "https://example.com/demo"},
+    )
+    assert set_again.status_code == 200
+    assert set_again.json()["result_url"] == "https://example.com/demo"
+
+    clear_null = await client.patch(
+        f"/api/v1/projects/{project_id}/backlog/{item['id']}",
+        headers=_auth(owner_tok),
+        json={"expected_version": 4, "result_url": None},
+    )
+    assert clear_null.status_code == 200
+    assert clear_null.json()["result_url"] is None
+
+
+async def test_backlog_cycle_time_transitions_and_overview(
+    app: FastAPI,
+    client: AsyncClient,
+) -> None:
+    """Проверяет переходы started_at/completed_at, чистый расчёт медианы и /overview."""
+    # Чистые edge-case расчёты медианы с округлением до 2 знаков.
+    t0 = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
+    assert compute_backlog_cycle_time([]).model_dump() == {"median_hours": None, "sample_size": 0}
+
+    sample_items = [
+        BacklogItem(
+            id="s1",
+            project_id="p",
+            title="1h",
+            status="done",
+            started_at=t0,
+            completed_at=t0 + timedelta(hours=1, minutes=20),
+        ),
+        BacklogItem(
+            id="s2",
+            project_id="p",
+            title="3.5h",
+            status="done",
+            started_at=t0,
+            completed_at=t0 + timedelta(hours=3, minutes=30),
+        ),
+        BacklogItem(
+            id="s3",
+            project_id="p",
+            title="direct done",
+            status="done",
+            started_at=None,
+            completed_at=None,
+        ),
+        BacklogItem(
+            id="s4",
+            project_id="p",
+            title="still active",
+            status="in_progress",
+            started_at=t0,
+            completed_at=None,
+        ),
+    ]
+    ct = compute_backlog_cycle_time(sample_items)
+    # Медиана (1.3333..., 3.5) = 2.4166... -> 2.42
+    assert ct.sample_size == 2
+    assert ct.median_hours == 2.42
+
+    owner_tok, _owner_id = await _register_user(
+        client, name="Лид цикла", email="cycle-lead@example.com"
+    )
+    project_id = await _create_project(client, owner_tok, title="Проект цикла")
+
+    # 1. Создание в todo/done -> без меток; в in_progress -> ставится started_at.
+    r_todo = await client.post(
+        f"/api/v1/projects/{project_id}/backlog",
+        headers=_auth(owner_tok),
+        json={"title": "Из todo в work", "status": "todo"},
+    )
+    assert r_todo.status_code == 201
+    d_todo = r_todo.json()
+    assert d_todo["started_at"] is None
+    assert d_todo["completed_at"] is None
+
+    r_direct_done = await client.post(
+        f"/api/v1/projects/{project_id}/backlog",
+        headers=_auth(owner_tok),
+        json={"title": "Сразу done при создании", "status": "done"},
+    )
+    assert r_direct_done.status_code == 201
+    assert r_direct_done.json()["started_at"] is None
+    assert r_direct_done.json()["completed_at"] is None
+
+    r_direct_bypass = await client.post(
+        f"/api/v1/projects/{project_id}/backlog",
+        headers=_auth(owner_tok),
+        json={"title": "Прямой todo -> done", "status": "todo"},
+    )
+    assert r_direct_bypass.status_code == 201
+    p_bypass = await client.patch(
+        f"/api/v1/projects/{project_id}/backlog/{r_direct_bypass.json()['id']}",
+        headers=_auth(owner_tok),
+        json={"expected_version": 1, "status": "done"},
+    )
+    assert p_bypass.status_code == 200
+    assert p_bypass.json()["started_at"] is None
+    assert p_bypass.json()["completed_at"] is None
+
+    r_in_prog = await client.post(
+        f"/api/v1/projects/{project_id}/backlog",
+        headers=_auth(owner_tok),
+        json={"title": "Сразу в работе", "status": "in_progress"},
+    )
+    assert r_in_prog.status_code == 201
+    assert r_in_prog.json()["started_at"] is not None
+    assert r_in_prog.json()["completed_at"] is None
+
+    # Пока нет пар (started_at & completed_at) -> median_hours is None, sample_size == 0.
+    ov0 = await client.get(f"/api/v1/projects/{project_id}/overview", headers=_auth(owner_tok))
+    assert ov0.status_code == 200
+    assert ov0.json()["cycle_time"] == {"median_hours": None, "sample_size": 0}
+
+    # 2. Переход todo -> in_progress -> done и проверка возвратов done -> in_progress -> todo.
+    start_todo = await client.patch(
+        f"/api/v1/projects/{project_id}/backlog/{d_todo['id']}",
+        headers=_auth(owner_tok),
+        json={"expected_version": 1, "status": "in_progress"},
+    )
+    assert start_todo.status_code == 200
+    started_val = start_todo.json()["started_at"]
+    assert started_val is not None
+    assert start_todo.json()["completed_at"] is None
+
+    done_todo = await client.patch(
+        f"/api/v1/projects/{project_id}/backlog/{d_todo['id']}",
+        headers=_auth(owner_tok),
+        json={"expected_version": 2, "status": "done"},
+    )
+    assert done_todo.status_code == 200
+    assert done_todo.json()["started_at"] == started_val
+    assert done_todo.json()["completed_at"] is not None
+
+    # Возврат done -> in_progress сбрасывает completed_at, но сохраняет первый started_at.
+    reopen = await client.patch(
+        f"/api/v1/projects/{project_id}/backlog/{d_todo['id']}",
+        headers=_auth(owner_tok),
+        json={"expected_version": 3, "status": "in_progress"},
+    )
+    assert reopen.status_code == 200
+    assert reopen.json()["started_at"] == started_val
+    assert reopen.json()["completed_at"] is None
+
+    # Перевод done -> todo после done тоже сбрасывает completed_at.
+    done_again = await client.patch(
+        f"/api/v1/projects/{project_id}/backlog/{d_todo['id']}",
+        headers=_auth(owner_tok),
+        json={"expected_version": 4, "status": "done"},
+    )
+    assert done_again.status_code == 200
+    assert done_again.json()["completed_at"] is not None
+
+    back_to_todo = await client.patch(
+        f"/api/v1/projects/{project_id}/backlog/{d_todo['id']}",
+        headers=_auth(owner_tok),
+        json={"expected_version": 5, "status": "todo"},
+    )
+    assert back_to_todo.status_code == 200
+    assert back_to_todo.json()["started_at"] == started_val
+    assert back_to_todo.json()["completed_at"] is None
+
+    # Прямое завершение todo -> done после возврата в очередь не должно попадать в медиану.
+    direct_done_after_return = await client.patch(
+        f"/api/v1/projects/{project_id}/backlog/{d_todo['id']}",
+        headers=_auth(owner_tok),
+        json={"expected_version": 6, "status": "done"},
+    )
+    assert direct_done_after_return.status_code == 200
+    assert direct_done_after_return.json()["completed_at"] is None
+
+    # Завершаем r_in_prog и задаём разницу 2.5 часа в БД для проверки медианы.
+    finish_in_prog = await client.patch(
+        f"/api/v1/projects/{project_id}/backlog/{r_in_prog.json()['id']}",
+        headers=_auth(owner_tok),
+        json={"expected_version": 1, "status": "done"},
+    )
+    assert finish_in_prog.status_code == 200
+    assert finish_in_prog.json()["completed_at"] is not None
+
+    async with begin_immediate(app.state.session_factory) as session:
+        db_item = await session.get(BacklogItem, r_in_prog.json()["id"])
+        assert db_item is not None
+        db_item.started_at = t0
+        db_item.completed_at = t0 + timedelta(hours=2, minutes=30)
+
+    # Фильтр status=todo скрывает done из items, но cycle_time считается по всему проекту.
+    bl_filtered = await client.get(
+        f"/api/v1/projects/{project_id}/backlog?status=todo", headers=_auth(owner_tok)
+    )
+    assert bl_filtered.status_code == 200
+    assert bl_filtered.json()["cycle_time"] == {"median_hours": 2.5, "sample_size": 1}
+
+    ov1 = await client.get(f"/api/v1/projects/{project_id}/overview", headers=_auth(owner_tok))
+    assert ov1.status_code == 200
+    assert ov1.json()["cycle_time"] == {"median_hours": 2.5, "sample_size": 1}

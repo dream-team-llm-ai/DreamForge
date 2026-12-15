@@ -19,6 +19,7 @@ from app.llm.base import (
 )
 from app.llm.prompts import (
     PROMPT_VERSION,
+    SMARTER_SUFFICIENT_METRIC_RE,
     extract_urls,
     scan_text_for_injection,
 )
@@ -151,14 +152,7 @@ _SMARTER_UNCERTAINTY_RE = re.compile(
     r"не\s+зна[юем]|не\s+понима[юем]|затрудня[юе]|не\s+получа[её]тся|не\s+могу\s+придума",
     flags=re.IGNORECASE,
 )
-_SMARTER_SUFFICIENT_METRIC_RE = re.compile(
-    r"\d+\s*(?:%|процент|мин|сек|ч\b|час|дн|нед|месяц|выпис|чел|респондент|студент|пользовател|участник|задач|кейс|сценари|подпис|раз\b|шт|балл|₽|руб)"
-    r"|\d+\s+из\s+\d+"
-    r"|(?:>=|<=|не\s+менее|не\s+ниже|не\s+более|не\s+выше|от|до)\s*\d+"
-    r"|\d{1,2}\s+(?:январ|феврал|март|апрел|ма[яй]|июн|июл|август|сентябр|октябр|ноябр|декабр)"
-    r"|20\d{2}-\d{2}-\d{2}",
-    flags=re.IGNORECASE,
-)
+_SMARTER_SUFFICIENT_METRIC_RE = SMARTER_SUFFICIENT_METRIC_RE
 
 
 @dataclass(slots=True)
@@ -641,6 +635,16 @@ def _safe_material_title(item: MaterialCatalogItem) -> str:
     return title
 
 
+def _wrap_guillemets(text: str) -> str:
+    """Оборачивает текст в «…» без добавления второго слоя кавычек при ведущей «."""
+    stripped = text.strip()
+    if not stripped:
+        return ""
+    if stripped.startswith("«"):
+        return stripped
+    return f"«{stripped}»"
+
+
 def _build_research_analysis_full_patch(
     current_data: dict[str, Any],
     *,
@@ -662,12 +666,15 @@ def _build_research_analysis_full_patch(
         title = safe_titles.get(code, "")
         finding_id = _next_unique_id("ra_f_", existing_ids, len(existing_findings) + 1)
         if title and excerpt:
-            finding_text = f"По материалу {code} («{title}»): «{excerpt}»."
+            finding_text = (
+                f"По материалу {code} ({_wrap_guillemets(title)}): {_wrap_guillemets(excerpt)}."
+            )
         elif excerpt:
-            finding_text = f"По материалу {code}: «{excerpt}»."
+            finding_text = f"По материалу {code}: {_wrap_guillemets(excerpt)}."
         elif title:
             finding_text = (
-                f"По материалу {code} («{title}»): зафиксировано ключевое наблюдение исследования."
+                f"По материалу {code} ({_wrap_guillemets(title)}): "
+                "зафиксировано ключевое наблюдение исследования."
             )
         else:
             finding_text = f"По материалу {code}: зафиксировано ключевое наблюдение исследования."
@@ -695,12 +702,12 @@ def _build_research_analysis_full_patch(
         first_title = safe_titles.get(first_code, "")
         evidence_sources = ", ".join(cited_codes)
         evidence_text = (
-            f"Подтверждено в {evidence_sources} («{first_quote}»)."
+            f"Подтверждено в {evidence_sources} ({_wrap_guillemets(first_quote)})."
             if first_quote
             else f"Подтверждено в {evidence_sources}."
         )
         hypothesis_text = (
-            f"Наблюдение по материалу «{first_title}» ({first_code}) "
+            f"Наблюдение по материалу {_wrap_guillemets(first_title)} ({first_code}) "
             "отражает значимую задачу пользователей"
             if first_title
             else f"Наблюдение из {first_code} отражает значимую задачу пользователей"
@@ -739,17 +746,19 @@ def _build_research_analysis_full_patch(
         codes_text = ", ".join(cited_codes)
         if first_title and first_quote:
             summary_text = (
-                f"Синтез по проведённым материалам {codes_text} (включая «{first_title}»): "
-                f"зафиксировано наблюдение «{first_quote}»."
+                f"Синтез по проведённым материалам {codes_text} "
+                f"(включая {_wrap_guillemets(first_title)}): "
+                f"зафиксировано наблюдение {_wrap_guillemets(first_quote)}."
             )
         elif first_quote:
             summary_text = (
                 f"Синтез по проведённым материалам {codes_text}: "
-                f"зафиксировано наблюдение «{first_quote}»."
+                f"зафиксировано наблюдение {_wrap_guillemets(first_quote)}."
             )
         elif first_title:
             summary_text = (
-                f"Синтез по проведённым материалам {codes_text} (включая «{first_title}»)."
+                f"Синтез по проведённым материалам {codes_text} "
+                f"(включая {_wrap_guillemets(first_title)})."
             )
         else:
             summary_text = (
@@ -797,7 +806,7 @@ def _build_story_map_roles_patch(
     )
     task_desc = (
         (
-            f"На основе {source_code} («{source_excerpt}»): "
+            f"На основе {source_code} ({_wrap_guillemets(source_excerpt)}): "
             "пользователь проверяет список активных подписок."
         )
         if source_code and source_excerpt is not None
@@ -872,8 +881,8 @@ def _build_field_patch(
             existing = list(current_data.get("funnel_levels") or [])
             next_order = len(existing) + 1
             funnel_text = (
-                f"По {source_code} («{source_excerpt}»): система автоматически устраняет "
-                "зафиксированную проблему без ручной проверки."
+                f"По {source_code} ({_wrap_guillemets(source_excerpt)}): система автоматически "
+                "устраняет зафиксированную проблему без ручной проверки."
                 if source_code and source_excerpt is not None
                 else "Студент сразу видит неиспользуемые регулярные списания без ручного поиска."
             )
@@ -883,16 +892,16 @@ def _build_field_patch(
             if source_code and source_excerpt is not None:
                 grounded_ikr = {
                     "level_1_self_service": (
-                        f"По {source_code} («{source_excerpt}»): сервис сам решает "
+                        f"По {source_code} ({_wrap_guillemets(source_excerpt)}): сервис сам решает "
                         "обнаруженную проблему без лишних действий пользователя."
                     ),
                     "level_2_no_system": (
-                        f"По {source_code} («{source_excerpt}»): нужный результат достигается "
-                        "сценарием пользователя без запуска отдельного сервиса."
+                        f"По {source_code} ({_wrap_guillemets(source_excerpt)}): нужный результат "
+                        "достигается сценарием пользователя без запуска отдельного сервиса."
                     ),
                     "level_3_no_need": (
-                        f"По {source_code} («{source_excerpt}»): причина сложности устранена "
-                        "в среде до обращения пользователя."
+                        f"По {source_code} ({_wrap_guillemets(source_excerpt)}): причина сложности "
+                        "устранена в среде до обращения пользователя."
                     ),
                 }
                 patch = {target_field: grounded_ikr[target_field]}
@@ -946,7 +955,8 @@ def _build_field_patch(
         if target_field == "research_questions":
             existing_q = list(current_data.get("research_questions") or [])
             q_text = (
-                f"Что именно происходило в сценарии из {source_code} («{source_excerpt}»)?"
+                f"Что именно происходило в сценарии из {source_code} "
+                f"({_wrap_guillemets(source_excerpt)})?"
                 if source_code and source_excerpt is not None
                 else "Когда вы в последний раз проверяли регулярные списания в выписке?"
             )
@@ -1860,14 +1870,15 @@ class MockLLMProvider:
         if ctx.mode == "general":
             if len(evidence_quotes) > 1:
                 pairs_text = "; ".join(
-                    f"{quote['source_id']} («{quote['quote']}»)" for quote in evidence_quotes
+                    f"{quote['source_id']} ({_wrap_guillemets(quote['quote'])})"
+                    for quote in evidence_quotes
                 )
                 reply_text = (
                     f"Изучил материалы {pairs_text}. Обсудим следующий шаг по этим наблюдениям."
                 )
             elif source_label and source_excerpt is not None:
                 reply_text = (
-                    f"Изучил материал {source_label} («{source_excerpt}»). "
+                    f"Изучил материал {source_label} ({_wrap_guillemets(source_excerpt)}). "
                     "Обсудим следующий шаг по этому наблюдению."
                 )
             elif primary_code:
@@ -2059,12 +2070,18 @@ class MockLLMProvider:
                 if source_label
                 else "Подготовил "
             )
+            sample_caveat = (
+                " По одному интервью (ограниченная выборка) рано делать общие выводы — "
+                "для проверки стоит провести ещё несколько интервью."
+                if len(cited_ids) == 1 and cited_ids[0].startswith("R")
+                else ""
+            )
             return self._stop_response(
                 {
                     "mode": "research_analysis",
                     "reply": (
                         f"{reply_prefix}полный черновик синтеза исследования "
-                        f"в проекте «{project_title}»."
+                        f"в проекте «{project_title}».{sample_caveat}"
                     ),
                     "questions": [
                         "Применим эти выводы исследования или скорректируем формулировки?"

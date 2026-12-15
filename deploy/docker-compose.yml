@@ -10,6 +10,8 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.backend
+      args:
+        BUILD_SHA: ${BUILD_SHA:-dev}
     networks:
       dreamforge_net:
         ipv4_address: 172.28.0.20

@@ -3,9 +3,17 @@ import { AccountLayout, PasswordField, validAccountEmail } from './AccountLayout
 import { accountApi } from './api/account'
 import { errorMessage } from './api/client'
 import { Field, PrimaryButton } from './ui'
-import { LegalLinks } from './Legal'
+import { LegalLinks, resolvePilotOperator, type PilotOperator } from './Legal'
 
-export function PasswordReset({ initialEmail, onBack }: { initialEmail: string; onBack: () => void }) {
+export function PasswordReset({
+  initialEmail,
+  operator,
+  onBack,
+}: {
+  initialEmail: string
+  operator?: PilotOperator
+  onBack: () => void
+}) {
   const [email, setEmail] = useState(initialEmail)
   const [codeSent, setCodeSent] = useState(false)
   const [code, setCode] = useState('')
@@ -15,6 +23,7 @@ export function PasswordReset({ initialEmail, onBack }: { initialEmail: string; 
   const [busy, setBusy] = useState(false)
   const [done, setDone] = useState(false)
   const attempt = useRef<AbortController | null>(null)
+  const activeOperator = operator ?? resolvePilotOperator()
   useEffect(() => () => attempt.current?.abort(), [])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -53,11 +62,21 @@ export function PasswordReset({ initialEmail, onBack }: { initialEmail: string; 
 
   return (
     <AccountLayout title="Восстановление пароля">
-      {!codeSent && !done && <p className="reset-help">Введите подтверждённый адрес почты вашего аккаунта. <a href="/faq">Помощь с доступом</a></p>}
+      {!done && (
+        <p className="reset-help">
+          {codeSent
+            ? 'Код действует 10 минут.'
+            : 'Введите подтверждённый адрес почты вашего аккаунта для сброса пароля.'}{' '}
+          <a href="/faq">Помощь с доступом</a>
+        </p>
+      )}
       {!done && <form className="registration-form" onSubmit={submit}>
-        <Field id="reset-email" name="email" label="Электронная почта" type="email" autoComplete="email"
-          value={email} required disabled={busy || codeSent}
+        <Field id="reset-email" name="email" label="Электронная почта" type="email" autoComplete="email" spellCheck={false}
+          aria-describedby="reset-email-hint" value={email} required disabled={busy || codeSent}
           onChange={event => setEmail(event.target.value)} />
+        <p className="field-hint" id="reset-email-hint">
+          Код отправляется только на подтверждённый адрес почты. Если почта ещё не подтверждена или письмо не пришло, обратитесь к организатору пилота — {activeOperator.contact}.
+        </p>
         {codeSent && <>
           <Field id="reset-code" name="code" label="Шестизначный код" inputMode="numeric"
             autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required value={code}

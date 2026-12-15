@@ -798,6 +798,16 @@ def _validate_domain_draft(
             status_code=502,
             details={"reason": "disallowed_user_id", "violations": ["DISALLOWED_USER_ID"]},
         )
+    if any(item.verified_in_review_id is not None for item in review_patch.items.improvements):
+        raise AppError(
+            code="LLM_INVALID_JSON",
+            message="ИИ-черновик встречи не должен заполнять verified_in_review_id",
+            status_code=502,
+            details={
+                "reason": "disallowed_verified_in_review_id",
+                "violations": ["DISALLOWED_VERIFIED_IN_REVIEW_ID"],
+            },
+        )
     if review_patch.sprint_id is not None:
         raw_sprint_ids = current_artifact_data.get("sprint_ids")
         known_sprints = (
@@ -1124,6 +1134,7 @@ def parse_and_validate_envelope(
     decoder = json.JSONDecoder(
         parse_constant=_parse_finite_json_float,
         parse_float=_parse_finite_json_float,
+        strict=False,
     )
     try:
         decoded_obj, end_idx = decoder.raw_decode(cleaned)

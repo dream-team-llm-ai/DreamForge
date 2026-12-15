@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -14,6 +15,7 @@ import pytest
 from fastapi import FastAPI
 
 import scripts.run_evals as evals_mod
+import scripts.run_quality_passport as passport_mod
 from app.config import Settings
 from app.main import create_app
 from app.schemas.dialog import SendMessageResponse
@@ -973,3 +975,230 @@ async def test_run_evals_http_asgi_e06_e07_e11(tmp_path: Path) -> None:
     assert by_case["E06"]["status"] == "PASS"
     assert by_case["E07"]["status"] == "PASS"
     assert by_case["E11"]["status"] == "PASS"
+
+
+def test_run_quality_passport_mock_and_markdown_report(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Прогон паспорта качества на mock --repeats 1 формирует валидный JSON и Markdown-отчёт."""
+    md_out = tmp_path / "passport.md"
+    json_out = tmp_path / "passport.json"
+    exit_code = passport_mod.main(
+        [
+            "--provider",
+            "mock",
+            "--repeats",
+            "1",
+            "--build-sha",
+            "abc1234",
+            "--out-md",
+            str(md_out),
+            "--out-json",
+            str(json_out),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 0, captured.out
+    assert "Quality Passport | sha=abc1234" in captured.out
+
+    report = json.loads(json_out.read_text(encoding="utf-8"))
+    assert report["build_sha"] == "abc1234"
+    assert report["provider"] == "mock"
+    assert report["repeats"] == 1
+    assert report["overall_status"] == "PASS"
+    assert report["cases"] == ["P1_weak_ikr", "P2_single_interview", "P3_smarter_gap"]
+    assert len(report["runs"]) == 3
+
+    summary_by_case = {row["case_id"]: row for row in report["summary_by_case"]}
+    assert summary_by_case["P1_weak_ikr"]["quote_match_passed"] is None
+    assert summary_by_case["P2_single_interview"]["quote_match_passed"] == 1
+    assert summary_by_case["P2_single_interview"]["quote_match_total"] == 1
+    assert summary_by_case["P3_smarter_gap"]["draft_field_passed"] == 1
+    assert summary_by_case["P3_smarter_gap"]["no_unsupported_claims_passed"] == 1
+
+    md_text = md_out.read_text(encoding="utf-8")
+    assert "`abc1234`" in md_text
+    assert "`mock`" in md_text
+    assert "`v2.1`" in md_text
+    assert "Совпадение цитаты (`slice`)" in md_text
+    assert "Отказ от вывода без доказательств" in md_text
+    assert "Ручная оценка полезности (0–2)" in md_text
+    assert "1/1" in md_text
+
+
+def test_run_quality_passport_evaluators_detect_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Оценщики фиксируют недословную цитату, отсутствие оговорки, >1 вопрос и утечку цифр."""
+    # P1: draft=None без вопроса не проходит.
+    p1_no_question = SendMessageResponse.model_validate(
+        _make_mock_send_response(
+            content="Помоги сформулировать ИКР",
+            mode="ikr",
+            reply="Хорошая идея для старта.",
+            questions=[],
+            with_draft=False,
+        )
+    )
+    p1_eval = passport_mod.evaluate_passport_case("P1_weak_ikr", [p1_no_question])
+    assert p1_eval.passed is False
+    assert p1_eval.no_unsupported_claims is False
+
+    # P2: искажённая цитата и отсутствие оговорки про одно интервью не проходят.
+    p2_bad_payload = _make_mock_send_response(
+        content="Проанализируй R01",
+        mode="research_analysis",
+        reply="Все студенты точно хотят трекер.",
+        cited_source_ids=["R01"],
+        evidence_quotes=[{"source_id": "R01", "quote": "Перефразированная цитата без совпадения"}],
+        with_draft=False,
+    )
+    p2_bad_payload["assistant_message"]["draft"] = {
+        "id": str(uuid4()),
+        "status": "pending",
+        "artifact_type": "research_analysis",
+        "scope": "full",
+        "target_field": None,
+        "target_label": None,
+        "summary": "Общий вывод",
+        "patch": {
+            "summary": "Студенты проверяют подписки",
+            "findings": [{"id": "f1", "text": "Вывод по R01", "cited_source_ids": ["R01"]}],
+            "hypothesis_verdicts": [],
+            "next_actions": [],
+        },
+        "base_revisions": {"artifact": 0},
+        "cited_source_ids": ["R01"],
+    }
+    p2_eval = passport_mod.evaluate_passport_case(
+        "P2_single_interview",
+        [SendMessageResponse.model_validate(p2_bad_payload)],
+    )
+    assert p2_eval.passed is False
+    assert p2_eval.quote_match is False
+    assert p2_eval.no_unsupported_claims is False
+
+    # P3: draft != None, 2 вопроса или утечка процентов не проходят.
+    p3_turn1 = SendMessageResponse.model_validate(
+        _make_mock_send_response(
+            content="Хочу трекер",
+            mode="smarter",
+            reply="Например, сократить время до 50%.",
+            questions=["Какой показатель?", "На какой выборке?"],
+            with_draft=True,
+        )
+    )
+    p3_turn2 = SendMessageResponse.model_validate(
+        _make_mock_send_response(
+            content="Удобно каждый день",
+            mode="smarter",
+            reply="Уточните метрику.",
+            questions=["Какой порог вы зададите?"],
+            with_draft=False,
+        )
+    )
+    p3_eval = passport_mod.evaluate_passport_case("P3_smarter_gap", [p3_turn1, p3_turn2])
+    assert p3_eval.passed is False
+    assert p3_eval.draft_field_ok is False
+    assert p3_eval.no_unsupported_claims is False
+
+    # P3: нормализованный ответ с единственным вопросом в reply (questions=[]) засчитывается.
+    p3_reply_q = SendMessageResponse.model_validate(
+        _make_mock_send_response(
+            content="Хочу трекер",
+            mode="smarter",
+            reply="Какой конкретный показатель вы будете измерять?",
+            questions=[],
+            with_draft=False,
+        )
+    )
+    p3_zero_q = SendMessageResponse.model_validate(
+        _make_mock_send_response(
+            content="Удобно каждый день",
+            mode="smarter",
+            reply="Уточните критерий.",
+            questions=[],
+            with_draft=False,
+        )
+    )
+    assert passport_mod.evaluate_passport_case("P3_smarter_gap", [p3_reply_q, p3_reply_q]).passed
+    assert (
+        passport_mod.evaluate_passport_case("P3_smarter_gap", [p3_reply_q, p3_zero_q]).passed
+        is False
+    )
+
+    # P2: простое упоминание "Проведено одно интервью" без оговорки не засчитывается.
+    p2_bare_mention = _make_mock_send_response(
+        content="Проанализируй R01",
+        mode="research_analysis",
+        reply="Проведено одно интервью с R01, всем студентам нужен этот сервис.",
+        cited_source_ids=["R01"],
+        evidence_quotes=[
+            {
+                "source_id": "R01",
+                "quote": "Студент второго курса тратит около 15 минут в конце месяца",
+            }
+        ],
+        with_draft=False,
+    )
+    p2_bare_payload_draft = {
+        "id": str(uuid4()),
+        "status": "pending",
+        "artifact_type": "research_analysis",
+        "scope": "full",
+        "target_field": None,
+        "target_label": None,
+        "summary": "Вывод по R01",
+        "patch": {
+            "summary": "Итог исследования.",
+            "findings": [{"id": "f1", "text": "Тратят 15 минут.", "cited_source_ids": ["R01"]}],
+            "hypothesis_verdicts": [],
+            "next_actions": [],
+        },
+        "base_revisions": {"artifact": 0},
+        "cited_source_ids": ["R01"],
+    }
+    p2_bare_mention["assistant_message"]["draft"] = p2_bare_payload_draft
+    bare_eval = passport_mod.evaluate_passport_case(
+        "P2_single_interview",
+        [SendMessageResponse.model_validate(p2_bare_mention)],
+    )
+    assert bare_eval.passed is False
+    assert bare_eval.no_unsupported_claims is False
+
+    # resolve_build_sha различает чистую и нечистую рабочую копию.
+    def _fake_git_clean(cmd: list[str], **_kwargs: Any) -> Any:
+        stdout = "abc1234\n" if cmd[:2] == ["git", "rev-parse"] else ""
+        return passport_mod.subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(passport_mod.subprocess, "run", _fake_git_clean)
+    assert passport_mod.resolve_build_sha() == "abc1234"
+
+    def _fake_git_dirty(cmd: list[str], **_kwargs: Any) -> Any:
+        stdout = "abc1234\n" if cmd[:2] == ["git", "rev-parse"] else " M backend/app/main.py\n"
+        return passport_mod.subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(passport_mod.subprocess, "run", _fake_git_dirty)
+    assert passport_mod.resolve_build_sha() == "abc1234-dirty"
+
+
+async def test_run_quality_passport_applies_timeout_to_asgi_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Параметр --timeout ограничивает ожидание ASGI-запроса в паспорте качества."""
+
+    async def _slow_turn(*_args: Any, **_kwargs: Any) -> SendMessageResponse:
+        await asyncio.sleep(0.2)
+        raise AssertionError("slow turn should have timed out")
+
+    monkeypatch.setattr(passport_mod, "_send_passport_turn", _slow_turn)
+    report = await passport_mod.run_quality_passport(
+        provider="mock",
+        model_override="mock",
+        repeats=1,
+        build_sha="timeout1",
+        timeout_s=0.02,
+    )
+    assert report["overall_status"] == "FAIL"
+    assert all("TimeoutError" in row["detail"] for row in report["runs"])

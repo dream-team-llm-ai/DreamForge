@@ -187,6 +187,11 @@
       },
       "AdminMetrics": {
         "properties": {
+          "build_sha": {
+            "default": "dev",
+            "title": "Build Sha",
+            "type": "string"
+          },
           "days": {
             "items": {
               "$ref": "#/components/schemas/AdminDayUsage"
@@ -200,6 +205,11 @@
             },
             "title": "Errors By Code",
             "type": "object"
+          },
+          "llm_model": {
+            "default": "mock",
+            "title": "Llm Model",
+            "type": "string"
           },
           "retained_projects_created": {
             "title": "Retained Projects Created",
@@ -253,6 +263,17 @@
           "item_id": {
             "title": "Item Id",
             "type": "string"
+          },
+          "result_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Url"
           },
           "title": {
             "title": "Title",
@@ -461,6 +482,11 @@
             ],
             "title": "Module Type",
             "type": "string"
+          },
+          "needs_review": {
+            "default": false,
+            "title": "Needs Review",
+            "type": "boolean"
           },
           "status": {
             "title": "Status",
@@ -779,6 +805,30 @@
         "title": "AuthTokenResponse",
         "type": "object"
       },
+      "BacklogCycleTimeOut": {
+        "description": "Серверная медиана времени выполнения задач бэклога in_progress -> done.",
+        "properties": {
+          "median_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Hours"
+          },
+          "sample_size": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Sample Size",
+            "type": "integer"
+          }
+        },
+        "title": "BacklogCycleTimeOut",
+        "type": "object"
+      },
       "BacklogItemCreate": {
         "additionalProperties": false,
         "description": "Запрос на создание новой задачи в бэклоге продукта.",
@@ -859,6 +909,18 @@
             "title": "Priority",
             "type": "string"
           },
+          "result_url": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Url"
+          },
           "status": {
             "default": "todo",
             "enum": [
@@ -915,6 +977,18 @@
               }
             ],
             "title": "Assignee User Id"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
           },
           "created_at": {
             "format": "date-time",
@@ -979,6 +1053,29 @@
           "project_id": {
             "title": "Project Id",
             "type": "string"
+          },
+          "result_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Url"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
           },
           "status": {
             "enum": [
@@ -1113,6 +1210,18 @@
             "title": "Priority",
             "type": "string"
           },
+          "result_url": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Url"
+          },
           "status": {
             "enum": [
               "todo",
@@ -1154,6 +1263,9 @@
           "backlog_version": {
             "title": "Backlog Version",
             "type": "integer"
+          },
+          "cycle_time": {
+            "$ref": "#/components/schemas/BacklogCycleTimeOut"
           },
           "items": {
             "items": {
@@ -1807,8 +1919,16 @@
       "HealthResponse": {
         "description": "Схема ответа проверки работоспособности сервиса.",
         "properties": {
+          "build_sha": {
+            "title": "Build Sha",
+            "type": "string"
+          },
           "db": {
             "title": "Db",
+            "type": "string"
+          },
+          "llm_model": {
+            "title": "Llm Model",
             "type": "string"
           },
           "llm_provider": {
@@ -1823,6 +1943,8 @@
         "required": [
           "status",
           "llm_provider",
+          "llm_model",
+          "build_sha",
           "db"
         ],
         "title": "HealthResponse",
@@ -2738,6 +2860,9 @@
             ],
             "title": "Current Stage"
           },
+          "cycle_time": {
+            "$ref": "#/components/schemas/BacklogCycleTimeOut"
+          },
           "onboarding_completed": {
             "title": "Onboarding Completed",
             "type": "boolean"
@@ -2782,8 +2907,62 @@
         "title": "ProjectOverviewOut",
         "type": "object"
       },
+      "ProjectRecapOut": {
+        "description": "Персональная сводка «Что изменилось для меня» без истории визитов и LLM.",
+        "properties": {
+          "first_step": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecapFirstStepOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "has_personal_updates": {
+            "title": "Has Personal Updates",
+            "type": "boolean"
+          },
+          "my_action_items": {
+            "items": {
+              "$ref": "#/components/schemas/RecapActionItemOut"
+            },
+            "title": "My Action Items",
+            "type": "array"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "recent_team_decisions": {
+            "items": {
+              "$ref": "#/components/schemas/RecapDecisionOut"
+            },
+            "title": "Recent Team Decisions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "project_id",
+          "has_personal_updates"
+        ],
+        "title": "ProjectRecapOut",
+        "type": "object"
+      },
       "ProjectSearchHit": {
         "properties": {
+          "field_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field Key"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -2793,7 +2972,9 @@
               "project",
               "artifact",
               "material",
-              "task"
+              "task",
+              "sprint",
+              "review"
             ],
             "title": "Kind",
             "type": "string"
@@ -2809,6 +2990,17 @@
           "project_title": {
             "title": "Project Title",
             "type": "string"
+          },
+          "snippet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snippet"
           },
           "title": {
             "title": "Title",
@@ -2843,6 +3035,198 @@
           }
         },
         "title": "ProjectUpdate",
+        "type": "object"
+      },
+      "RecapActionItemOut": {
+        "description": "Активная задача бэклога или открытое улучшение ретро для текущего участника.",
+        "properties": {
+          "due_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due Date"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "backlog",
+              "retro_improvement"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Priority"
+          },
+          "review_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Id"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "target_tool": {
+            "enum": [
+              "backlog",
+              "team_reviews"
+            ],
+            "title": "Target Tool",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "title",
+          "target_tool",
+          "status"
+        ],
+        "title": "RecapActionItemOut",
+        "type": "object"
+      },
+      "RecapDecisionOut": {
+        "description": "Подтверждённое решение коллеги по артефакту для персонального recap.",
+        "properties": {
+          "author_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author Name"
+          },
+          "author_user_id": {
+            "title": "Author User Id",
+            "type": "string"
+          },
+          "cited_source_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Cited Source Ids",
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "module": {
+            "title": "Module",
+            "type": "string"
+          },
+          "rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rationale"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "module",
+          "version",
+          "author_user_id",
+          "source",
+          "created_at"
+        ],
+        "title": "RecapDecisionOut",
+        "type": "object"
+      },
+      "RecapFirstStepOut": {
+        "description": "Конкретный первый шаг для персонального блока «Что изменилось для меня».",
+        "properties": {
+          "item_id": {
+            "title": "Item Id",
+            "type": "string"
+          },
+          "item_kind": {
+            "enum": [
+              "backlog",
+              "retro_improvement"
+            ],
+            "title": "Item Kind",
+            "type": "string"
+          },
+          "item_title": {
+            "title": "Item Title",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "target_tool": {
+            "enum": [
+              "backlog",
+              "team_reviews"
+            ],
+            "title": "Target Tool",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_tool",
+          "item_kind",
+          "item_id",
+          "item_title",
+          "label"
+        ],
+        "title": "RecapFirstStepOut",
         "type": "object"
       },
       "RegisterRequest": {
@@ -2932,6 +3316,18 @@
             ],
             "title": "Due Date"
           },
+          "outcome_note": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome Note"
+          },
           "owner_user_id": {
             "anyOf": [
               {
@@ -2943,6 +3339,39 @@
               }
             ],
             "title": "Owner User Id"
+          },
+          "status": {
+            "default": "open",
+            "enum": [
+              "open",
+              "done"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "verified_at": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified At"
+          },
+          "verified_in_review_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified In Review Id"
           }
         },
         "required": [
@@ -14325,6 +14754,172 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/recap": {
+      "get": {
+        "description": "Возвращает персональную сводку «Что изменилось для меня» для участника проекта.",
+        "operationId": "projects_get_recap",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectRecapOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Некорректный запрос"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Ошибка аутентификации"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Доступ запрещён"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Ресурс не найден"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Метод не разрешён"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Конфликт состояния или версии"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Превышен размер тела запроса"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Ошибка валидации входных данных"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Сервис перегружен, повторите позже",
+            "headers": {
+              "Retry-After": {
+                "description": "Рекомендуемая задержка перед повтором запроса в секундах",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Внутренняя ошибка сервера"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Ошибка внешнего провайдера LLM"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Превышен таймаут ответа LLM"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Recap",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/sprints": {
       "get": {
         "description": "Возвращает список спринтов проекта в порядке убывания номера.",
@@ -16482,6 +17077,23 @@
               "minLength": 2,
               "title": "Q",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
             }
           }
         ],

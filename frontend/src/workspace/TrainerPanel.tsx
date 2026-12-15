@@ -15,6 +15,7 @@ export function TrainerPanel() {
     materials,
     materialIds,
     draftErrors,
+    staleDrafts,
     draftOperations,
     pendingDialog,
     chatStatusNotice,
@@ -163,6 +164,7 @@ export function TrainerPanel() {
           materials={materials}
           materialIds={materialIds}
           draftErrors={draftErrors}
+          staleDrafts={staleDrafts}
           draftOperations={draftOperations}
           busy={Boolean(pendingDialog)}
           statusNotice={chatStatusNotice}
@@ -178,6 +180,7 @@ export function TrainerPanel() {
           onSend={actions.send}
           onApplyDraft={actions.applyDraft}
           onDismissDraft={actions.dismissDraft}
+          onRebuildDraft={actions.rebuildDraft}
           onManualFinding={openManualFinding}
         />
         {state.sendError && <div className="workspace-chat-error trainer-recovery">

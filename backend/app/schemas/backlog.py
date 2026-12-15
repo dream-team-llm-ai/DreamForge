@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import math
 import re
+import statistics
+import urllib.parse
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Literal, Protocol, Self
 
 from pydantic import (
     AliasChoices,
@@ -18,7 +20,12 @@ from pydantic import (
     model_validator,
 )
 
-from app.schemas.project import OverviewModuleStatus
+from app.schemas.project import (
+    BacklogCycleTimeOut as BacklogCycleTimeOut,
+)
+from app.schemas.project import (
+    OverviewModuleStatus,
+)
 
 BacklogItemType = Literal["story", "task", "bug", "improvement"]
 BacklogPriority = Literal["low", "medium", "high", "critical"]
@@ -38,6 +45,36 @@ def _normalize_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=UTC)
     return value.astimezone(UTC)
+
+
+def _normalize_optional_utc(value: datetime | None) -> datetime | None:
+    """Гарантирует tzinfo=UTC для необязательных меток времени."""
+    if value is None:
+        return None
+    return _normalize_utc(value)
+
+
+def _validate_result_url(value: str | None) -> str | None:
+    """Проверяет ссылку результата задачи: строго http/https с непустым хостом."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > 500:
+        raise ValueError("Длина result_url не должна превышать 500 символов")
+    if any(ord(ch) < 32 or ch.isspace() for ch in cleaned):
+        raise ValueError("Поле result_url не должно содержать пробелы и управляющие символы")
+    if not cleaned.lower().startswith(("http://", "https://")):
+        raise ValueError("Поле result_url должно быть корректной ссылкой http:// или https://")
+    parsed = urllib.parse.urlsplit(cleaned)
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError("Поле result_url содержит некорректный порт") from exc
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("Поле result_url должно быть корректной ссылкой http:// или https://")
+    return cleaned
 
 
 def _validate_non_bool_float(value: Any, *, field_label: str) -> float | None:
@@ -106,6 +143,7 @@ class BacklogItemCreate(BaseModel):
     executor_reason: str = Field(default="", max_length=1000)
     estimate_hours: float | None = Field(default=None, ge=0.0, le=10000.0)
     story_points: int | None = Field(default=None, ge=0, le=1000)
+    result_url: str | None = Field(default=None, max_length=500)
     acceptance_criteria: list[str] = Field(default_factory=list, max_length=20)
 
     @field_validator("title")
@@ -135,6 +173,13 @@ class BacklogItemCreate(BaseModel):
     @classmethod
     def check_story_points(cls, value: Any) -> int | None:
         return _validate_non_bool_int(value, field_label="story_points")
+
+    @field_validator("result_url", mode="before")
+    @classmethod
+    def check_result_url(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        return _validate_result_url(value)
 
     @field_validator("acceptance_criteria")
     @classmethod
@@ -202,6 +247,7 @@ class BacklogItemUpdate(BaseModel):
         default=None, ge=0.0, le=10000.0, json_schema_extra=_drop_default
     )
     story_points: int | None = Field(default=None, ge=0, le=1000, json_schema_extra=_drop_default)
+    result_url: str | None = Field(default=None, max_length=500, json_schema_extra=_drop_default)
     acceptance_criteria: Annotated[
         list[str] | None,
         WithJsonSchema(
@@ -243,6 +289,13 @@ class BacklogItemUpdate(BaseModel):
     @classmethod
     def check_story_points(cls, value: Any) -> int | None:
         return _validate_non_bool_int(value, field_label="story_points")
+
+    @field_validator("result_url", mode="before")
+    @classmethod
+    def check_result_url(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        return _validate_result_url(value)
 
     @field_validator("acceptance_criteria")
     @classmethod
@@ -319,13 +372,21 @@ class BacklogItemOut(BaseModel):
     executor_reason: str
     estimate_hours: float | None = None
     story_points: int | None = None
+    result_url: str | None = None
     acceptance_criteria: list[str] = Field(
         validation_alias=AliasChoices("acceptance_criteria", "acceptance_criteria_json")
     )
     position: int
     version: int
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("started_at", "completed_at")
+    @classmethod
+    def normalize_optional_utc_timestamps(cls, value: datetime | None) -> datetime | None:
+        return _normalize_optional_utc(value)
 
     @field_validator("created_at", "updated_at")
     @classmethod
@@ -338,6 +399,9 @@ class BacklogListResponse(BaseModel):
 
     backlog_version: int
     items: list[BacklogItemOut]
+    cycle_time: BacklogCycleTimeOut = Field(
+        default_factory=lambda: BacklogCycleTimeOut(median_hours=None, sample_size=0)
+    )
 
 
 class AgentBriefOut(BaseModel):
@@ -346,6 +410,7 @@ class AgentBriefOut(BaseModel):
     item_id: str
     executor: BacklogExecutor
     title: str
+    result_url: str | None = None
     brief_markdown: str
     acceptance_criteria: list[str]
     context_summary: str
@@ -485,3 +550,35 @@ def compute_backlog_overview_status(
     if any(est_h is not None or sp is not None for est_h, sp in estimates):
         return "done"
     return "in_progress"
+
+
+class _CycleTimeItem(Protocol):
+    @property
+    def status(self) -> str: ...
+
+    @property
+    def started_at(self) -> datetime | None: ...
+
+    @property
+    def completed_at(self) -> datetime | None: ...
+
+
+def compute_backlog_cycle_time(items: Sequence[_CycleTimeItem]) -> BacklogCycleTimeOut:
+    """Вычисляет медиану длительности выполнения задач in_progress -> done в часах."""
+    durations_hours: list[float] = []
+    for item in items:
+        if item.status != "done" or item.started_at is None or item.completed_at is None:
+            continue
+        started = _normalize_utc(item.started_at)
+        completed = _normalize_utc(item.completed_at)
+        seconds = (completed - started).total_seconds()
+        if seconds < 0.0:
+            continue
+        durations_hours.append(seconds / 3600.0)
+
+    if not durations_hours:
+        return BacklogCycleTimeOut(median_hours=None, sample_size=0)
+    return BacklogCycleTimeOut(
+        median_hours=round(float(statistics.median(durations_hours)), 2),
+        sample_size=len(durations_hours),
+    )

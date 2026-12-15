@@ -56,6 +56,8 @@ class AdminDayUsage(BaseModel):
 
 class AdminMetrics(BaseModel):
     timezone: str = "Asia/Yekaterinburg"
+    build_sha: str = "dev"
+    llm_model: str = "mock"
     retained_projects_created: int
     retained_projects_total: int
     days: list[AdminDayUsage]
@@ -75,7 +77,10 @@ class AdminDeleteRequest(BaseModel):
 
 @router.get("/metrics")
 async def admin_metrics(
-    _admin: AdminDep, session: DbSessionDep, days: Annotated[int, Query(ge=1, le=90)] = 14
+    _admin: AdminDep,
+    session: DbSessionDep,
+    settings: SettingsDep,
+    days: Annotated[int, Query(ge=1, le=90)] = 14,
 ) -> AdminMetrics:
     zone = timezone(timedelta(hours=5))
     today = utc_now().astimezone(zone).date()
@@ -117,6 +122,8 @@ async def admin_metrics(
         )
     ).all()
     return AdminMetrics(
+        build_sha=settings.app_build_sha,
+        llm_model=settings.active_llm_model,
         retained_projects_created=(
             await session.scalar(select(func.count(Project.id)).where(Project.created_at >= start))
         )

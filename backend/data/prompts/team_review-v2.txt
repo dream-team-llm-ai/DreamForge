@@ -25,5 +25,5 @@
     }
   }
 - Критичные инварианты:
-  1. Строго 0 PII: поле `owner_user_id` в `improvements` ВСЕГДА равно `null`.
+  1. Строго 0 PII: поле `owner_user_id` в `improvements` ВСЕГДА равно `null`, а `verified_in_review_id` не указывай (не копируй служебное поле `has_owner` из контекста в `improvements`). При явной просьбе команды допустимы `status` (`"open"` | `"done"`), `outcome_note` и `verified_at` (`YYYY-MM-DD`).
   2. Указывай только существующий sprint_id (из current_artifact.sprint_ids или get_sprint()) либо null. Неиспользуемые списки оставляй пустыми [] (например demonstrated/feedback для retro); никогда не вставляй пустые строки "" в массивы.

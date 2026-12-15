@@ -40,6 +40,7 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
     ("PATCH", "/api/v1/projects/{project_id}"),
     ("PUT", "/api/v1/projects/{project_id}/onboarding"),
     ("GET", "/api/v1/projects/{project_id}/overview"),
+    ("GET", "/api/v1/projects/{project_id}/recap"),
     ("GET", "/api/v1/projects/{project_id}/backlog"),
     ("POST", "/api/v1/projects/{project_id}/backlog"),
     ("POST", "/api/v1/projects/{project_id}/backlog/reorder"),
@@ -133,8 +134,18 @@ def test_openapi_matches_committed_snapshot(app: FastAPI) -> None:
         assert "anyOf" not in prop
         assert "default" not in prop
         assert prop.get("type") != "null"
-    for nullable_field in ("assignee_user_id", "estimate_hours", "story_points"):
+    for nullable_field in ("assignee_user_id", "estimate_hours", "story_points", "result_url"):
         assert "default" not in backlog_update_schema["properties"][nullable_field]
+
+    assert "BacklogCycleTimeOut" in schemas
+    assert (
+        schemas["BacklogListResponse"]["properties"]["cycle_time"]["$ref"]
+        == "#/components/schemas/BacklogCycleTimeOut"
+    )
+    assert (
+        schemas["ProjectOverviewOut"]["properties"]["cycle_time"]["$ref"]
+        == "#/components/schemas/BacklogCycleTimeOut"
+    )
 
     sprint_update_schema = schemas["SprintUpdate"]
     assert sprint_update_schema.get("required") == ["expected_version"]
@@ -201,5 +212,5 @@ def test_openapi_matches_committed_snapshot(app: FastAPI) -> None:
         for method in methods
         if method.lower() in {"get", "post", "put", "patch", "delete"}
     }
-    assert len(actual_endpoints) == 72
+    assert len(actual_endpoints) == 73
     assert actual_endpoints == _EXPECTED_ENDPOINTS

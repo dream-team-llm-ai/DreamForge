@@ -537,4 +537,175 @@ test('Пустые и частичные элементы экспорта и fo
   assert.ok(html.includes('Черновик заметки'))
   assert.ok(html.includes('Задача без критериев'))
   assert.ok(html.includes('К выполнению'))
+  assert.ok(html.includes('export-legend'))
+  assert.ok(html.includes('Содержимое сохранено'))
+})
+
+test('Экспорт сопоставляет статус needs_review из overview и выводит легенду и бейджи разделов', () => {
+  const overview = {
+    project_id: 'p-1',
+    title: 'Проект',
+    onboarding_completed: true,
+    recommended_step: 'Пересмотреть Canvas',
+    current_stage: 'canvas',
+    project_status: 'in_progress',
+    phases: [
+      {
+        key: 'design',
+        title: 'Проектирование',
+        done: 2,
+        total: 3,
+        modules: [
+          { key: 'ikr', title: 'ИКР', status: 'done', needs_review: false, review_trigger: null },
+          { key: 'canvas', title: 'Lean Canvas', status: 'done', needs_review: true, review_trigger: 'research_analysis' },
+          { key: 'backlog', title: 'Бэклог', status: 'in_progress', needs_review: true, review_trigger: 'canvas' },
+        ],
+      },
+    ],
+  }
+
+  const exportData = buildExportData({
+    artifacts: [
+      {
+        id: 'a-ikr',
+        module_type: 'ikr',
+        status: 'done',
+        version: 1,
+        data: { level_1_self_service: 'Участник сам видит итог', level_2_no_system: '', level_3_no_need: '', funnel_levels: [] },
+      },
+      {
+        id: 'a-canvas',
+        module_type: 'canvas',
+        status: 'done',
+        version: 1,
+        data: { problem: [{ id: 'c1', text: 'Проблема' }] },
+      },
+    ],
+    materials: [],
+    backlog: {
+      backlog_version: 1,
+      items: [
+        {
+          id: 'b1',
+          project_id: 'p-1',
+          title: 'Проверить гипотезу',
+          item_type: 'task',
+          priority: 'medium',
+          status: 'todo',
+          epic: '',
+          assignee_user_id: null,
+          executor: 'human',
+          executor_reason: '',
+          estimate_hours: 2,
+          story_points: null,
+          acceptance_criteria: ['Готово'],
+          position: 0,
+          version: 1,
+          created_at: '',
+          updated_at: '',
+        },
+      ],
+    },
+    sprints: [],
+    reviews: [],
+    overview,
+  })
+
+  assert.equal(exportData.savedCount, 1)
+  assert.equal(exportData.needsReviewCount, 2)
+  assert.equal(exportData.backlogNeedsReview, true)
+  assert.equal(exportData.sections.find(s => s.title === 'ИКР')?.needsReview, false)
+  assert.equal(exportData.sections.find(s => s.title === 'Lean Canvas')?.needsReview, true)
+
+  const html = renderToStaticMarkup(
+    createElement(ProjectExportView, {
+      project: { id: 'p-1', title: 'Проект со статусами', description: '' },
+      exportData,
+    }),
+  )
+
+  assert.match(html, /class="export-legend">Содержимое сохранено · разделы с пометкой «Требуется пересмотр» нуждаются в проверке командой \(сохранено: 1, требуется пересмотр: 2\)<\/p>/)
+  assert.match(html, /<h2>ИКР<\/h2><span class="export-status-badge export-status-badge--saved">Содержимое сохранено<\/span>/)
+  assert.match(html, /<h2>Lean Canvas<\/h2><span class="export-status-badge export-status-badge--review">Требуется пересмотр<\/span>/)
+  assert.match(html, /<h2>Бэклог<\/h2><span class="export-status-badge export-status-badge--review">Требуется пересмотр<\/span>/)
+})
+
+test('Экспорт учитывает needs_review из ArtifactOut (включая research_analysis) и сбой /overview', () => {
+  const artifacts = [
+    {
+      id: 'a-analysis',
+      module_type: 'research_analysis',
+      status: 'done',
+      version: 2,
+      needs_review: true,
+      data: { summary: 'Выводы после 1 волны' },
+    },
+  ]
+  const sprints = [
+    {
+      id: 'sp-1',
+      project_id: 'p-1',
+      number: 1,
+      title: 'Спринт 1',
+      status: 'active',
+      goal: 'Цель',
+      start_date: null,
+      end_date: null,
+      team_availability: { members: [], reserve_hours: 0, notes: '' },
+      capacity_unit: 'hours',
+      capacity_limit: 10,
+      implementation_plan: [],
+      definition_of_done: '',
+      version: 1,
+      capacity_summary: {
+        capacity_unit: 'hours',
+        capacity_limit: 10,
+        raw_member_hours: 0,
+        available_hours: 10,
+        reserve_hours: 0,
+        planned_total: 0,
+        remaining_capacity: 10,
+        over_capacity: false,
+        unestimated_item_ids: [],
+        unestimated_count: 0,
+      },
+      created_at: '',
+      updated_at: '',
+      items: [],
+    },
+  ]
+
+  const okWithOverview = buildExportData({
+    artifacts,
+    materials: [],
+    backlog: { backlog_version: 1, items: [] },
+    sprints,
+    reviews: [],
+    overview: null,
+  })
+  assert.equal(okWithOverview.needsReviewCount, 1)
+  assert.equal(okWithOverview.sections.find(s => s.title === 'Анализ материалов')?.needsReview, true)
+
+  const failedOverview = buildExportData({
+    artifacts,
+    materials: [],
+    backlog: { backlog_version: 1, items: [] },
+    sprints,
+    reviews: [],
+    overview: null,
+    overviewUnavailable: true,
+  })
+  assert.equal(failedOverview.reviewStatusUnavailable, true)
+  assert.equal(failedOverview.needsReviewCount, 1)
+  assert.equal(failedOverview.sections.find(s => s.title === 'Спринты')?.reviewStatusUnknown, true)
+
+  const html = renderToStaticMarkup(
+    createElement(ProjectExportView, {
+      project: { id: 'p-1', title: 'Сбой обзора', description: '' },
+      exportData: failedOverview,
+    }),
+  )
+  assert.match(html, /Не удалось проверить актуальность разделов/)
+  assert.match(html, /<h2>Анализ материалов<\/h2><span class="export-status-badge export-status-badge--review">Требуется пересмотр<\/span>/)
+  assert.match(html, /<h2>Спринты<\/h2><span class="export-status-badge export-status-badge--unknown">Актуальность не проверена<\/span>/)
 })

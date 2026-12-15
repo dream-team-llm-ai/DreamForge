@@ -669,6 +669,7 @@ export function useWorkspacePlanning(params: {
 
   return {
     backlog,
+    backlogCycleTime: backlogState.cycle_time,
     backlogVersion: backlogState.backlog_version,
     backlogFilters,
     setBacklogFilters,

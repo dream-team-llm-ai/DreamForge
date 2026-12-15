@@ -1,9 +1,14 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { groups, tools } from './tools'
 import { stageIds, type StageId } from './panels'
 import { IconButton } from './Icon'
 import documentText from './theory.md?raw'
 import './theory.css'
+
+/** Определяет, должно ли оглавление теории быть раскрыто по умолчанию для заданной ширины окна. */
+export function shouldDefaultTheoryNavOpen(viewportWidth: number): boolean {
+  return viewportWidth > 768
+}
 
 const sections = documentText.trim().split(/^# /m).filter(Boolean).map((text, index) => {
   const [title, ...blocks] = text.trim().split(/\r?\n\s*\r?\n/)
@@ -37,6 +42,9 @@ export function Theory({ section, scrollTop, onPosition, onOpenTab }: {
   const article = useRef<HTMLDivElement>(null)
   const anchors = useRef<Partial<Record<StageId, HTMLElement>>>({})
   const reported = useRef<StageId | undefined>(undefined)
+  const [navOpen, setNavOpen] = useState<boolean>(() => (
+    typeof window !== 'undefined' ? shouldDefaultTheoryNavOpen(window.innerWidth) : true
+  ))
 
   function scrollTo(target: StageId) {
     const scroll = article.current
@@ -68,7 +76,11 @@ export function Theory({ section, scrollTop, onPosition, onOpenTab }: {
 
   return (
     <div className="theory">
-      <details className="theory-nav" open>
+      <details
+        className="theory-nav"
+        open={navOpen}
+        onToggle={event => setNavOpen(event.currentTarget.open)}
+      >
         <summary>
           <svg className="theory-nav-chevron" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M4 6L8 10L12 6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
@@ -85,10 +97,13 @@ export function Theory({ section, scrollTop, onPosition, onOpenTab }: {
                   onClick={event => {
                     if (event.ctrlKey || event.metaKey) {
                       onOpenTab(id)
-                    } else {
-                      reported.current = id
-                      scrollTo(id)
-                      onPosition(id, article.current?.scrollTop ?? 0)
+                      return
+                    }
+                    reported.current = id
+                    scrollTo(id)
+                    onPosition(id, article.current?.scrollTop ?? 0)
+                    if (typeof window !== 'undefined' && !shouldDefaultTheoryNavOpen(window.innerWidth)) {
+                      setNavOpen(false)
                     }
                   }}>{tools[id].label}</button>
                 <IconButton icon="plus" label={`Открыть «${tools[id].label}» в отдельной вкладке`}

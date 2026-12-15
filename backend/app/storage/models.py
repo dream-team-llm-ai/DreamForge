@@ -507,9 +507,12 @@ class BacklogItem(Base):
     executor_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
     estimate_hours: Mapped[float | None] = mapped_column(Float, nullable=True)
     story_points: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    result_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     acceptance_criteria_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     position: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False

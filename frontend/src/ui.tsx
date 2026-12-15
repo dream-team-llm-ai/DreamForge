@@ -43,6 +43,7 @@ export function AppHeader({
   workspace = false,
   surface = 'auth',
   rightAction,
+  searchSlot,
   onProjects,
   onLogout,
   onProfileChange,
@@ -51,6 +52,7 @@ export function AppHeader({
   workspace?: ReactNode
   surface?: 'auth' | 'page'
   rightAction?: ReactNode
+  searchSlot?: ReactNode
 }) {
   if (!profile) {
     if (surface === 'page') {
@@ -69,11 +71,13 @@ export function AppHeader({
       {!workspace && <a className="brand-link" href="/projects"><Brand compact /></a>}
       {typeof workspace !== 'boolean' && workspace}
       <div className="project-header-actions">
-        <a className="header-nav-link" href="/search" target={workspace ? '_blank' : undefined} rel="noopener"
-          aria-label={workspace ? 'Поиск в новой вкладке' : undefined}>
-          <span>Поиск</span>
-          {workspace && <ExternalLinkIcon />}
-        </a>
+        {searchSlot ?? (
+          <a className="header-nav-link" href="/search" target={workspace ? '_blank' : undefined} rel="noopener"
+            aria-label={workspace ? 'Поиск в новой вкладке' : undefined}>
+            <span>Поиск</span>
+            {workspace && <ExternalLinkIcon />}
+          </a>
+        )}
         <AccountMenu
           profile={profile}
           onProjects={onProjects}
