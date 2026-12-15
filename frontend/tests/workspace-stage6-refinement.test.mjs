@@ -155,7 +155,7 @@ test('ProjectOverview и Backlog сохраняют единую иерархи�
   assert.match(backlogHtml, /class="backlog-action-menu"/)
   assert.match(backlogHtml, />Действия</)
   assert.match(backlogHtml, />Поднять выше</)
-  assert.match(backlogHtml, />AgentBrief</)
+  assert.match(backlogHtml, />Задание для агента</)
 })
 
 test('Ikr, ResearchAnalysisView и Smarter показывают шаги, текстовые кнопки добавления и 3 состояния', () => {
@@ -222,8 +222,8 @@ test('Ikr, ResearchAnalysisView и Smarter показывают шаги, тек
     onChange: () => {},
     error: '',
   }))
-  assert.match(smarterHtml, /2 из 7 заполнено/)
-  assert.match(smarterHtml, /Оценка: черновик — проверьте с тренером/)
+  assert.match(smarterHtml, /Заполнено 2 из 7 полей/)
+  assert.match(smarterHtml, /Качество цели проверяет команда \(заполненность ≠ оценка\)/)
   assert.match(smarterHtml, /data-state="filled"/)
   assert.match(smarterHtml, /data-state="incomplete"/)
   assert.match(smarterHtml, /data-state="empty"/)

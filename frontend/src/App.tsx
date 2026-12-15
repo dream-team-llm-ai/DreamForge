@@ -17,6 +17,7 @@ import { LegalPage } from './Legal'
 import { Onboarding } from './Onboarding'
 import { ProjectCreation } from './ProjectCreation'
 import { ProjectInvite } from './ProjectInvite'
+import { ProjectsListCard, type ProjectSortMode } from './ProjectsList'
 import { Registration } from './Registration'
 import { routePath, useRoute } from './router'
 import { applyDocumentSeo, resolveRouteSeo } from './seo'
@@ -44,6 +45,7 @@ export function App() {
   const [loaded, setLoaded] = useState<ProjectLoad>()
   const [demoBusy, setDemoBusy] = useState(false)
   const [demoError, setDemoError] = useState('')
+  const [projectSort, setProjectSort] = useState<ProjectSortMode>('updated')
 
   const sessionUserRef = useRef(sessionUser)
   sessionUserRef.current = sessionUser
@@ -264,22 +266,6 @@ export function App() {
     } finally { setDemoBusy(false) }
   }
 
-  function projectLink(path: string, label: string, className = 'text-button') {
-    return (
-      <a
-        className={className}
-        href={path}
-        onClick={event => {
-          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-          event.preventDefault()
-          go(path)
-        }}
-      >
-        {label}
-      </a>
-    )
-  }
-
   const headerProps = sessionUser ? {
     profile: sessionUser,
     onProjects: openProjects,
@@ -384,79 +370,18 @@ export function App() {
           onAccountDeleted={handleAccountDeleted}
         />
         <main className="project-main" id="main-content" tabIndex={-1}>
-          <section className="project-card projects-card" aria-labelledby="projects-title">
-            <header className="projects-header-row">
-              <h1 id="projects-title">Проекты</h1>
-              <div className="projects-actions project-action-row">
-                {route.name === 'projects'
-                  ? projectLink('/projects/new', 'Создать проект', 'primary-button')
-                  : projectLink('/projects', 'К списку проектов')}
-                {route.name === 'projects' && (
-                  <button
-                    className="projects-demo-btn"
-                    type="button"
-                    disabled={demoBusy}
-                    onClick={() => void openDemo()}
-                  >
-                    {demoBusy ? 'Открываем…' : 'Открыть демопроект'}
-                  </button>
-                )}
-              </div>
-            </header>
-            {route.name === 'projects' && (
-              <p className="projects-demo-hint">
-                Демопроект создаёт готовый пример для знакомства с сервисом.
-              </p>
-            )}
-            {demoError && <p className="field-error" role="alert">{demoError}</p>}
-            {!result ? (
-              <p role="status">Загрузка…</p>
-            ) : result.error ? (
-              <p className="field-error" role="alert">{result.error}</p>
-            ) : (
-              <div className="projects-list">
-                {result.projects.map(item => (
-                  <a
-                    key={item.id}
-                    href={projectPath(item)}
-                    className="projects-item"
-                    onClick={event => {
-                      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-                      event.preventDefault()
-                      go(projectPath(item))
-                    }}
-                  >
-                    <span className="projects-item-copy">
-                      <strong>{item.title}</strong>
-                      {item.description.trim() && <small>{item.description}</small>}
-                    </span>
-                    <span className="projects-item-status">
-                      <span
-                        className={
-                          item.onboarding_completed
-                            ? 'projects-status-badge projects-status-badge--active'
-                            : 'projects-status-badge projects-status-badge--onboarding'
-                        }
-                      >
-                        {item.onboarding_completed ? 'Рабочая область' : 'Онбординг'}
-                      </span>
-                      <time dateTime={item.updated_at}>{new Date(item.updated_at).toLocaleString('ru-RU', {
-                        dateStyle: 'short', timeStyle: 'short',
-                      })}</time>
-                    </span>
-                  </a>
-                ))}
-                {!result.projects.length && (
-                  <div className="projects-empty">
-                    <p className="projects-empty-title">Проектов пока нет</p>
-                    <p className="projects-empty-copy">
-                      Создайте новый проект с нуля или откройте готовый демопроект, чтобы познакомиться с интерфейсом.
-                    </p>
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
+          <ProjectsListCard
+            isListRoute={route.name === 'projects'}
+            projects={result?.projects}
+            loading={!result}
+            error={result?.error ?? ''}
+            sortBy={projectSort}
+            onSortChange={setProjectSort}
+            demoBusy={demoBusy}
+            demoError={demoError}
+            onOpenDemo={() => void openDemo()}
+            onNavigate={go}
+          />
         </main>
       </div>
     )

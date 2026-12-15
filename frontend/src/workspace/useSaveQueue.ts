@@ -1,6 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 import { ApiError, errorMessage } from '../api/client'
 
+export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error'
+
+export function formatArtifactSaveStatus(
+  saveStatus?: SaveStatus,
+  error?: string,
+): { tone: SaveStatus; label: string } {
+  if (error || saveStatus === 'error') return { tone: 'error', label: 'Ошибка сохранения' }
+  if (saveStatus === 'saving') return { tone: 'saving', label: 'Сохраняется…' }
+  if (saveStatus === 'saved') return { tone: 'saved', label: 'Сохранено' }
+  return { tone: 'idle', label: 'Автосохранение' }
+}
+
 export function useSaveQueue(onUnauthorized?: () => void) {
   const pending = useRef(new Map<string, Promise<unknown>>())
   const onUnauthorizedRef = useRef(onUnauthorized)
@@ -46,6 +58,7 @@ export function useVersionedEditor<View, Saved>({
   const [value, setValue] = useState(() => toView(initial))
   const valueRef = useRef(value)
   const [error, setError] = useState('')
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle')
   const [conflict, setConflict] = useState(false)
   const latest = useRef(0)
   const saves = useRef(new Map<number, Promise<void>>())
@@ -129,6 +142,7 @@ export function useVersionedEditor<View, Saved>({
           setValue(synced)
           setConflict(false)
           setError('')
+          setSaveStatus('saved')
         }
       } catch (err) {
         if (!mountedRef.current) throw err
@@ -136,6 +150,7 @@ export function useVersionedEditor<View, Saved>({
           const isConflict = err instanceof ApiError && err.code.endsWith('_VERSION_CONFLICT')
           if (isConflict && !isFunctional) setConflict(true)
           setError(formatErrorRef.current(err, 'Не удалось сохранить изменения. Введённые данные сохранены в редакторе.'))
+          setSaveStatus('error')
         }
         throw err
       }
@@ -157,6 +172,7 @@ export function useVersionedEditor<View, Saved>({
     clearTimer()
     const id = ++latest.current
     const isFunctional = typeof next === 'function'
+    setSaveStatus('saving')
     if (optimistic && !isFunctional) {
       unsaved.current = id
       valueRef.current = next
@@ -177,6 +193,7 @@ export function useVersionedEditor<View, Saved>({
     unsaved.current = id
     valueRef.current = next
     setValue(next)
+    setSaveStatus('saving')
     if (debounceMs <= 0) {
       void runSave(id, next, false, false).catch(() => undefined)
       return
@@ -222,6 +239,7 @@ export function useVersionedEditor<View, Saved>({
     setValue(synced)
     setConflict(false)
     setError('')
+    setSaveStatus('idle')
   }
 
   async function reloadFromLatest(): Promise<void> {
@@ -243,6 +261,7 @@ export function useVersionedEditor<View, Saved>({
         setValue(synced)
         setConflict(false)
         setError('')
+        setSaveStatus('idle')
       })
     } catch (err) {
       if (!mountedRef.current || controller.signal.aborted) return
@@ -258,6 +277,7 @@ export function useVersionedEditor<View, Saved>({
     value,
     confirmed,
     error,
+    saveStatus,
     conflict,
     save,
     change,

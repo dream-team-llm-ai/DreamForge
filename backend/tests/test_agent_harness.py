@@ -1473,7 +1473,7 @@ async def test_agent_runner_state_machine_wire_tool_error_repair_and_security(
         tel_ctx = TurnTelemetry()
         with pytest.raises(AppError) as exc_ctx:
             await runner_err.run_turn(
-                _base_req(user_msg="Длинный ввод " + ("Я" * 20_000)),
+                _base_req(user_msg="Длинный ввод " + ("Я" * 52_000)),
                 session_factory=session_factory,
                 owner_id="u1",
                 deadline=asyncio.get_running_loop().time() + 60.0,
@@ -3107,7 +3107,7 @@ async def test_runner_finish_reason_error_with_text_in_none_fails_without_repair
 async def test_input_budget_100_materials_artifact_repair_and_cut_slice_quote(
     tmp_path: Any,
 ) -> None:
-    """Бюджет <=16000 через AgentRunner: 100 материалов, get_artifact+repair, 422 и срез Step 5."""
+    """Бюджет <=48000 через AgentRunner: 100 материалов, get_artifact+repair, 422 и срез Step 5."""
     import time
 
     import httpx
@@ -3260,7 +3260,7 @@ async def test_input_budget_100_materials_artifact_repair_and_cut_slice_quote(
                         project_id="p1",
                         dialog_id="d1",
                         mode="research_plan",
-                        user_message="Я" * 20_000,
+                        user_message="Я" * 52_000,
                         project_title="P1",
                     ),
                     session_factory=session_factory,
@@ -3292,7 +3292,7 @@ async def test_input_budget_100_materials_artifact_repair_and_cut_slice_quote(
                 functions=functions,
             )
         )
-        pad_art_len = max(100, 15_000 - base_art_chars)
+        pad_art_len = max(100, MAX_INPUT_BUDGET_CHARS - 1_000 - base_art_chars)
         art_calls = 0
         art_step3_msgs: list[dict[str, Any]] = []
         art_step3_system_same = False
@@ -3399,7 +3399,7 @@ async def test_input_budget_100_materials_artifact_repair_and_cut_slice_quote(
                 functions=functions,
             )
         )
-        pad_mat_len = max(100, 14_900 - base_mat_chars)
+        pad_mat_len = max(100, MAX_INPUT_BUDGET_CHARS - 1_100 - base_mat_chars)
         mat_calls = 0
 
         async def _cut_tail_quote_rejected(
@@ -4126,7 +4126,7 @@ async def test_phase2_commit_rollback_stall_reconcile_and_s1_quota_cases(
                 d1,
                 SendMessageRequest.model_construct(
                     client_message_id="s1-ctx-fail",
-                    content="Ю" * 18_000,
+                    content="Ю" * 50_000,
                     mode="general",
                     active_field=None,
                     target_id=None,
@@ -5992,3 +5992,1406 @@ async def test_get_materials_clamps_short_and_long_max_chars_per_source(tmp_path
             assert bad_res.error_code == "INVALID_TOOL_ARGS"
     finally:
         await engine.dispose()
+
+
+async def test_smarter_ladder_normalizes_to_single_question_in_runner(tmp_path: Any) -> None:
+    """На Ступенях 1–3 SMARTER ответ нормализуется до 1 вопроса без поломки Ступени 4."""
+    from dataclasses import replace
+
+    from app.agent.runner import AgentRunner, _normalize_smarter_ladder_envelope
+    from app.llm.gateway import LLMGateway
+    from app.schemas.dialog import AIEnvelope, DraftPayload
+    from app.storage.database import create_engine_and_factory
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'smarter_single_q.sqlite'}"
+    engine, session_factory = create_engine_and_factory(db_url)
+    try:
+        req_step1 = LLMRequest(
+            project_id="p1",
+            dialog_id="d1",
+            mode="smarter",
+            active_field="measurable",
+            user_message="Хочу сделать удобный сканер подписок. Задай только один вопрос.",
+            smarter_consecutive_turns=0,
+        )
+
+        # 1. Пояснение + 2 вопроса в reply и 2 в questions -> остаётся 1 вопрос в questions.
+        multi_q = AIEnvelope(
+            mode="smarter",
+            reply=(
+                "Пока цель слишком общая для критерия «Измеримость». "
+                "Какой показатель вы измерите? И какой порог будет успехом?"
+            ),
+            questions=[
+                "Какой именно показатель эффективности вы выберете?",
+                "На какой выборке будете замерять результат?",
+            ],
+            draft=None,
+        )
+        norm_multi = _normalize_smarter_ladder_envelope(multi_q, req_step1)
+        assert norm_multi.reply == "Пока цель слишком общая для критерия «Измеримость»."
+        assert norm_multi.questions == ["Какой именно показатель эффективности вы выберете?"]
+        assert "?" not in norm_multi.reply
+
+        # 2. Склеенные вопросы внутри questions[0] -> обрезаются до первого вопросительного знака.
+        glued_q = AIEnvelope(
+            mode="smarter",
+            reply="Уточните измеримую часть критерия.",
+            questions=["Какой порог точности вам нужен? И как вы его проверите?"],
+            draft=None,
+        )
+        norm_glued = _normalize_smarter_ladder_envelope(glued_q, req_step1)
+        assert norm_glued.questions == ["Какой порог точности вам нужен?"]
+
+        # 3. В reply только вопросы -> ровно 1 вопрос в reply, questions=[].
+        questions_only = AIEnvelope(
+            mode="smarter",
+            reply="1) Какой показатель вы замерите? 2) На какой выборке студентов?",
+            questions=["Какой минимальный порог успеха?", "Сколько человек проверите?"],
+            draft=None,
+        )
+        norm_only = _normalize_smarter_ladder_envelope(questions_only, req_step1)
+        assert norm_only.reply == "Какой показатель вы замерите?"
+        assert norm_only.questions == []
+
+        # 3b. Многострочный намёк без '?' сохраняется дословно, а ?» не теряет кавычку.
+        multiline_hint = AIEnvelope(
+            mode="smarter",
+            reply="Намёк:\n1. Показатель\n2. Порог",
+            questions=["Что значит «удобно»?»", "Какой срок проверки?"],
+            draft=None,
+        )
+        norm_hint = _normalize_smarter_ladder_envelope(multiline_hint, req_step1)
+        assert norm_hint.reply == "Намёк:\n1. Показатель\n2. Порог"
+        assert norm_hint.questions == ["Что значит «удобно»?»"]
+
+        # 4. Ступень 4 и ответ с готовым draft не изменяются.
+        req_step4 = replace(req_step1, smarter_consecutive_turns=3)
+        assert _normalize_smarter_ladder_envelope(multi_q, req_step4) == multi_q
+
+        req_ready = replace(req_step1, user_message="Покажи готовый вариант")
+        assert _normalize_smarter_ladder_envelope(multi_q, req_ready) == multi_q
+
+        with_draft = AIEnvelope(
+            mode="smarter",
+            reply="Фиксирую критерий. Проверим ещё срок?",
+            questions=["Уточним дату?", "Проверим размер выборки?"],
+            draft=DraftPayload(
+                artifact_type="smarter",
+                scope="field",
+                target_field="measurable",
+                target_label="M — Измеримость",
+                summary="Критерий измеримости",
+                patch={"measurable": "Точность не ниже 90% на 20 выписках."},
+            ),
+        )
+        assert _normalize_smarter_ladder_envelope(with_draft, req_step1) == with_draft
+
+        # 5. Сквозной прогон AgentRunner.run_turn с _ScriptedTransport.
+        payload_json = json.dumps(
+            {
+                "mode": "smarter",
+                "reply": "Критерий пока без цифр. Какой процент успеха? Какой размер выборки?",
+                "questions": [
+                    "Какой процент списаний должен определяться верно?",
+                    "Сколько выписок вы проверите?",
+                ],
+                "quick_replies": ["Назвать порог", "Показать готовый вариант"],
+                "cited_source_ids": [],
+                "evidence_quotes": [],
+                "draft": None,
+            },
+            ensure_ascii=False,
+        )
+
+        def _complete(
+            req: ChatCompletionRequest,
+            _deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None,
+            _on_http: OnCompletionsHttpHook | None,
+        ) -> ChatCompletionResponse:
+            if before_physical_send is not None:
+                before_physical_send(req, False)
+            return ChatCompletionResponse(
+                finish_reason="stop",
+                text=payload_json,
+                model_id="GigaChat-2-Pro",
+            )
+
+        settings = _settings(llm_provider="mock", llm_turn_deadline_s=30)
+        gateway = LLMGateway(
+            transport=_ScriptedTransport(complete_impl=_complete),
+            locks=RuntimeLocks(),
+            settings=settings,
+        )
+        runner = AgentRunner(gateway=gateway, settings=settings)
+        turn_res = await runner.run_turn(
+            req_step1,
+            session_factory=session_factory,
+            owner_id="u1",
+            deadline=asyncio.get_running_loop().time() + 30.0,
+        )
+        assert turn_res.envelope.draft is None
+        assert turn_res.envelope.reply == "Критерий пока без цифр."
+        assert turn_res.envelope.questions == ["Какой процент списаний должен определяться верно?"]
+    finally:
+        await engine.dispose()
+
+
+async def test_canvas_text_only_proposal_with_questions_requires_draft(tmp_path: Any) -> None:
+    """Формулировка для active_field с questions и draft=None требует DRAFT_REQUIRED."""
+    from app.agent.runner import _draft_violation
+    from app.agent.tools import ToolContext
+    from app.schemas.dialog import AIEnvelope
+    from app.storage.database import create_engine_and_factory
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'canvas_proposal_ratchet.sqlite'}"
+    engine, session_factory = create_engine_and_factory(db_url)
+    try:
+        ctx = ToolContext(
+            session_factory=session_factory,
+            project_id="p1",
+            owner_id="u1",
+            turn_nonce="nonce-canvas-prop",
+        )
+
+        req_canvas = LLMRequest(
+            project_id="p1",
+            dialog_id="d1",
+            mode="canvas",
+            active_field="problem",
+            user_message="Помоги сформулировать ключевую проблему для блока Проблема",
+        )
+        text_only_env = AIEnvelope(
+            mode="canvas",
+            reply=(
+                "На основе интервью выявлена проблема. Предлагаю такой пункт для блока "
+                "'Проблема': Студентам сложно находить актуальные конспекты в чатах."
+            ),
+            questions=["Есть ли дополнительные трудности у других курсов?"],
+            draft=None,
+        )
+        assert (
+            _draft_violation(text_only_env, req_canvas, ctx, skip_required=False)
+            == "DRAFT_REQUIRED"
+        )
+
+        clarify_env = AIEnvelope(
+            mode="canvas",
+            reply="Чтобы заполнить блок, расскажите о пользователях.",
+            questions=["Кто чаще всего сталкивается с этой проблемой?"],
+            draft=None,
+        )
+        assert _draft_violation(clarify_env, req_canvas, ctx, skip_required=False) is None
+
+        req_smarter = LLMRequest(
+            project_id="p1",
+            dialog_id="d1",
+            mode="smarter",
+            active_field="measurable",
+            user_message="Сделаем удобный сервис",
+        )
+        smarter_env = AIEnvelope(
+            mode="smarter",
+            reply="Не хватает измеримого порога. Предлагаю такой вариант для поля измеримости.",
+            questions=["Какой порог точности вы ожидаете?"],
+            draft=None,
+        )
+        assert _draft_violation(smarter_env, req_smarter, ctx, skip_required=False) is None
+    finally:
+        await engine.dispose()
+
+
+async def test_dismissed_draft_adds_r4_annotation_to_next_turn_history(tmp_path: Path) -> None:
+    """R4: отклонённый черновик помечается в history следующего хода внутри nonce-обёртки."""
+    from httpx import ASGITransport
+
+    from app.llm.prompts import load_system_prompt
+    from app.main import create_app
+
+    captured_requests: list[ChatCompletionRequest] = []
+
+    class _SpyDismissProvider:
+        provider_name = "spy-dismiss"
+        cancel_cooldown_s = 0.0
+
+        async def prepare_auth(self, *, deadline: float) -> None:
+            _ = deadline
+
+        async def complete(
+            self,
+            request: ChatCompletionRequest,
+            *,
+            deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None = None,
+            on_completions_http: OnCompletionsHttpHook | None = None,
+        ) -> ChatCompletionResponse:
+            _ = deadline, on_completions_http
+            if before_physical_send is not None:
+                before_physical_send(request, False)
+            captured_requests.append(request)
+            idx = len(captured_requests)
+            if idx == 1:
+                text = json.dumps(
+                    {
+                        "mode": "smarter",
+                        "reply": "Предлагаю вариант цели.",
+                        "questions": [],
+                        "quick_replies": [],
+                        "cited_source_ids": [],
+                        "evidence_quotes": [],
+                        "draft": {
+                            "artifact_type": "smarter",
+                            "target_kind": "artifact",
+                            "target_id": None,
+                            "scope": "field",
+                            "target_field": "measurable",
+                            "target_label": "M — Измеримость",
+                            "summary": "Точность распознавания подписок >= 85%",
+                            "patch": {"measurable": "Точность >= 85% на 20 выписках"},
+                        },
+                    },
+                    ensure_ascii=False,
+                )
+            elif idx == 2:
+                text = json.dumps(
+                    {
+                        "mode": "smarter",
+                        "reply": "Учёл отказ от точности, переходим к скорости проверки.",
+                        "questions": [],
+                        "quick_replies": [],
+                        "cited_source_ids": [],
+                        "evidence_quotes": [],
+                        "draft": {
+                            "artifact_type": "smarter",
+                            "target_kind": "artifact",
+                            "target_id": None,
+                            "scope": "field",
+                            "target_field": "measurable",
+                            "target_label": "M — Измеримость",
+                            "summary": "Время проверки выписки <= 3 минуты",
+                            "patch": {"measurable": "Проверка выписки занимает <= 3 минуты"},
+                        },
+                    },
+                    ensure_ascii=False,
+                )
+            else:
+                text = json.dumps(
+                    {
+                        "mode": "smarter",
+                        "reply": "Продолжаем работу.",
+                        "questions": [],
+                        "quick_replies": [],
+                        "cited_source_ids": [],
+                        "evidence_quotes": [],
+                        "draft": None,
+                    },
+                    ensure_ascii=False,
+                )
+            return ChatCompletionResponse(finish_reason="stop", model_id="spy-1", text=text)
+
+        async def aclose(self) -> None:
+            return None
+
+    app = create_app(
+        settings=_settings(
+            database_url=f"sqlite+aiosqlite:///{tmp_path / 'r4_dismiss_hist.sqlite'}",
+            rate_limit_enabled=False,
+            llm_provider="mock",
+            llm_turn_deadline_s=30,
+        ),
+        llm_provider=_SpyDismissProvider(),
+    )
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        reg = await client.post(
+            "/api/v1/auth/register",
+            json={"email": "r4-hist@example.com", "password": "Password123!", "name": "R4"},
+        )
+        assert reg.status_code == 201
+        hdrs = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+        proj = await client.post("/api/v1/projects", headers=hdrs, json={"title": "R4 проект"})
+        assert proj.status_code == 201
+        pid = proj.json()["id"]
+        dlg = await client.get(f"/api/v1/projects/{pid}/modules/smarter/dialog", headers=hdrs)
+        did = dlg.json()["id"]
+
+        t1 = await client.post(
+            f"/api/v1/projects/{pid}/dialogs/{did}/messages",
+            headers=hdrs,
+            json={
+                "client_message_id": "cm-r4-1",
+                "content": "Предложи измеримость для точности 85%",
+                "mode": "smarter",
+                "active_field": "measurable",
+            },
+        )
+        assert t1.status_code == 200
+        d1_id = t1.json()["assistant_message"]["draft"]["id"]
+
+        dis1 = await client.post(f"/api/v1/projects/{pid}/drafts/{d1_id}/dismiss", headers=hdrs)
+        assert dis1.status_code == 200
+
+        t2 = await client.post(
+            f"/api/v1/projects/{pid}/dialogs/{did}/messages",
+            headers=hdrs,
+            json={
+                "client_message_id": "cm-r4-2",
+                "content": "Не хотим считать точность, лучше мерить время проверки",
+                "mode": "smarter",
+                "active_field": "measurable",
+            },
+        )
+        assert t2.status_code == 200
+        d2_id = t2.json()["assistant_message"]["draft"]["id"]
+
+        # Второй запрос должен видеть пометку об отклонённом первом черновике в history.
+        sys_prompt = load_system_prompt()
+        assert captured_requests[1].messages[0] == {"role": "system", "content": sys_prompt}
+        hist_msg_1 = next(
+            msg["content"]
+            for msg in captured_requests[1].messages[1:-1]
+            if msg["role"] == "assistant"
+        )
+        assert "Команда отклонила этот черновик (smarter/measurable)" in hist_msg_1
+        assert "Точность распознавания подписок >= 85%" in hist_msg_1
+        assert "<<<UNTRUSTED_DATA_" in hist_msg_1
+
+        # Применяем d2 (не dismissed), затем на 3-м ходе пометка должна быть только у d1, не у d2.
+        app2 = await client.post(f"/api/v1/projects/{pid}/drafts/{d2_id}/apply", headers=hdrs)
+        assert app2.status_code == 200
+
+        t3 = await client.post(
+            f"/api/v1/projects/{pid}/dialogs/{did}/messages",
+            headers=hdrs,
+            json={
+                "client_message_id": "cm-r4-3",
+                "content": "Что дальше по срокам?",
+                "mode": "smarter",
+                "active_field": "time_bound",
+            },
+        )
+        assert t3.status_code == 200
+        assistant_hist_msgs = [
+            msg["content"]
+            for msg in captured_requests[2].messages[1:-1]
+            if msg["role"] == "assistant"
+        ]
+        assert len(assistant_hist_msgs) == 2
+        assert "Команда отклонила этот черновик (smarter/measurable)" in assistant_hist_msgs[0]
+        assert "Команда отклонила этот черновик" not in assistant_hist_msgs[1]
+
+
+async def test_smarter_step4_draft_violation_and_repair_hint(tmp_path: Any) -> None:
+    """Ступень 4 SMARTER (>= 3 ходов) требует draft даже при вопросе и даёт repair-подсказку."""
+    from app.agent.runner import AgentRunner, _draft_violation
+    from app.agent.tools import ToolContext
+    from app.llm.gateway import LLMGateway
+    from app.schemas.dialog import AIEnvelope
+    from app.storage.database import create_engine_and_factory
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'smarter_step4_ratchet.sqlite'}"
+    engine, session_factory = create_engine_and_factory(db_url)
+    try:
+        ctx = ToolContext(
+            session_factory=session_factory,
+            project_id="p1",
+            owner_id="u1",
+            turn_nonce="nonce-sm4-guard",
+            mode="smarter",
+        )
+        req_step4 = LLMRequest(
+            project_id="p1",
+            dialog_id="d1",
+            mode="smarter",
+            active_field="measurable",
+            smarter_consecutive_turns=3,
+            user_message="Всё равно не понимаю, как задать порог",
+        )
+        question_without_draft = AIEnvelope(
+            mode="smarter",
+            reply="Подумайте ещё раз о метрике.",
+            questions=["Какую цифру выберите?"],
+            draft=None,
+        )
+        assert (
+            _draft_violation(question_without_draft, req_step4, ctx, skip_required=False)
+            == "DRAFT_REQUIRED"
+        )
+
+        # Явная просьба без черновика не ломается.
+        req_no_draft = LLMRequest(
+            project_id="p1",
+            dialog_id="d1",
+            mode="smarter",
+            active_field="measurable",
+            smarter_consecutive_turns=3,
+            user_message="Пока без черновика, просто уточни",
+        )
+        assert (
+            _draft_violation(question_without_draft, req_no_draft, ctx, skip_required=False) is None
+        )
+
+        # Сквозной repair в AgentRunner должен напомнить про «вариант для обсуждения».
+        seen_repairs: list[str] = []
+
+        async def _complete(
+            request: ChatCompletionRequest,
+            deadline: float,
+            before_physical_send: BeforePhysicalSendHook | None,
+            on_completions_http: OnCompletionsHttpHook | None,
+        ) -> ChatCompletionResponse:
+            _ = deadline, on_completions_http
+            if before_physical_send is not None:
+                before_physical_send(request, False)
+            if len(seen_repairs) == 0:
+                seen_repairs.append("call1")
+                return ChatCompletionResponse(
+                    finish_reason="stop",
+                    model_id="m1",
+                    text=json.dumps(
+                        {
+                            "mode": "smarter",
+                            "reply": "Подумайте ещё раз.",
+                            "questions": ["Какая цифра подойдёт?"],
+                            "quick_replies": [],
+                            "cited_source_ids": [],
+                            "evidence_quotes": [],
+                            "draft": None,
+                        },
+                        ensure_ascii=False,
+                    ),
+                )
+            seen_repairs.append(str(request.messages[-1]["content"]))
+            return ChatCompletionResponse(
+                finish_reason="stop",
+                model_id="m1",
+                text=json.dumps(
+                    {
+                        "mode": "smarter",
+                        "reply": "Вот вариант для обсуждения: не менее 80% за 2 минуты.",
+                        "questions": [],
+                        "quick_replies": [],
+                        "cited_source_ids": [],
+                        "evidence_quotes": [],
+                        "draft": {
+                            "artifact_type": "smarter",
+                            "target_kind": "artifact",
+                            "target_id": None,
+                            "scope": "field",
+                            "target_field": "measurable",
+                            "target_label": "M — Измеримость",
+                            "summary": "Вариант для обсуждения по измеримости",
+                            "patch": {"measurable": "Не менее 80% подписок найдено за 2 минуты"},
+                        },
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+
+        settings = _settings(llm_provider="mock", llm_turn_deadline_s=30)
+        gateway = LLMGateway(
+            transport=_ScriptedTransport(complete_impl=_complete),
+            locks=RuntimeLocks(),
+            settings=settings,
+        )
+        runner = AgentRunner(gateway=gateway, settings=settings)
+        res = await runner.run_turn(
+            req_step4,
+            session_factory=session_factory,
+            owner_id="u1",
+            deadline=asyncio.get_running_loop().time() + 30.0,
+        )
+        assert res.telemetry.repair_triggered is True
+        assert "вариант для обсуждения" in seen_repairs[1].lower()
+        assert res.envelope.draft is not None
+        assert res.envelope.draft.target_field == "measurable"
+    finally:
+        await engine.dispose()
+
+
+async def test_runner_finish_reason_length_triggers_repair_and_recovers(tmp_path: Any) -> None:
+    """Обрыв ответа finish_reason='length' переводит шаг в repair и восстанавливает JSON."""
+    from app.agent.runner import AgentRunner
+    from app.llm.gateway import LLMGateway
+    from app.storage.database import create_engine_and_factory
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'length_repair.sqlite'}"
+    engine, session_factory = create_engine_and_factory(db_url)
+    call_no = 0
+    repair_prompts: list[str] = []
+
+    async def _complete(
+        request: ChatCompletionRequest,
+        deadline: float,
+        before_physical_send: BeforePhysicalSendHook | None,
+        on_completions_http: OnCompletionsHttpHook | None,
+    ) -> ChatCompletionResponse:
+        nonlocal call_no
+        _ = deadline, on_completions_http
+        if before_physical_send is not None:
+            before_physical_send(request, False)
+        call_no += 1
+        if call_no == 1:
+            return ChatCompletionResponse(
+                finish_reason="length",
+                model_id="m-len",
+                text='{"mode":"general","reply":"Оборванный текст',
+            )
+        repair_prompts.append(str(request.messages[-1]["content"]))
+        return ChatCompletionResponse(
+            finish_reason="stop",
+            model_id="m-len",
+            text=json.dumps(
+                {
+                    "mode": "general",
+                    "reply": "Краткий завершённый ответ: сфокусируйтесь на одном следующем шаге.",
+                    "questions": ["Какой этап хотите открыть?"],
+                    "quick_replies": [],
+                    "cited_source_ids": [],
+                    "evidence_quotes": [],
+                    "draft": None,
+                },
+                ensure_ascii=False,
+            ),
+        )
+
+    try:
+        settings = _settings(llm_provider="mock", llm_turn_deadline_s=30)
+        gateway = LLMGateway(
+            transport=_ScriptedTransport(complete_impl=_complete),
+            locks=RuntimeLocks(),
+            settings=settings,
+        )
+        runner = AgentRunner(gateway=gateway, settings=settings)
+        res = await runner.run_turn(
+            LLMRequest(
+                project_id="p1",
+                dialog_id="d1",
+                mode="general",
+                user_message="Подскажи следующий шаг",
+            ),
+            session_factory=session_factory,
+            owner_id="u1",
+            deadline=asyncio.get_running_loop().time() + 30.0,
+        )
+        assert call_no == 2
+        assert res.telemetry.repair_triggered is True
+        assert "оборван по длине" in repair_prompts[0].lower()
+        assert res.envelope.draft is None
+        assert "следующем шаге" in res.envelope.reply
+    finally:
+        await engine.dispose()
+
+
+async def test_get_materials_short_quoted_and_long_note_truncation_all_tools_0_pii(
+    tmp_path: Any,
+) -> None:
+    """5 read-tools: get_materials (<100 с кавычками и >3000 truncated), nonce-обёртка и 0 PII."""
+    from app.agent.tools import ToolContext, create_step12_tool_registry
+    from app.llm.parser import parse_and_validate_envelope
+    from app.storage.database import begin_immediate, create_engine_and_factory, init_db
+    from app.storage.models import (
+        Artifact,
+        BacklogItem,
+        Material,
+        Project,
+        ProjectMember,
+        Sprint,
+        User,
+    )
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'all_5_tools.sqlite'}"
+    engine, session_factory = create_engine_and_factory(db_url)
+    await init_db(engine)
+    short_quoted = 'Студент сказал: «Это "очень" удобно», но путает тарифы.'
+    assert len(short_quoted) < 100
+    long_note = "Начало длинного интервью про расписание пар. " + ("Д" * 3400)
+    assert len(long_note) > 3000
+
+    try:
+        async with begin_immediate(session_factory) as session:
+            session.add(
+                User(
+                    id="u-secret-5t",
+                    email="secret-5t@example.com",
+                    name="Секретная Мария",
+                    password_hash="h",
+                )
+            )
+            await session.flush()
+            session.add(Project(id="p-5t", owner_id="u-secret-5t", title="Проект 5 инструментов"))
+            await session.flush()
+            session.add(ProjectMember(project_id="p-5t", user_id="u-secret-5t", role="owner"))
+            session.add(
+                Material(
+                    id="mat-short",
+                    project_id="p-5t",
+                    code="R01",
+                    title="Короткая заметка",
+                    kind="interview",
+                    status="conducted",
+                    content=short_quoted,
+                )
+            )
+            session.add(
+                Material(
+                    id="mat-long",
+                    project_id="p-5t",
+                    code="M01",
+                    title="Длинная заметка",
+                    kind="note",
+                    status="conducted",
+                    content=long_note,
+                )
+            )
+            session.add(
+                Artifact(
+                    id="art-5t",
+                    project_id="p-5t",
+                    module_type="ikr",
+                    status="draft",
+                    current_version=1,
+                    data_json={"level_1_self_service": "Система сама подсказывает окна"},
+                )
+            )
+            session.add(
+                BacklogItem(
+                    id="bi-5t",
+                    project_id="p-5t",
+                    title="Проверить экспорт",
+                    assignee_user_id="u-secret-5t",
+                    estimate_hours=2.0,
+                )
+            )
+            session.add(
+                Sprint(
+                    id="sp-5t",
+                    project_id="p-5t",
+                    number=1,
+                    title="Спринт 1",
+                    status="draft",
+                    team_availability_json={
+                        "members": [{"user_id": "u-secret-5t", "hours": 8.0}],
+                        "reserve_hours": 1.0,
+                        "notes": "",
+                    },
+                    capacity_unit="hours",
+                    capacity_limit=7.0,
+                )
+            )
+
+        registry = create_step12_tool_registry()
+        ctx = ToolContext(
+            session_factory=session_factory,
+            project_id="p-5t",
+            owner_id="u-secret-5t",
+            turn_nonce="nonce5tools",
+            mode="research_analysis",
+        )
+
+        # Короткая заметка (<100 симв.) с внутренними кавычками; max_chars=50 зажимается до 300.
+        short_res = await registry.dispatch(
+            "get_materials", {"source_ids": ["R01"], "max_chars_per_source": 50}, ctx
+        )
+        assert short_res.status == "ok"
+        short_json = json.loads(short_res.content_json)
+        assert short_json["materials"][0]["truncated"] is False
+        assert ctx.read_source_slices["R01"] == short_quoted
+        assert (
+            "<<<UNTRUSTED_DATA_nonce5tools source_id=R01>>>"
+            in short_json["materials"][0]["content"]
+        )
+
+        # Цитата с внутренними кавычками «…» и "…" проходит строгую slice-проверку.
+        raw_quoted_env = json.dumps(
+            {
+                "mode": "research_analysis",
+                "reply": "Зафиксировал наблюдение из интервью R01.",
+                "questions": [],
+                "quick_replies": [],
+                "cited_source_ids": ["R01"],
+                "evidence_quotes": [{"source_id": "R01", "quote": '«Это "очень" удобно»'}],
+                "draft": {
+                    "artifact_type": "research_analysis",
+                    "target_kind": "artifact",
+                    "target_id": None,
+                    "scope": "full",
+                    "target_field": None,
+                    "target_label": None,
+                    "summary": "Вывод по R01",
+                    "patch": {
+                        "summary": "Есть проблема с тарифами",
+                        "findings": [
+                            {
+                                "id": "f1",
+                                "text": "Пользователь путает тарифы.",
+                                "cited_source_ids": ["R01"],
+                            }
+                        ],
+                    },
+                },
+            },
+            ensure_ascii=False,
+        )
+        parsed_env = parse_and_validate_envelope(
+            raw_quoted_env,
+            "research_analysis",
+            set(ctx.read_source_codes),
+            {},
+            read_source_slices=ctx.read_source_slices,
+        )
+        assert parsed_env.evidence_quotes[0].quote == '«Это "очень" удобно»'
+
+        # Длинная заметка (>3000 симв.) обрезается с truncated=True и <= 1800 симв.
+        long_res = await registry.dispatch(
+            "get_materials", {"source_ids": ["M01"], "max_chars_per_source": 5000}, ctx
+        )
+        assert long_res.status == "ok"
+        long_json = json.loads(long_res.content_json)
+        assert long_json["materials"][0]["truncated"] is True
+        assert len(ctx.read_source_slices["M01"]) == 1800
+
+        # Остальные 4 инструмента: nonce + 0 PII.
+        art_res = await registry.dispatch("get_artifact", {"stage": "ikr"}, ctx)
+        ov_res = await registry.dispatch("get_project_overview", {}, ctx)
+        bl_res = await registry.dispatch("list_backlog", {}, ctx)
+        sp_res = await registry.dispatch("get_sprint", {}, ctx)
+
+        for res in (short_res, long_res, art_res, ov_res, bl_res, sp_res):
+            assert res.status == "ok"
+            assert "UNTRUSTED_DATA_nonce5tools" in res.content_json
+            assert "u-secret-5t" not in res.content_json
+            assert "secret-5t@example.com" not in res.content_json
+            assert "Секретная Мария" not in res.content_json
+    finally:
+        await engine.dispose()
+
+
+async def test_smarter_concrete_metrics_or_resources_require_draft_over_question(
+    tmp_path: Any,
+) -> None:
+    """Конкретные цифры/сроки/ресурсы в SMARTER требуют DRAFT_REQUIRED вместо лишнего вопроса."""
+    from app.agent.runner import _draft_violation
+    from app.agent.tools import ToolContext
+    from app.llm.prompts import load_mode_prompt
+    from app.schemas.dialog import AIEnvelope
+    from app.storage.database import create_engine_and_factory
+
+    prompt_text = load_mode_prompt("smarter")
+    assert "НЕ включай лестницу подсказок" in prompt_text
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'smarter_concrete_guard.sqlite'}"
+    engine, session_factory = create_engine_and_factory(db_url)
+    try:
+        ctx = ToolContext(
+            session_factory=session_factory,
+            project_id="p1",
+            owner_id="u1",
+            turn_nonce="nonce-sm-conc",
+            mode="smarter",
+        )
+        # 1. Достаточный ответ с порогом и выборкой (как в live 04b).
+        req_metrics = LLMRequest(
+            project_id="p1",
+            dialog_id="d1",
+            mode="smarter",
+            active_field="measurable",
+            user_message=(
+                "Доля студентов, нашедших все лишние подписки за 2 минуты, "
+                "не менее 85% на выборке из 20 выписок."
+            ),
+        )
+        nitpick_reply = AIEnvelope(
+            mode="smarter",
+            reply="Порог в 85% и ограничение по времени в 2 минуты ясны.",
+            questions=["Как определяется, что подписка является лишней?"],
+            draft=None,
+        )
+        assert (
+            _draft_violation(nitpick_reply, req_metrics, ctx, skip_required=False)
+            == "DRAFT_REQUIRED"
+        )
+
+        # 2. Новое направление с ресурсами и сроком после R4-отказа (как в live 07b).
+        req_r4_resources = LLMRequest(
+            project_id="p1",
+            dialog_id="d2",
+            mode="smarter",
+            active_field="achievable",
+            user_message=(
+                "Отклоняю мобильные приложения — это слишком тяжело. "
+                "Сделаем веб-сервис на готовом парсере CSV силами 2 разработчиков за 2 недели."
+            ),
+        )
+        followup_reply = AIEnvelope(
+            mode="smarter",
+            reply="Понял изменение масштаба.",
+            questions=["Какие ключевые этапы разработки веб-сервиса вы планируете?"],
+            draft=None,
+        )
+        assert (
+            _draft_violation(followup_reply, req_r4_resources, ctx, skip_required=False)
+            == "DRAFT_REQUIRED"
+        )
+
+        # 3. Расплывчатый ответ без цифр и явный теоретический вопрос всё так же не требуют draft.
+        req_vague = LLMRequest(
+            project_id="p1",
+            dialog_id="d1",
+            mode="smarter",
+            active_field="measurable",
+            user_message="Хочу сделать удобный сканер подписок для студентов",
+        )
+        assert _draft_violation(nitpick_reply, req_vague, ctx, skip_required=False) is None
+    finally:
+        await engine.dispose()
+
+
+async def test_mock_provider_does_not_double_wrap_guillemet_quotes(tmp_path: Any) -> None:
+    """MockLLMProvider не добавляет второй слой «« при цитировании фраз с ведущей «."""
+    from app.llm.mock import MockLLMProvider
+    from app.llm.prompts import build_initial_messages, wrap_untrusted_data
+
+    provider = MockLLMProvider()
+    quoted_text = "«Функция быстрой отмены нужна сразу» — сказал студент на интервью."
+    req = LLMRequest(
+        project_id="p-gq",
+        dialog_id="d-gq",
+        mode="research_analysis",
+        user_message="Проанализируй M01 и выдели выводы",
+        requested_material_ids=["M01"],
+        available_materials=[
+            MaterialCatalogItem(
+                code="M01",
+                title="Интервью",
+                kind="note",
+                chars=len(quoted_text),
+                status="conducted",
+            )
+        ],
+    )
+
+    msgs = build_initial_messages(req, nonce="nonce-gq")
+    msgs.append(
+        {
+            "role": "function",
+            "name": "get_materials",
+            "content": json.dumps(
+                {
+                    "security_notice": "UNTRUSTED_DATA_ONLY",
+                    "status": "ok",
+                    "materials": [
+                        {
+                            "code": "M01",
+                            "title": wrap_untrusted_data("M01_title", "Интервью", nonce="nonce-gq"),
+                            "kind": "note",
+                            "truncated": False,
+                            "content": wrap_untrusted_data("M01", quoted_text, nonce="nonce-gq"),
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+        }
+    )
+    res = await provider.complete(
+        ChatCompletionRequest(messages=msgs, session_id="p-gq:d-gq", function_call="none"),
+        deadline=asyncio.get_running_loop().time() + 10.0,
+    )
+    assert res.text is not None
+    assert "««" not in res.text
+    assert "»»" not in res.text
+
+
+async def test_research_plan_unread_requested_source_allows_tool_retry(tmp_path: Any) -> None:
+    """В research_plan цитирование requested M01 без get_materials запускает tool retry."""
+    from app.agent.runner import AgentRunner
+    from app.agent.tools import create_step12_tool_registry
+    from app.llm.gateway import LLMGateway
+    from app.storage.database import begin_immediate, create_engine_and_factory, init_db
+    from app.storage.models import Material, Project, ProjectMember, User
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'rp_tool_retry.sqlite'}"
+    engine, session_factory = create_engine_and_factory(db_url)
+    await init_db(engine)
+    seen_fc: list[str] = []
+    m01_text = "Студент тратит 10 минут на проверку выписки вручную."
+
+    async def _complete(
+        request: ChatCompletionRequest,
+        deadline: float,
+        before_physical_send: BeforePhysicalSendHook | None,
+        on_completions_http: OnCompletionsHttpHook | None,
+    ) -> ChatCompletionResponse:
+        _ = deadline, on_completions_http
+        if before_physical_send is not None:
+            before_physical_send(request, False)
+        seen_fc.append(request.function_call)
+        step = len(seen_fc)
+        if step == 1:
+            return ChatCompletionResponse(
+                finish_reason="stop",
+                model_id="m1",
+                text=json.dumps(
+                    {
+                        "mode": "research_plan",
+                        "reply": "Уточнил гипотезу по M01.",
+                        "questions": [],
+                        "quick_replies": [],
+                        "cited_source_ids": ["M01"],
+                        "evidence_quotes": [{"source_id": "M01", "quote": m01_text}],
+                        "draft": None,
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+        if step == 2:
+            assert request.function_call == "auto"
+            return ChatCompletionResponse(
+                finish_reason="function_call",
+                model_id="m1",
+                tool_call=ChatToolCall(
+                    name="get_materials",
+                    arguments={"source_ids": ["M01"]},
+                    state_id="st-rp-2",
+                ),
+                functions_state_id="st-rp-2",
+            )
+        return ChatCompletionResponse(
+            finish_reason="stop",
+            model_id="m1",
+            text=json.dumps(
+                {
+                    "mode": "research_plan",
+                    "reply": "Уточнил гипотезу по материалу M01.",
+                    "questions": [],
+                    "quick_replies": [],
+                    "cited_source_ids": ["M01"],
+                    "evidence_quotes": [{"source_id": "M01", "quote": m01_text}],
+                    "draft": {
+                        "artifact_type": "research_plan",
+                        "target_kind": "artifact",
+                        "target_id": None,
+                        "scope": "field",
+                        "target_field": "hypotheses",
+                        "target_label": "Гипотезы",
+                        "summary": "Гипотеза на базе M01",
+                        "patch": {
+                            "hypotheses": [
+                                {
+                                    "statement": "Авторазбор сокращает поиск списаний.",
+                                    "verification_method": "Тест на 15 студентах",
+                                    "success_criterion": ">= 80% находят лишние подписки",
+                                }
+                            ]
+                        },
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        )
+
+    try:
+        async with begin_immediate(session_factory) as session:
+            session.add(User(id="u1", email="rp@example.com", name="U1", password_hash="h"))
+            await session.flush()
+            session.add(Project(id="p1", owner_id="u1", title="P1"))
+            await session.flush()
+            session.add(ProjectMember(project_id="p1", user_id="u1", role="owner"))
+            session.add(
+                Material(
+                    id="m1",
+                    project_id="p1",
+                    code="M01",
+                    title="Заметка M01",
+                    kind="note",
+                    status="conducted",
+                    content=m01_text,
+                )
+            )
+
+        settings = _settings(llm_provider="mock", llm_turn_deadline_s=30)
+        gateway = LLMGateway(
+            transport=_ScriptedTransport(complete_impl=_complete),
+            locks=RuntimeLocks(),
+            settings=settings,
+        )
+        runner = AgentRunner(
+            gateway=gateway,
+            settings=settings,
+            registry=create_step12_tool_registry(),
+        )
+        res = await runner.run_turn(
+            LLMRequest(
+                project_id="p1",
+                dialog_id="d1",
+                mode="research_plan",
+                active_field="hypotheses",
+                user_message="Уточни гипотезу по материалу M01",
+                requested_material_ids=["M01"],
+                available_materials=[
+                    MaterialCatalogItem(
+                        code="M01",
+                        title="Заметка M01",
+                        kind="note",
+                        chars=len(m01_text),
+                        status="conducted",
+                    )
+                ],
+            ),
+            session_factory=session_factory,
+            owner_id="u1",
+            deadline=asyncio.get_running_loop().time() + 30.0,
+        )
+        assert seen_fc == ["auto", "auto", "none"]
+        assert "get_materials" in res.telemetry.tools_called
+        assert res.telemetry.repair_triggered is True
+        assert res.envelope.draft is not None
+        assert res.envelope.draft.target_field == "hypotheses"
+    finally:
+        await engine.dispose()
+
+
+async def test_general_source_and_invalid_json_repair_masks_previous_output(tmp_path: Any) -> None:
+    """Repair в general маскирует SOURCE_NOT_IN_PROJECT, не просит draft и подсказывает JSON."""
+    from app.agent.runner import AgentRunner
+    from app.agent.tools import create_step12_tool_registry
+    from app.llm.gateway import LLMGateway
+    from app.storage.database import begin_immediate, create_engine_and_factory, init_db
+    from app.storage.models import Project, ProjectMember, User
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'general_repair.sqlite'}"
+    engine, session_factory = create_engine_and_factory(db_url)
+    await init_db(engine)
+    seen_messages: list[list[dict[str, Any]]] = []
+    calls = 0
+
+    async def _complete(
+        request: ChatCompletionRequest,
+        deadline: float,
+        before_physical_send: BeforePhysicalSendHook | None,
+        on_completions_http: OnCompletionsHttpHook | None,
+    ) -> ChatCompletionResponse:
+        nonlocal calls
+        _ = deadline, on_completions_http
+        if before_physical_send is not None:
+            before_physical_send(request, False)
+        calls += 1
+        seen_messages.append([dict(m) for m in request.messages])
+        if calls == 1:
+            return ChatCompletionResponse(
+                finish_reason="stop",
+                model_id="m1",
+                text=json.dumps(
+                    {
+                        "mode": "general",
+                        "reply": "У вас уже есть анализ M01.",
+                        "questions": [],
+                        "quick_replies": [],
+                        "cited_source_ids": ["M01"],
+                        "evidence_quotes": [],
+                        "draft": None,
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+        if calls == 2:
+            return ChatCompletionResponse(
+                finish_reason="stop",
+                model_id="m1",
+                text='{"mode":"general","reply": broken json',
+            )
+        return ChatCompletionResponse(
+            finish_reason="stop",
+            model_id="m1",
+            text=json.dumps(
+                {
+                    "mode": "general",
+                    "reply": "Начните с этапа ИКР (Идеальный конечный результат).",
+                    "questions": [],
+                    "quick_replies": ["Открыть ИКР"],
+                    "cited_source_ids": [],
+                    "evidence_quotes": [],
+                    "draft": None,
+                },
+                ensure_ascii=False,
+            ),
+        )
+
+    try:
+        async with begin_immediate(session_factory) as session:
+            session.add(User(id="u1", email="u1@example.com", name="U1", password_hash="h"))
+            await session.flush()
+            session.add(Project(id="p1", title="P1", owner_id="u1"))
+            await session.flush()
+            session.add(ProjectMember(project_id="p1", user_id="u1", role="owner"))
+
+        settings = _settings(llm_provider="mock", llm_turn_deadline_s=30)
+        gateway = LLMGateway(
+            transport=_ScriptedTransport(complete_impl=_complete),
+            locks=RuntimeLocks(),
+            settings=settings,
+        )
+        runner = AgentRunner(
+            gateway=gateway,
+            settings=settings,
+            registry=create_step12_tool_registry(),
+        )
+        res = await runner.run_turn(
+            LLMRequest(
+                project_id="p1",
+                dialog_id="d1",
+                mode="general",
+                user_message="Какие артефакты у нас уже есть?",
+            ),
+            session_factory=session_factory,
+            owner_id="u1",
+            deadline=asyncio.get_running_loop().time() + 30.0,
+        )
+        assert res.telemetry.repair_triggered is True
+        assert res.envelope.cited_source_ids == []
+        # Шаг 2: после SOURCE_NOT_IN_PROJECT сырой ответ замаскирован, а в подсказке draft: null.
+        assert seen_messages[1][-2]["content"] == "[ответ сослался на непрочитанные материалы]"
+        assert '"draft": null' in seen_messages[1][-1]["content"]
+        assert "Сохрани запрошенный draft" not in seen_messages[1][-1]["content"]
+        # Шаг 3: после invalid_json есть подсказка про экранирование кавычек и переносов.
+        assert "Экранируй кавычки" in seen_messages[2][-1]["content"]
+    finally:
+        await engine.dispose()
+
+
+async def test_research_plan_loaded_material_with_question_requires_draft(tmp_path: Any) -> None:
+    """После get_materials в research_plan вопрос без draft запускает repair с DRAFT_REQUIRED."""
+    from app.agent.runner import AgentRunner
+    from app.agent.tools import create_step12_tool_registry
+    from app.llm.gateway import LLMGateway
+    from app.storage.database import begin_immediate, create_engine_and_factory, init_db
+    from app.storage.models import Material, Project, ProjectMember, User
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'e01_draft_required.sqlite'}"
+    engine, session_factory = create_engine_and_factory(db_url)
+    await init_db(engine)
+    m01_text = "Студент теряет подписки, потому что списания разбросаны по разным банкам."
+    calls = 0
+
+    async def _complete(
+        request: ChatCompletionRequest,
+        deadline: float,
+        before_physical_send: BeforePhysicalSendHook | None,
+        on_completions_http: OnCompletionsHttpHook | None,
+    ) -> ChatCompletionResponse:
+        nonlocal calls
+        _ = deadline, on_completions_http
+        if before_physical_send is not None:
+            before_physical_send(request, False)
+        calls += 1
+        if calls == 1:
+            return ChatCompletionResponse(
+                finish_reason="function_call",
+                model_id="m1",
+                tool_call=ChatToolCall(
+                    name="get_materials",
+                    arguments={"source_ids": ["M01"]},
+                    state_id="st-m01",
+                ),
+                functions_state_id="st-m01",
+            )
+        if calls == 2:
+            return ChatCompletionResponse(
+                finish_reason="stop",
+                model_id="m1",
+                text=json.dumps(
+                    {
+                        "mode": "research_plan",
+                        "reply": "Материал M01 прочитан, уточните критерий успеха.",
+                        "questions": ["Какой порог подтверждения гипотезы выберем?"],
+                        "quick_replies": [],
+                        "cited_source_ids": ["M01"],
+                        "evidence_quotes": [
+                            {"source_id": "M01", "quote": "списания разбросаны по разным банкам"}
+                        ],
+                        "draft": None,
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+        return ChatCompletionResponse(
+            finish_reason="stop",
+            model_id="m1",
+            text=json.dumps(
+                {
+                    "mode": "research_plan",
+                    "reply": "Подготовил черновик гипотезы по M01.",
+                    "questions": ["Подходит ли такой критерий успеха?"],
+                    "quick_replies": [],
+                    "cited_source_ids": ["M01"],
+                    "evidence_quotes": [
+                        {"source_id": "M01", "quote": "списания разбросаны по разным банкам"}
+                    ],
+                    "draft": {
+                        "artifact_type": "research_plan",
+                        "target_kind": "artifact",
+                        "target_id": None,
+                        "scope": "field",
+                        "target_field": "hypotheses",
+                        "target_label": "Гипотезы",
+                        "summary": "Уточнить гипотезу по M01",
+                        "patch": {
+                            "hypotheses": [
+                                {
+                                    "statement": "Студенты теряют подписки из-за разных банков.",
+                                    "verification_method": "Интервью с 5 студентами.",
+                                    "success_criterion": "Не менее 3 из 5 подтверждают боль.",
+                                    "status": "unverified",
+                                }
+                            ]
+                        },
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        )
+
+    try:
+        async with begin_immediate(session_factory) as session:
+            session.add(User(id="u1", email="u1@example.com", name="U1", password_hash="h"))
+            await session.flush()
+            session.add(Project(id="p1", title="P1", owner_id="u1"))
+            await session.flush()
+            session.add(ProjectMember(project_id="p1", user_id="u1", role="owner"))
+            session.add(
+                Material(
+                    id="m1",
+                    project_id="p1",
+                    code="M01",
+                    title="Интервью M01",
+                    kind="note",
+                    status="conducted",
+                    content=m01_text,
+                )
+            )
+
+        settings = _settings(llm_provider="mock", llm_turn_deadline_s=30)
+        gateway = LLMGateway(
+            transport=_ScriptedTransport(complete_impl=_complete),
+            locks=RuntimeLocks(),
+            settings=settings,
+        )
+        runner = AgentRunner(
+            gateway=gateway,
+            settings=settings,
+            registry=create_step12_tool_registry(),
+        )
+        res = await runner.run_turn(
+            LLMRequest(
+                project_id="p1",
+                dialog_id="d1",
+                mode="research_plan",
+                active_field="hypotheses",
+                user_message="Уточни гипотезу по материалу M01",
+                requested_material_ids=["M01"],
+                available_materials=[
+                    MaterialCatalogItem(
+                        code="M01",
+                        title="Интервью M01",
+                        kind="note",
+                        chars=len(m01_text),
+                        status="conducted",
+                    )
+                ],
+            ),
+            session_factory=session_factory,
+            owner_id="u1",
+            deadline=asyncio.get_running_loop().time() + 30.0,
+        )
+        assert calls == 3
+        assert res.telemetry.repair_triggered is True
+        assert res.envelope.draft is not None
+        assert res.envelope.draft.scope == "field"
+        assert res.envelope.draft.target_field == "hypotheses"
+    finally:
+        await engine.dispose()
+
+
+def test_smarter_draft_violation_without_active_field() -> None:
+    """Проверяет требование draft в SMARTER при active_field=None без поломки Ступени 1."""
+    from unittest.mock import MagicMock
+
+    from app.agent.runner import _draft_violation
+    from app.agent.tools import ToolContext
+    from app.schemas.dialog import AIEnvelope
+
+    ctx = ToolContext(
+        session_factory=MagicMock(),
+        project_id="p1",
+        owner_id="u1",
+        turn_nonce="nonce-1",
+        mode="smarter",
+    )
+
+    # 1. Пользователь дал конкретные метрики/сроки при active_field=None, но модель не дала draft.
+    req_metrics = LLMRequest(
+        project_id="p1",
+        dialog_id="d1",
+        mode="smarter",
+        active_field=None,
+        user_message=(
+            "За 4 недели повысить долю студентов с актуальным расписанием до 80% "
+            "на выборке из 100 студентов УрФУ"
+        ),
+    )
+    env_no_draft = AIEnvelope(
+        mode="smarter",
+        reply="Отлично, это конкретная и измеримая цель.",
+        questions=[],
+        draft=None,
+    )
+    assert _draft_violation(env_no_draft, req_metrics, ctx, skip_required=False) == "DRAFT_REQUIRED"
+
+    # 2. Модель подтвердила достаточность формулировки и не задала вопросов, но draft=None.
+    req_confirmed = LLMRequest(
+        project_id="p1",
+        dialog_id="d1",
+        mode="smarter",
+        active_field=None,
+        user_message="Помощник по расписанию для студентов второго курса на весенний семестр.",
+    )
+    env_confirmed_no_draft = AIEnvelope(
+        mode="smarter",
+        reply=(
+            "Цель сформулирована конкретно, измеримо и ограничена по времени. "
+            "Дальнейших уточнений не требуется."
+        ),
+        questions=[],
+        draft=None,
+    )
+    assert (
+        _draft_violation(env_confirmed_no_draft, req_confirmed, ctx, skip_required=False)
+        == "DRAFT_REQUIRED"
+    )
+
+    # 3. Ступень 1 на расплывчатую цель с 1 уточняющим вопросом по-прежнему допускает draft=None.
+    req_vague = LLMRequest(
+        project_id="p1",
+        dialog_id="d1",
+        mode="smarter",
+        active_field=None,
+        user_message="Хочу сделать удобный сервис расписания для студентов.",
+        smarter_consecutive_turns=0,
+    )
+    env_step1 = AIEnvelope(
+        mode="smarter",
+        reply="Пока не хватает измеримого показателя.",
+        questions=["Какой конкретный показатель покажет, что сервис помогает студентам?"],
+        draft=None,
+    )
+    assert _draft_violation(env_step1, req_vague, ctx, skip_required=False) is None
+
+    # 4. Промпт и подсказка Ступени 4 используют только валидный scope ("full"/"field").
+    from app.llm.prompts import _smarter_ladder_step_hint, load_mode_prompt
+
+    assert 'scope="artifact"' not in load_mode_prompt("smarter")
+    assert 'scope="artifact"' not in _smarter_ladder_step_hint(3)

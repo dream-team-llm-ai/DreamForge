@@ -26,7 +26,9 @@ from app.llm.gateway import LLMGateway
 from app.llm.parser import EvidenceQuoteMismatch
 from app.llm.prompts import (
     PROMPT_VERSION,
+    SMARTER_SUFFICIENT_METRIC_RE,
     build_initial_messages,
+    count_consecutive_smarter_turns,
     enforce_input_budget,
     generate_turn_nonce,
     scan_untrusted_inputs,
@@ -51,9 +53,22 @@ _DRAFT_CLAIM = re.compile(
     r"|\b(?:создал[аи]?|сформировал[аи]?|подготовил[аи]?|вот готовый)\s+черновик\b",
     re.IGNORECASE,
 )
+_TEXT_ONLY_PROPOSAL_CLAIM = re.compile(
+    r"(?:предлагаю|пример)\s+(?:такой\s+|следующ\w*\s+|рабоч\w*\s+)?"
+    r"(?:пункт|формулировк\w*|вариант)\s+(?:для\s+)?(?:блока|поля)\b",
+    re.IGNORECASE,
+)
 _SMARTER_READY_DRAFT_RE = re.compile(
     r"(?:пока[жз]\w*|да(?:й|йте|ть)|предлож\w*|сдела\w*|напиш\w*|сформиру\w*)[^.!?\n]{0,40}"
     r"\b(?:готов\w+\s+вариант\w*|готов\w+\s+формулировк\w*)",
+    re.IGNORECASE,
+)
+_SMARTER_SUFFICIENT_REPLY_RE = re.compile(
+    r"(?:дальнейш\w*\s+)?уточнени[йя]\s+не\s+требу"
+    r"|достаточно\s+конкретн"
+    r"|цель\s+(?:уже\s+)?сформулирована"
+    r"|(?:все\s+)?критери[ия]\s+(?:определен|сформулирован|задан|указан)\w*"
+    r"|можно\s+(?:зафиксировать|сформировать\s+черновик|добавить\s+в\s+черновик)",
     re.IGNORECASE,
 )
 _NO_DRAFT_REASON = re.compile(
@@ -93,6 +108,76 @@ _FALSE_UNREAD_CLAIM = re.compile(
     re.IGNORECASE,
 )
 _MATERIAL_CODE_MENTION_RE = re.compile(r"\b([MR]\d{2,4})\b", re.IGNORECASE)
+_SMARTER_SEGMENT_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+|\n+")
+_LIST_ITEM_PREFIX_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
+_QUESTION_END_RE = re.compile(r"\?[»\"'”’)\]]*$")
+
+
+def _clean_smarter_segment(text: str) -> str:
+    return _LIST_ITEM_PREFIX_RE.sub("", text.strip()).strip()
+
+
+def _first_question_only(text: str) -> str:
+    cleaned = _clean_smarter_segment(text)
+    q_idx = cleaned.find("?")
+    if q_idx == -1:
+        return cleaned
+    end = q_idx + 1
+    while end < len(cleaned) and cleaned[end] in "»\"'”’)]":
+        end += 1
+    return _clean_smarter_segment(cleaned[:end])
+
+
+def _normalize_smarter_ladder_envelope(envelope: AIEnvelope, request: LLMRequest) -> AIEnvelope:
+    """На Ступенях 1–3 SMARTER ограничивает ответ без draft ровно одним уточняющим вопросом."""
+    if request.mode != "smarter" or envelope.draft is not None:
+        return envelope
+    if _SMARTER_READY_DRAFT_RE.search(request.user_message):
+        return envelope
+    smarter_turns = (
+        max(0, request.smarter_consecutive_turns)
+        if request.smarter_consecutive_turns is not None
+        else count_consecutive_smarter_turns(request.history)
+    )
+    if smarter_turns >= 3:
+        return envelope
+
+    raw_questions = [_clean_smarter_segment(q) for q in envelope.questions if q.strip()]
+    if "?" not in envelope.reply:
+        if not raw_questions:
+            return envelope
+        kept = _first_question_only(raw_questions[0])
+        if envelope.questions == [kept]:
+            return envelope
+        return envelope.model_copy(update={"questions": [kept]})
+
+    statements: list[str] = []
+    reply_questions: list[str] = []
+    for raw_part in _SMARTER_SEGMENT_SPLIT_RE.split(envelope.reply.strip()):
+        part = raw_part.strip()
+        if not part:
+            continue
+        if _QUESTION_END_RE.search(part) or "?" in part:
+            reply_questions.append(_first_question_only(part))
+        else:
+            statements.append(part)
+
+    if not raw_questions and len(reply_questions) <= 1:
+        return envelope
+
+    if statements:
+        new_reply = " ".join(statements)
+        if new_reply.endswith(":"):
+            new_reply = f"{new_reply[:-1]}."
+        kept_question = (
+            _first_question_only(raw_questions[0]) if raw_questions else reply_questions[0]
+        )
+        return envelope.model_copy(update={"reply": new_reply, "questions": [kept_question]})
+
+    sole_question = (
+        reply_questions[0] if reply_questions else _first_question_only(raw_questions[0])
+    )
+    return envelope.model_copy(update={"reply": sole_question, "questions": []})
 
 
 def _requested_conducted_codes(request: LLMRequest) -> list[str]:
@@ -183,11 +268,67 @@ def _draft_violation(
     has_loaded_needed = bool(ctx.read_source_slices) and (
         not conducted_needed or all(code in ctx.read_source_slices for code in conducted_needed)
     )
-    if request.mode == "research_analysis" and _FALSE_UNREAD_CLAIM.search(envelope.reply):
+    if (
+        request.mode == "research_analysis" or bool(request.requested_material_ids)
+    ) and _FALSE_UNREAD_CLAIM.search(envelope.reply):
         if conducted_needed and not materials_tool_called and not ctx.read_source_slices:
             return "MATERIALS_READ_REQUIRED"
         if has_loaded_needed:
             return "DRAFT_REQUIRED"
+
+    has_text_proposal = _DRAFT_CLAIM.search(envelope.reply) or _TEXT_ONLY_PROPOSAL_CLAIM.search(
+        envelope.reply
+    )
+    if (
+        request.mode != "smarter"
+        and active_field
+        and not _NO_DRAFT_REQUEST.search(request.user_message)
+        and not _NO_DRAFT_REASON.search(envelope.reply)
+        and has_text_proposal
+    ):
+        return "DRAFT_REQUIRED"
+    if (
+        request.mode != "smarter"
+        and active_field
+        and has_loaded_needed
+        and not _NO_DRAFT_REQUEST.search(request.user_message)
+        and not _NO_DRAFT_REASON.search(envelope.reply)
+        and _FIELD_ACTION.search(request.user_message)
+        and not (
+            request.mode == "research_analysis" and _ALREADY_SAVED_REASON.search(envelope.reply)
+        )
+    ):
+        return "DRAFT_REQUIRED"
+
+    smarter_turns = (
+        max(0, request.smarter_consecutive_turns)
+        if request.smarter_consecutive_turns is not None
+        else count_consecutive_smarter_turns(request.history)
+    )
+    if (
+        request.mode == "smarter"
+        and smarter_turns >= 3
+        and not _NO_DRAFT_REQUEST.search(request.user_message)
+        and not _NO_DRAFT_REASON.search(envelope.reply)
+    ):
+        return "DRAFT_REQUIRED"
+    if (
+        request.mode == "smarter"
+        and "?" not in request.user_message
+        and not _NO_DRAFT_REQUEST.search(request.user_message)
+        and not _NO_DRAFT_REASON.search(envelope.reply)
+        and SMARTER_SUFFICIENT_METRIC_RE.search(request.user_message)
+    ):
+        return "DRAFT_REQUIRED"
+    if (
+        request.mode == "smarter"
+        and not envelope.questions
+        and "?" not in envelope.reply
+        and not _NO_DRAFT_REQUEST.search(request.user_message)
+        and not _NO_DRAFT_REASON.search(envelope.reply)
+        and _SMARTER_SUFFICIENT_REPLY_RE.search(envelope.reply)
+    ):
+        return "DRAFT_REQUIRED"
 
     if envelope.questions:
         return None
@@ -226,7 +367,7 @@ def _draft_violation(
         or (request.mode == "smarter" and _SMARTER_READY_DRAFT_RE.search(user_message))
     )
     if (
-        request.mode == "research_analysis"
+        (request.mode == "research_analysis" or bool(request.requested_material_ids))
         and conducted_needed
         and not materials_tool_called
         and not ctx.read_source_slices
@@ -316,12 +457,28 @@ def _build_safe_repair_message(
             if ctx.read_source_codes and not active_field
             else ""
         )
+        smarter_scope_hint = (
+            "scope='field'"
+            if active_field
+            else "scope='full' (заполнив подтверждённые поля SMARTER в patch)"
+        )
+        smarter_hint = (
+            " В режиме smarter: если пользователь уже указал конкретные числа, сроки, "
+            "объём выборки или состав команды, сразу зафиксируй их в применимом draft со "
+            f"{smarter_scope_hint} и верни questions: []; "
+            "если же предлагаешь значения по умолчанию "
+            "на Ступени 4 или по просьбе команды — явно пометь их в reply как "
+            "«вариант для обсуждения»."
+            if ctx.mode == "smarter"
+            else ""
+        )
         return (
             "Верни полный JSON-объект AIEnvelope: сохрани непустую строку reply (1–2 предложения) "
             "и обязательно добавь применимый объект draft с непустыми summary и patch. "
             f"{target}"
             "Сохрани коды и дословные цитаты уже использованных источников."
             f"{loaded_hint}"
+            f"{smarter_hint}"
         )
     if violations_list and "MATERIALS_READ_REQUIRED" in violations_list:
         return (
@@ -351,6 +508,11 @@ def _build_safe_repair_message(
         details_text = f" ({'; '.join(summary_parts)})" if summary_parts else ""
         reply_hint = ""
         draft_hint = ""
+        if error.details.get("reason") == "invalid_json":
+            reply_hint = (
+                'Экранируй кавычки внутри строк (\\" или используй «ёлочки») '
+                "и заменяй переносы строк на \\n; не используй заголовки ###. "
+            )
         if error.details.get("reason") == "schema_validation_error":
             reply_hint = (
                 'Обязательно заполни корневое поле "reply" непустой строкой на русском '
@@ -371,6 +533,13 @@ def _build_safe_repair_message(
 
     if error.code == "SOURCE_NOT_IN_PROJECT":
         if not ctx.read_source_codes:
+            if ctx.mode == "general":
+                return (
+                    'Верни полный JSON-объект AIEnvelope с "draft": null, '
+                    '"cited_source_ids": [] и "evidence_quotes": []. '
+                    "Опирайся на факты текущего запроса и результаты инструментов текущего хода. "
+                    "Не указывай коды непрочитанных материалов и внутренние ключи модулей."
+                )
             return (
                 'Верни полный JSON-объект AIEnvelope с "cited_source_ids": [] '
                 'и "evidence_quotes": []. '
@@ -728,6 +897,7 @@ class AgentRunner:
                     functions_state_ids=functions_state_ids,
                     untrusted_urls=untrusted_urls,
                 )
+                envelope = _normalize_smarter_ladder_envelope(envelope, llm_request)
                 violation = _draft_violation(
                     envelope,
                     llm_request,
@@ -764,7 +934,13 @@ class AgentRunner:
                 allow_tool_retry = (
                     requests_used == 1
                     and actually_sent_fc == "auto"
-                    and llm_request.mode == "research_analysis"
+                    and (
+                        llm_request.mode == "research_analysis"
+                        or (
+                            llm_request.mode != "general"
+                            and bool(llm_request.requested_material_ids)
+                        )
+                    )
                     and "get_materials" not in resolved_telemetry.tools_called
                     and not empty_material_read
                     and (
@@ -791,6 +967,8 @@ class AgentRunner:
                     previous_content = "[цитата не прошла проверку]"
                 elif val_details.get("reason") == "list_diff_guard":
                     previous_content = "[черновик нарушил сохранность списка]"
+                elif val_err.code == "SOURCE_NOT_IN_PROJECT":
+                    previous_content = "[ответ сослался на непрочитанные материалы]"
                 messages.append({"role": "assistant", "content": previous_content})
                 messages.append(
                     {

@@ -91,7 +91,28 @@ function useArtifact<M extends ArtifactModule, View>(params: {
     debounceMs: 450,
     onUnauthorized,
   })
-  return { ...editor, version }
+
+  async function confirmCurrent(): Promise<void> {
+    await editor.flush()
+    await editor.serialize(async () => {
+      const current = editor.confirmed.current
+      const data = toDocument(current.view)
+      const saveFn =
+        saveArtifact ?? ((id: string, payload: ArtifactPutRequest<M>) => putArtifact(id, module, payload))
+      const artifact = await saveFn(projectId, {
+        expected_version: current.artifact.version,
+        data,
+      })
+      setVersion(artifact.version)
+      editor.syncFromServer({
+        artifact,
+        view: toView(artifact.data, current.view),
+      })
+      onSaved?.()
+    })
+  }
+
+  return { ...editor, version, confirmCurrent }
 }
 
 /** Инкапсулирует состояние и сохранение 6 артефактов и материалов исследования проекта. */

@@ -311,6 +311,9 @@ async def _load_trainer_target_context(
                         {
                             "action": imp.action,
                             "due_date": imp.due_date,
+                            "status": imp.status,
+                            "outcome_note": imp.outcome_note,
+                            "verified_at": imp.verified_at,
                             "has_owner": imp.owner_user_id is not None,
                         }
                         for imp in items_parsed.improvements
@@ -356,7 +359,8 @@ def _compute_smarter_ladder_turns(
 ) -> int:
     """Считает подряд идущие ходы SMARTER без черновика для текущего active_field."""
     turns = 0
-    for _u_content, u_mode, u_meta, _a_content, a_mode, a_meta in recent_pairs:
+    for pair in recent_pairs:
+        _u_content, u_mode, u_meta, _a_content, a_mode, a_meta = pair[:6]
         if u_mode != "smarter" or a_mode != "smarter":
             break
         if _assistant_turn_has_draft(a_meta):
@@ -1403,6 +1407,10 @@ async def _execute_locked_turn(
                             Message.content,
                             Message.mode,
                             Message.meta_json,
+                            AiDraft.status,
+                            AiDraft.summary,
+                            AiDraft.artifact_type,
+                            AiDraft.target_field,
                         )
                         .join(
                             user_msg_alias,
@@ -1410,6 +1418,7 @@ async def _execute_locked_turn(
                             & (user_msg_alias.dialog_id == dialog_id)
                             & (user_msg_alias.role == "user"),
                         )
+                        .outerjoin(AiDraft, AiDraft.message_id == Message.id)
                         .where(
                             Message.dialog_id == dialog_id,
                             Message.role == "assistant",
@@ -1426,10 +1435,31 @@ async def _execute_locked_turn(
                     assistant_content,
                     assistant_mode,
                     _assistant_meta,
+                    draft_status,
+                    draft_summary,
+                    draft_artifact_type,
+                    draft_target_field,
                 ) in reversed(recent_pairs):
                     history.append({"role": "user", "content": user_content, "mode": user_mode})
+                    assistant_hist_text = assistant_content
+                    if draft_status == "dismissed":
+                        target_spec = (
+                            f"{draft_artifact_type}/{draft_target_field}"
+                            if draft_target_field
+                            else str(draft_artifact_type or assistant_mode)
+                        )
+                        summary_snip = str(draft_summary or "").strip().replace("\n", " ")[:160]
+                        assistant_hist_text = (
+                            f"{assistant_content}\n"
+                            f"[Команда отклонила этот черновик ({target_spec}): {summary_snip}. "
+                            "Не повторяй отклонённый вариант и учти новое направление команды.]"
+                        )
                     history.append(
-                        {"role": "assistant", "content": assistant_content, "mode": assistant_mode}
+                        {
+                            "role": "assistant",
+                            "content": assistant_hist_text,
+                            "mode": assistant_mode,
+                        }
                     )
                 smarter_turns = (
                     _compute_smarter_ladder_turns(recent_pairs, norm_active_field)

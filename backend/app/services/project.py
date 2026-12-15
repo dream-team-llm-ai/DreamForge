@@ -1,5 +1,7 @@
 """Сервисный слой управления проектами, онбордингом и вычисляемым обзором фаз."""
 
+from dataclasses import dataclass
+from datetime import datetime
 from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import func, select
@@ -7,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.core.errors import AppError
-from app.schemas.backlog import compute_backlog_overview_status
+from app.schemas.backlog import compute_backlog_cycle_time, compute_backlog_overview_status
 from app.schemas.project import (
     ArtifactSnapshot,
     OnboardingOut,
@@ -15,7 +17,11 @@ from app.schemas.project import (
     ProjectCreate,
     ProjectOut,
     ProjectOverviewOut,
+    ProjectRecapOut,
     ProjectUpdate,
+    RecapActionItemOut,
+    RecapDecisionOut,
+    RecapFirstStepOut,
     build_project_overview,
 )
 from app.schemas.sprint import compute_sprint_overview_status
@@ -26,18 +32,40 @@ from app.seed import (
     DEMO_PROJECT_DESCRIPTION,
     DEMO_PROJECT_TITLE,
 )
+from app.services.artifact import clean_optional_text, extract_cited_source_ids
 from app.services.membership import get_accessible_project
+from app.services.team_review import to_team_review_out
 from app.storage.database import begin_immediate
 from app.storage.models import (
+    AiDraft,
     Artifact,
+    ArtifactVersion,
     BacklogItem,
     Dialog,
     Material,
+    Message,
     Project,
     ProjectMember,
     Sprint,
+    TeamReview,
+    User,
     utc_now,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class _BacklogCycleSample:
+    status: str
+    started_at: datetime | None
+    completed_at: datetime | None
+
+
+_RECAP_PRIORITY_RANK: dict[str, int] = {
+    "critical": 0,
+    "high": 1,
+    "medium": 2,
+    "low": 3,
+}
 
 
 def to_project_out(project: Project) -> ProjectOut:
@@ -220,12 +248,22 @@ async def get_project_overview(
     ]
     backlog_rows = (
         await session.execute(
-            select(BacklogItem.estimate_hours, BacklogItem.story_points).where(
-                BacklogItem.project_id == project.id
-            )
+            select(
+                BacklogItem.estimate_hours,
+                BacklogItem.story_points,
+                BacklogItem.status,
+                BacklogItem.started_at,
+                BacklogItem.completed_at,
+            ).where(BacklogItem.project_id == project.id)
         )
     ).all()
-    backlog_estimates = [(est_h, sp) for est_h, sp in backlog_rows]
+    backlog_estimates = [(est_h, sp) for est_h, sp, _st, _sa, _ca in backlog_rows]
+    cycle_time = compute_backlog_cycle_time(
+        [
+            _BacklogCycleSample(status=st, started_at=started_at, completed_at=completed_at)
+            for _eh, _sp, st, started_at, completed_at in backlog_rows
+        ]
+    )
     sprint_statuses = list(
         (await session.scalars(select(Sprint.status).where(Sprint.project_id == project.id))).all()
     )
@@ -238,4 +276,151 @@ async def get_project_overview(
         onboarding_json=project.onboarding_json or {},
         snapshots=snapshots,
         extra_statuses={"backlog": backlog_status, "sprint": sprint_status},
+        cycle_time=cycle_time,
+    )
+
+
+async def get_project_recap(
+    session: AsyncSession,
+    project_id: str,
+    user_id: str,
+) -> ProjectRecapOut:
+    """Собирает персональный read-only recap изменений коллег и открытых задач участника."""
+    project, _member = await get_accessible_project(session, project_id, user_id)
+
+    decisions_stmt = (
+        select(
+            Artifact.module_type,
+            ArtifactVersion,
+            User.name,
+            AiDraft.summary,
+            AiDraft.cited_source_ids_json,
+            Message.meta_json,
+        )
+        .join(Artifact, Artifact.id == ArtifactVersion.artifact_id)
+        .outerjoin(User, User.id == ArtifactVersion.created_by)
+        .outerjoin(
+            AiDraft,
+            (AiDraft.id == ArtifactVersion.draft_id)
+            & (AiDraft.project_id == project.id)
+            & (AiDraft.status == "applied"),
+        )
+        .outerjoin(
+            Message,
+            (Message.id == AiDraft.message_id) & (Message.dialog_id == AiDraft.dialog_id),
+        )
+        .where(
+            Artifact.project_id == project.id,
+            ArtifactVersion.created_by.is_not(None),
+            ArtifactVersion.created_by != user_id,
+        )
+        .order_by(
+            ArtifactVersion.created_at.desc(),
+            ArtifactVersion.version_number.desc(),
+            ArtifactVersion.id.desc(),
+        )
+        .limit(3)
+    )
+    decision_rows = (await session.execute(decisions_stmt)).all()
+    recent_team_decisions = [
+        RecapDecisionOut(
+            module=module_type,
+            version=version_row.version_number,
+            author_user_id=str(version_row.created_by),
+            author_name=clean_optional_text(author_name),
+            source=version_row.source,
+            summary=clean_optional_text(draft_summary),
+            rationale=clean_optional_text(version_row.rationale),
+            cited_source_ids=extract_cited_source_ids(draft_cited, message_meta),
+            created_at=version_row.created_at,
+        )
+        for (
+            module_type,
+            version_row,
+            author_name,
+            draft_summary,
+            draft_cited,
+            message_meta,
+        ) in decision_rows
+        if version_row.created_by is not None
+    ]
+
+    backlog_stmt = (
+        select(BacklogItem)
+        .where(
+            BacklogItem.project_id == project.id,
+            BacklogItem.assignee_user_id == user_id,
+            BacklogItem.status != "done",
+        )
+        .order_by(BacklogItem.position, BacklogItem.created_at, BacklogItem.id)
+    )
+    backlog_rows = sorted(
+        (await session.scalars(backlog_stmt)).all(),
+        key=lambda item: (
+            _RECAP_PRIORITY_RANK.get(item.priority, 4),
+            item.position,
+            item.created_at,
+            item.id,
+        ),
+    )
+    my_action_items: list[RecapActionItemOut] = [
+        RecapActionItemOut(
+            kind="backlog",
+            id=item.id,
+            title=item.title,
+            target_tool="backlog",
+            status=item.status,
+            priority=item.priority,
+        )
+        for item in backlog_rows
+    ]
+
+    retro_stmt = (
+        select(TeamReview)
+        .where(TeamReview.project_id == project.id, TeamReview.kind == "retro")
+        .order_by(TeamReview.review_date.desc(), TeamReview.created_at.desc(), TeamReview.id.desc())
+    )
+    for review in (await session.scalars(retro_stmt)).all():
+        review_out = to_team_review_out(review)
+        for idx, imp in enumerate(review_out.items.improvements):
+            if imp.owner_user_id != user_id or imp.status == "done":
+                continue
+            action_title = clean_optional_text(imp.action)
+            if action_title is None:
+                continue
+            my_action_items.append(
+                RecapActionItemOut(
+                    kind="retro_improvement",
+                    id=f"{review.id}:{idx}",
+                    title=action_title,
+                    target_tool="team_reviews",
+                    status="open",
+                    due_date=clean_optional_text(imp.due_date),
+                    review_id=review.id,
+                )
+            )
+
+    has_personal_updates = bool(recent_team_decisions and my_action_items)
+    first_step: RecapFirstStepOut | None = None
+    if has_personal_updates:
+        first_item = my_action_items[0]
+        step_label = (
+            "Открыть задачу в бэклоге"
+            if first_item.target_tool == "backlog"
+            else "Открыть обещание во встречах"
+        )
+        first_step = RecapFirstStepOut(
+            target_tool=first_item.target_tool,
+            item_kind=first_item.kind,
+            item_id=first_item.id,
+            item_title=first_item.title,
+            label=step_label,
+        )
+
+    return ProjectRecapOut(
+        project_id=project.id,
+        has_personal_updates=has_personal_updates,
+        recent_team_decisions=recent_team_decisions,
+        my_action_items=my_action_items,
+        first_step=first_step,
     )

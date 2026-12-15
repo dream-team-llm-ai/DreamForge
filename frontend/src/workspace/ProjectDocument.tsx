@@ -5,7 +5,7 @@ export const artifactLabels: Record<ArtifactModule, string> = {
   smarter: 'Цели SMARTER', canvas: 'Lean Canvas', story_map: 'User Story Map',
 }
 
-const fieldLabels: Record<string, string> = {
+export const fieldLabels: Record<string, string> = {
   title: 'Название', text: 'Описание', summary: 'Итог', findings: 'Выводы',
   hypothesis_verdicts: 'Проверка гипотез', next_actions: 'Следующие действия', hypothesis: 'Гипотеза',
   verdict: 'Вердикт', evidence: 'Подтверждения', cited_source_ids: 'Источники',
@@ -41,16 +41,18 @@ const fieldLabels: Record<string, string> = {
   completed: 'Выполнено', planned: 'Запланировано', blockers: 'Блокеры',
   demonstrated: 'Показано на демо', feedback: 'Обратная связь',
   improvements: 'Улучшения', due_date: 'Срок',
+  outcome_note: 'Наблюдение об эффекте', verified_at: 'Дата проверки',
 }
 
-const hiddenFields = new Set([
+export const hiddenFields = new Set([
   'id', 'project_id', 'user_id', 'created_by', 'order', 'position',
-  'owner_user_id', 'assignee_user_id', 'sprint_id', 'author_user_id',
+  'owner_user_id', 'assignee_user_id', 'sprint_id', 'author_user_id', 'verified_in_review_id',
 ])
-const enumLabels: Record<string, Record<string, string>> = {
+export const enumLabels: Record<string, Record<string, string>> = {
   status: {
     draft: 'Черновик', active: 'Активен', completed: 'Завершён',
     todo: 'К выполнению', in_progress: 'В работе', done: 'Готово',
+    open: 'Открыто',
     plan: 'Запланировано', planned: 'Запланировано', conducted: 'Проведено',
     unverified: 'Не проверена', confirmed: 'Подтверждена', refuted: 'Опровергнута',
   },

@@ -218,7 +218,7 @@ export function useWorkspaceLayout(params: {
     const bounds = anchor?.closest('.workspace-panel')?.getBoundingClientRect()
     if (bounds && anchor) {
       const anchorRect = anchor.getBoundingClientRect()
-      const menuWidth = Math.min(224, bounds.width)
+      const menuWidth = Math.min(256, bounds.width)
       const rawLeft = anchorRect.left - bounds.left
       const left = Math.max(0, Math.min(rawLeft, Math.max(0, bounds.width - menuWidth)))
       const triggerCenter = rawLeft + anchorRect.width / 2

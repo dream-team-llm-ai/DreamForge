@@ -58,9 +58,21 @@ def test_alembic_upgrade_head_on_empty_db(tmp_path: Path) -> None:
         }.issubset(tables)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version == ("0009_material_revision",)
+        assert version == ("0010_backlog_result_and_cycle_time",)
 
-    # Проверяем обратимость 0004 -> 0003 -> head -> 0002 -> head -> 0001 -> head.
+        backlog_cols = {
+            row[1]: row[3] for row in conn.execute("PRAGMA table_info(backlog_items)").fetchall()
+        }
+        assert backlog_cols["result_url"] == 0
+        assert backlog_cols["started_at"] == 0
+        assert backlog_cols["completed_at"] == 0
+
+    # Проверяем обратимость 0010 -> 0009 -> head, а также 0003/0002/0001 -> head.
+    command.downgrade(cfg, "0009_material_revision")
+    with sqlite3.connect(db_path) as conn:
+        cols_0009 = {row[1] for row in conn.execute("PRAGMA table_info(backlog_items)").fetchall()}
+        assert {"result_url", "started_at", "completed_at"}.isdisjoint(cols_0009)
+    command.upgrade(cfg, "head")
     command.downgrade(cfg, "0003_wave2_materials_research")
     command.upgrade(cfg, "head")
     command.downgrade(cfg, "0002_wave1_teams_workspace_dialogs")

@@ -17,6 +17,8 @@ type Day = {
 
 type Metrics = {
   timezone: string
+  build_sha?: string
+  llm_model?: string
   retained_projects_created: number
   retained_projects_total: number
   days: Day[]
@@ -24,6 +26,74 @@ type Metrics = {
 }
 
 const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 })
+
+export type TokenCellFormat = {
+  primary: string
+  secondary: string
+  state: 'empty' | 'unmeasured' | 'measured'
+}
+
+export function formatTokenUsageCell(
+  promptTokens: number | null,
+  completionTokens: number | null,
+  measuredCount: number,
+  totalCount: number,
+): TokenCellFormat {
+  if (measuredCount > 0 && promptTokens !== null && completionTokens !== null) {
+    return {
+      primary: `${number.format(promptTokens)} / ${number.format(completionTokens)}`,
+      secondary: `Измерено ${measuredCount} из ${totalCount}`,
+      state: 'measured',
+    }
+  }
+  if (totalCount === 0) {
+    return {
+      primary: '—',
+      secondary: 'Запросов не было',
+      state: 'empty',
+    }
+  }
+  return {
+    primary: 'Нет замера (до учёта токенов)',
+    secondary: `Измерено ${measuredCount} из ${totalCount}`,
+    state: 'unmeasured',
+  }
+}
+
+export function AdminMetricsContent({ metrics }: { metrics: Metrics }) {
+  return <>
+    <p className="admin-note">
+      Сборка: <code>{metrics.build_sha ?? '—'}</code> · Модель ИИ: <code>{metrics.llm_model ?? '—'}</code>.
+    </p>
+    <p className="admin-note">Создано за период и сейчас доступно {metrics.retained_projects_created}. Всего сохранённых проектов {metrics.retained_projects_total}.</p>
+    <p className="admin-note">Дни по {metrics.timezone}. Ошибки считаются среди завершённых попыток с вызовом модели. Среднее время включает подготовку и повторный синтез. <code>0 / 0</code> — зафиксированный нулевой расход; «Нет замера (до учёта токенов)» — старые вызовы без счётчика; «—» — запросов не было.</p>
+    <div className="admin-table-wrap" tabIndex={0} role="region" aria-label="Таблица активности GigaChat">
+      <table className="admin-table">
+        <thead><tr><th scope="col">Дата</th><th scope="col">Новые / повторы</th><th scope="col">Вызовы модели</th><th scope="col">Ошибки</th><th scope="col">Токены входа / выхода</th><th scope="col">Среднее время</th></tr></thead>
+        <tbody>{metrics.days.map(day => {
+          const tokenUsage = formatTokenUsageCell(
+            day.prompt_tokens,
+            day.completion_tokens,
+            day.measured_attempts,
+            day.attempts,
+          )
+          return <tr key={day.day}>
+            <td>{day.day}</td><td>{day.new_requests} / {day.retries}</td><td>{day.model_requests}</td>
+            <td>{day.attempts ? `${day.errors} / ${day.attempts} (${number.format(day.errors / day.attempts * 100)} %)` : '—'}</td>
+            <td className={tokenUsage.state === 'unmeasured' ? 'admin-token-unmeasured' : undefined}>
+              {tokenUsage.primary}<br /><small>{tokenUsage.secondary}</small>
+            </td>
+            <td>{day.avg_response_ms == null ? '—' : `${number.format(day.avg_response_ms / 1000)} с`}</td>
+          </tr>
+        })}</tbody>
+      </table>
+    </div>
+    <h3>Причины ошибок за период</h3>
+    {Object.keys(metrics.errors_by_code).length
+      ? <ul className="admin-error-list">{Object.entries(metrics.errors_by_code).map(([code, count]) => <li key={code}>{code} — {count}</li>)}</ul>
+      : <p className="admin-note">Ошибок нет.</p>}
+  </>
+}
 
 export function AdminMetrics() {
   const [metrics, setMetrics] = useState<Metrics | null>(null)
@@ -53,25 +123,7 @@ export function AdminMetrics() {
     </div>
     {error && <p className="support-alert" role="alert">{error}</p>}
     {!metrics && !error && <p className="support-status" role="status">Загрузка…</p>}
-    {metrics && <>
-      <p className="admin-note">Создано за период и сейчас доступно {metrics.retained_projects_created}. Всего сохранённых проектов {metrics.retained_projects_total}.</p>
-      <p className="admin-note">Дни по {metrics.timezone}. Ошибки считаются среди завершённых попыток с вызовом модели. Среднее время включает подготовку и повторный синтез. «—» означает отсутствие измерения.</p>
-      <div className="admin-table-wrap">
-        <table className="admin-table">
-          <thead><tr><th>Дата</th><th>Новые / повторы</th><th>Вызовы модели</th><th>Ошибки</th><th>Токены входа / выхода</th><th>Среднее время</th></tr></thead>
-          <tbody>{metrics.days.map(day => <tr key={day.day}>
-            <td>{day.day}</td><td>{day.new_requests} / {day.retries}</td><td>{day.model_requests}</td>
-            <td>{day.attempts ? `${day.errors} / ${day.attempts} (${number.format(day.errors / day.attempts * 100)} %)` : '—'}</td>
-            <td>{day.prompt_tokens ?? '—'} / {day.completion_tokens ?? '—'}<br /><small>Измерено {day.measured_attempts} из {day.attempts}</small></td>
-            <td>{day.avg_response_ms == null ? '—' : `${number.format(day.avg_response_ms / 1000)} с`}</td>
-          </tr>)}</tbody>
-        </table>
-      </div>
-      <h3>Причины ошибок за период</h3>
-      {Object.keys(metrics.errors_by_code).length
-        ? <ul className="admin-error-list">{Object.entries(metrics.errors_by_code).map(([code, count]) => <li key={code}>{code} — {count}</li>)}</ul>
-        : <p className="admin-note">Ошибок нет.</p>}
-    </>}
+    {metrics && <AdminMetricsContent metrics={metrics} />}
   </section>
 }
 

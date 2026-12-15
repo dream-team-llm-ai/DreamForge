@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
+import { useEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from 'react'
 import {
   HYPOTHESIS_VERDICT_LABELS,
   MATERIAL_KIND_LABELS,
@@ -9,6 +9,7 @@ import {
   type Hypothesis,
 } from '../api/artifacts'
 import { errorMessage, pythonJsonByteLength } from '../api/client'
+import { todayLocalIso } from '../api/date'
 import type {
   HypothesisVerdict,
   MaterialCreate,
@@ -42,7 +43,7 @@ function emptyMaterialDraft(): MaterialDraft {
     title: '',
     kind: 'interview',
     status: 'conducted',
-    conducted_at: new Date().toISOString().slice(0, 10),
+    conducted_at: todayLocalIso(),
     plan_action_ref: '',
     content: '',
   }
@@ -70,7 +71,7 @@ export function materialPayload(draft: MaterialDraft, original?: MaterialOut | M
       plan_action_ref: nextPlanRef, content: draft.content,
     }
     if (draft.status === 'conducted') {
-      created.conducted_at = draft.conducted_at ? draft.conducted_at + 'T12:00:00Z' : new Date().toISOString()
+      created.conducted_at = (draft.conducted_at || todayLocalIso()) + 'T12:00:00Z'
     }
     return created
   }
@@ -83,7 +84,7 @@ export function materialPayload(draft: MaterialDraft, original?: MaterialOut | M
   if (draft.content !== original.content) patch.content = draft.content
   if (original.status !== draft.status || (original.conducted_at ?? '').slice(0, 10) !== draft.conducted_at) {
     patch.conducted_at = draft.status === 'conducted'
-      ? draft.conducted_at ? draft.conducted_at + 'T12:00:00Z' : new Date().toISOString()
+      ? (draft.conducted_at || todayLocalIso()) + 'T12:00:00Z'
       : null
   }
   if (Object.keys(patch).length && original.updated_at) patch.expected_updated_at = original.updated_at
@@ -124,12 +125,14 @@ export function ResearchMaterialsView({
   setEditor,
   onSave,
   onAnalyze,
+  focusedMaterialId,
 }: {
   materials: MaterialOut[]
   editor: MaterialEditorState
   setEditor: MaterialEditorDispatch
   onSave: (id: string | null, payload: MaterialCreate & MaterialUpdate) => Promise<MaterialOut | undefined>
   onAnalyze?: (code: string) => void
+  focusedMaterialId?: string | null
 }) {
   const [kindFilter, setKindFilter] = useState<MaterialKind | ''>('')
   const [statusFilter, setStatusFilter] = useState<MaterialStatus | ''>('')
@@ -140,6 +143,16 @@ export function ResearchMaterialsView({
   const [pendingTransition, setPendingTransition] = useState<(() => void) | null>(null)
   const titleInputRef = useRef<HTMLInputElement>(null)
   const contentInputRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    if (!focusedMaterialId) return
+    const target = materials.find(item => item.id === focusedMaterialId)
+    if (!target) return
+    if ((kindFilter && target.kind !== kindFilter) || (statusFilter && target.status !== statusFilter)) {
+      setKindFilter('')
+      setStatusFilter('')
+    }
+  }, [focusedMaterialId, materials, kindFilter, statusFilter])
 
   const matchesFilter = (item: MaterialOut) =>
     (!kindFilter || item.kind === kindFilter) && (!statusFilter || item.status === statusFilter)
@@ -314,7 +327,7 @@ export function ResearchMaterialsView({
                           conducted_at:
                             status === 'planned'
                               ? ''
-                              : prev.conducted_at || new Date().toISOString().slice(0, 10),
+                              : prev.conducted_at || todayLocalIso(),
                         }
                       : null,
                   )
@@ -477,6 +490,7 @@ export function ResearchAnalysisView({
   error,
   onFieldFocus,
   onOpenSource,
+  impactMap,
 }: {
   analysis: ResearchAnalysisData
   materials: MaterialOut[]
@@ -485,6 +499,7 @@ export function ResearchAnalysisView({
   error?: string
   onFieldFocus?: (field: string) => void
   onOpenSource?: (id: string) => void
+  impactMap?: ReactNode
 }) {
   const [sizeError, setSizeError] = useState('')
   const availableCodes = materials.map(item => item.code)
@@ -557,7 +572,7 @@ export function ResearchAnalysisView({
 
   return (
     <div className="research-analysis-flow">
-      <section className="research-section">
+      <section className="research-section" data-search-field="research_analysis:summary" tabIndex={-1}>
         <h2>
           <label htmlFor="research-analysis-summary">Общий итог анализа</label>
         </h2>
@@ -573,7 +588,7 @@ export function ResearchAnalysisView({
         />
       </section>
 
-      <section className="research-section" onFocus={() => onFieldFocus?.('findings')}>
+      <section className="research-section" data-search-field="research_analysis:findings" tabIndex={-1} onFocus={() => onFieldFocus?.('findings')}>
         <header>
           <h2 id="research-findings-heading" tabIndex={-1}>Выводы с опорой на источники ({analysis.findings.length})</h2>
           <button
@@ -610,38 +625,41 @@ export function ResearchAnalysisView({
               const citedMaterials = materials.filter(item => finding.cited_source_ids.includes(item.code))
               return (
                 <div key={finding.id} className="research-finding-card">
-                  <div className="research-finding-row">
-                    <span className="research-finding-num" aria-hidden="true">{index + 1}</span>
-                    <textarea
-                      ref={element => {
-                        findingInputRefs.current[index] = element
-                      }}
-                      rows={2}
-                      maxLength={4000}
-                      className="artifact-textarea"
-                      aria-label={`Вывод ${index + 1}`}
-                      placeholder="Опишите вывод из интервью, опроса или заметок…"
-                      value={finding.text}
-                      onChange={event =>
-                        commit({
-                          ...analysis,
-                          findings: analysis.findings.map(item =>
-                            item.id === finding.id ? { ...item, text: event.target.value } : item,
-                          ),
-                        })
-                      }
-                    />
-                    <IconButton
-                      icon="research-remove"
-                      label={`Удалить вывод ${index + 1}`}
+                  <div className="research-finding-header">
+                    <span className="research-finding-num">Вывод {index + 1}</span>
+                    <button
+                      type="button"
+                      className="research-finding-delete"
+                      aria-label={`Удалить вывод ${index + 1}`}
                       onClick={() =>
                         commit({
                           ...analysis,
                           findings: analysis.findings.filter(item => item.id !== finding.id),
                         })
                       }
-                    />
+                    >
+                      Удалить
+                    </button>
                   </div>
+                  <textarea
+                    ref={element => {
+                      findingInputRefs.current[index] = element
+                    }}
+                    rows={3}
+                    maxLength={4000}
+                    className="artifact-textarea research-finding-textarea"
+                    aria-label={`Вывод ${index + 1}`}
+                    placeholder="Опишите вывод из интервью, опроса или заметок…"
+                    value={finding.text}
+                    onChange={event => {
+                      commit({
+                        ...analysis,
+                        findings: analysis.findings.map(item =>
+                          item.id === finding.id ? { ...item, text: event.target.value } : item,
+                        ),
+                      })
+                    }}
+                  />
                   <div className="research-citation-bar research-finding-sources">
                     <span>Источники:</span>
                     {allCodes.length === 0 ? (
@@ -690,7 +708,7 @@ export function ResearchAnalysisView({
         )}
       </section>
 
-      <section className="research-section" onFocus={() => onFieldFocus?.('hypothesis_verdicts')}>
+      <section className="research-section" data-search-field="research_analysis:hypothesis_verdicts" tabIndex={-1} onFocus={() => onFieldFocus?.('hypothesis_verdicts')}>
         <header>
           <h2>Вердикты по гипотезам</h2>
           <div className="research-verdict-actions">
@@ -803,7 +821,7 @@ export function ResearchAnalysisView({
         )}
       </section>
 
-      <section className="research-section" onFocus={() => onFieldFocus?.('next_actions')}>
+      <section className="research-section" data-search-field="research_analysis:next_actions" tabIndex={-1} onFocus={() => onFieldFocus?.('next_actions')}>
         <header>
           <h2>Следующие шаги</h2>
           <button
@@ -864,6 +882,8 @@ export function ResearchAnalysisView({
           </ol>
         )}
       </section>
+
+      {impactMap}
 
       {sizeError && (
         <p className="field-error" role="alert">

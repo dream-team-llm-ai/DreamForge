@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AppHeader, SkipLink } from '../ui'
 import { ArtifactHistory } from './ArtifactHistory'
 import { TeamMembersModal } from './TeamMembersModal'
+import { WorkspaceSearch } from './WorkspaceSearch'
 import { WorkspaceProvider, useWorkspaceContext, type WorkspaceProps } from './WorkspaceContext'
 import { WorkspacePanel } from './WorkspacePanel'
 import { WorkspaceSidebar } from './WorkspaceSidebar'
@@ -99,6 +100,8 @@ function WorkspaceShell() {
   const narrowActiveButton = useRef<HTMLButtonElement>(null)
   const dividerRef = useRef<HTMLDivElement>(null)
   const pendingNarrowFocus = useRef<'collapse' | 'expand' | null>(null)
+  const highlightedElRef = useRef<HTMLElement | null>(null)
+  const highlightTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     const area = meta.panelArea.current
@@ -172,6 +175,107 @@ function WorkspaceShell() {
   }, [state.layout, state.researchTab])
 
   useEffect(() => {
+    if (!state.focusedMaterialId) return
+    const item = document.getElementById(`search-item-${state.focusedMaterialId}`)
+    if (!item) return
+    actions.clearFocusedMaterial()
+    item.focus({ preventScroll: true })
+    item.scrollIntoView({ block: 'center' })
+  }, [state.focusedMaterialId, state.layout, state.researchTab, state.materials, actions.clearFocusedMaterial])
+
+  useEffect(() => {
+    const anchor = state.searchAnchor
+    if (!anchor) return
+    const { elementId, fieldSelector } = anchor
+    let cancelled = false
+    let rafId = 0
+    let attempts = 0
+
+    function revealAndFocus(target: HTMLElement) {
+      let parent = target.parentElement
+      while (parent) {
+        if (parent.tagName === 'DETAILS') {
+          ;(parent as HTMLDetailsElement).open = true
+        }
+        parent = parent.parentElement
+      }
+      if (target.matches('[data-search-field^="smarter:"]')) {
+        const closedToggle = target.querySelector<HTMLButtonElement>(
+          '.smarter-criterion-toggle[aria-expanded="false"]',
+        )
+        closedToggle?.click()
+      }
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+      target.scrollIntoView({
+        behavior: reducedMotion ? 'auto' : 'smooth',
+        block: 'center',
+      })
+      target.focus({ preventScroll: true })
+      if (highlightedElRef.current && highlightedElRef.current !== target) {
+        highlightedElRef.current.classList.remove('workspace-search-highlight')
+      }
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current)
+      }
+      target.classList.add('workspace-search-highlight')
+      highlightedElRef.current = target
+      highlightTimerRef.current = window.setTimeout(() => {
+        target.classList.remove('workspace-search-highlight')
+        if (highlightedElRef.current === target) {
+          highlightedElRef.current = null
+        }
+        highlightTimerRef.current = null
+      }, 1200)
+      actions.clearSearchAnchor()
+    }
+
+    function locate() {
+      if (cancelled) return
+      const target = elementId
+        ? document.getElementById(elementId)
+        : fieldSelector
+          ? document.querySelector<HTMLElement>(fieldSelector)
+          : null
+      if (target) {
+        revealAndFocus(target)
+        return
+      }
+      if (attempts < 12) {
+        attempts += 1
+        rafId = requestAnimationFrame(locate)
+      } else {
+        actions.clearSearchAnchor()
+      }
+    }
+
+    rafId = requestAnimationFrame(locate)
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(rafId)
+    }
+  }, [
+    state.searchAnchor,
+    state.layout,
+    state.researchTab,
+    state.sprintsTab,
+    state.activeSprintId,
+    state.focusedReviewId,
+    actions.clearSearchAnchor,
+  ])
+
+  useEffect(
+    () => () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current)
+      }
+      highlightedElRef.current?.classList.remove('workspace-search-highlight')
+    },
+    [],
+  )
+
+  useEffect(() => {
     if (!state.mobileNavOpen) return
 
     function onKeyDown(event: KeyboardEvent) {
@@ -193,6 +297,7 @@ function WorkspaceShell() {
       <main className="workspace-main" id="main-content" tabIndex={-1}>
         <AppHeader
           profile={state.profile}
+          searchSlot={<WorkspaceSearch />}
           workspace={!state.isCompactViewport ? true : (
             <div className="workspace-mobile-header">
               <button
@@ -326,6 +431,8 @@ function WorkspaceShell() {
         <ArtifactHistory
           key={state.artifactHistoryModule}
           projectId={state.project.id}
+          projectTitle={state.project.title}
+          overview={state.overview}
           currentUserId={state.profile.id}
           initialModule={state.artifactHistoryModule}
           onRestore={actions.restoreArtifactVersion}

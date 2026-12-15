@@ -112,7 +112,7 @@ BACKUP_PATH="/data/dreamforge.backup-${TS}.sqlite"
 )
 
 # Caddyfile и статика SPA входят в один образ caddy.
-$COMPOSE build
+BUILD_SHA=$(git rev-parse --short HEAD) $COMPOSE build
 CADDY_DOMAIN=$($COMPOSE config --format json caddy | python3 -c \
   'import json, sys; print(json.load(sys.stdin)["services"]["caddy"]["environment"]["DREAMFORGE_DOMAIN"])')
 docker run --rm --network none -e "DREAMFORGE_DOMAIN=${CADDY_DOMAIN}" "${CADDY_TAG}" \
@@ -204,7 +204,7 @@ docker compose --env-file /etc/dreamforge/test.env -f deploy/docker-compose.yml 
 
 ## 3. Верификация после деплоя
 
-Для допуска в `/admin` задайте `ADMIN_USER_IDS` и пересоздайте backend. Проверьте отказ `403` для обычного пользователя. В панели показываются фактически полученные счётчики GigaChat и доля ходов, для которых известны токены. Расходы до миграции `0005_account_moderation` не восстанавливаются.
+Для допуска в `/admin` задайте `ADMIN_USER_IDS` и пересоздайте backend. Проверьте отказ `403` для обычного пользователя. В панели показываются текущие `build_sha` и `llm_model`, фактически полученные счётчики GigaChat и доля ходов, для которых известны токены. Расходы до миграции `0005_account_moderation` не восстанавливаются.
 
 После удаления аккаунтов миграция может блокировать откат на старую схему из-за обезличенных сообщений и версий артефактов. В таком случае используйте процедуру восстановления из резервной копии. Перед открытием восстановленной БД повторно примените запросы на удаление, появившиеся после снимка.
 
@@ -215,7 +215,7 @@ docker compose --env-file /etc/dreamforge/test.env -f deploy/docker-compose.yml 
 ```bash
 DOMAIN='203.0.113.10.sslip.io'
 
-# 1. HTTPS и healthcheck API (для live-стенда ожидается status=ok, db=ok, llm_provider=gigachat)
+# 1. HTTPS и healthcheck API (ожидается status=ok, db=ok, llm_provider=gigachat, llm_model=GigaChat-2-Pro, build_sha=<git_sha>)
 curl -fsS "https://${DOMAIN}/api/v1/health"
 
 # 2. SPA deep link должен отдавать index.html с Cache-Control: no-cache и CSP/HSTS

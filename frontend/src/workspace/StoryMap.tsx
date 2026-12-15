@@ -250,7 +250,7 @@ export function StoryMap({ value: data, onChange, error, onFieldFocus, decisionT
         </div>
       ) : (
         <>
-          <div className="story-map-role-section">
+          <div className="story-map-role-section" data-search-field="story_map:roles" tabIndex={-1}>
             {value.roles.length > 1 && (
               <div className="story-map-role-tabs" role="group" aria-label="Роли пользователей">
                 {value.roles.map((role, index) => {
@@ -338,7 +338,10 @@ export function StoryMap({ value: data, onChange, error, onFieldFocus, decisionT
                           aria-pressed={isSelected}
                           onClick={() => setSelectedTaskId(task.id)}
                         >
-                          <span className="story-map-level-tag story-map-level-tag--task">Задача</span>
+                          <span className="story-map-task-top">
+                            <span className="story-map-level-tag story-map-level-tag--task">Задача</span>
+                            {isSelected && <span className="story-map-task-selected-badge">Выбрано</span>}
+                          </span>
                           <span className={`story-map-task-title${task.title ? '' : ' story-map-task-title--placeholder'}`}>
                             {task.title || 'Название задачи'}
                           </span>
@@ -387,9 +390,27 @@ export function StoryMap({ value: data, onChange, error, onFieldFocus, decisionT
                 </button>
               )}
             </div>
-            {activeEntry && activeRole && <p className="story-map-route">
-              {activeRole.name || 'Роль'} › {activeEntry.goal.title || 'Цель'} › {activeEntry.task.title || 'Задача'}
-            </p>}
+            {activeEntry && activeRole && (
+              <div className="story-map-inspector-context">
+                <p className="story-map-route">
+                  {activeRole.name || 'Роль'} › {activeEntry.goal.title || 'Цель'} › {activeEntry.task.title || 'Задача'}
+                </p>
+                <dl className="story-map-context-list">
+                  <div className="story-map-context-row">
+                    <dt>Роль</dt>
+                    <dd>{activeRole.name.trim() || 'Без названия роли'}</dd>
+                  </div>
+                  <div className="story-map-context-row">
+                    <dt>Цель</dt>
+                    <dd>{activeEntry.goal.title.trim() || 'Без названия цели'}</dd>
+                  </div>
+                  <div className="story-map-context-row">
+                    <dt>Задача</dt>
+                    <dd>{activeEntry.task.title.trim() || 'Новая задача'}</dd>
+                  </div>
+                </dl>
+              </div>
+            )}
 
             {activeTask ? (
               <div className="story-map-inspector-fields">

@@ -10,12 +10,14 @@ from app.schemas.project import (
     ProjectCreate,
     ProjectOut,
     ProjectOverviewOut,
+    ProjectRecapOut,
     ProjectUpdate,
 )
 from app.services.project import (
     create_project,
     get_project,
     get_project_overview,
+    get_project_recap,
     list_projects,
     open_demo_project,
     update_onboarding,
@@ -110,4 +112,18 @@ async def get_overview(
         session=session,
         project_id=project_id,
         owner_id=current_user.id,
+    )
+
+
+@router.get("/{project_id}/recap")
+async def get_recap(
+    project_id: str,
+    current_user: CurrentUserDep,
+    session: DbSessionDep,
+) -> ProjectRecapOut:
+    """Возвращает персональную сводку «Что изменилось для меня» для участника проекта."""
+    return await get_project_recap(
+        session=session,
+        project_id=project_id,
+        user_id=current_user.id,
     )

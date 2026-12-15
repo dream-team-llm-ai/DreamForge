@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema, field_validator, model_validator
 
 TeamReviewKind = Literal["daily", "demo", "retro"]
+ImprovementStatus = Literal["open", "done"]
 
 
 def _drop_default(schema: dict[str, Any]) -> None:
@@ -75,6 +76,10 @@ class ReviewImprovementItem(BaseModel):
     action: str = Field(min_length=1, max_length=500)
     owner_user_id: str | None = Field(default=None, max_length=64)
     due_date: str | None = Field(default=None, max_length=32)
+    status: ImprovementStatus = "open"
+    outcome_note: str | None = Field(default=None, max_length=1000)
+    verified_in_review_id: str | None = Field(default=None, max_length=64)
+    verified_at: str | None = Field(default=None, max_length=32)
 
     @field_validator("action")
     @classmethod
@@ -84,9 +89,9 @@ class ReviewImprovementItem(BaseModel):
             raise ValueError("Поле action не должно быть пустым")
         return cleaned
 
-    @field_validator("owner_user_id")
+    @field_validator("owner_user_id", "outcome_note", "verified_in_review_id")
     @classmethod
-    def strip_owner(cls, value: str | None) -> str | None:
+    def strip_optional_text(cls, value: str | None) -> str | None:
         if value is None:
             return None
         cleaned = value.strip()
@@ -96,6 +101,11 @@ class ReviewImprovementItem(BaseModel):
     @classmethod
     def check_due_date(cls, value: str | None) -> str | None:
         return _validate_iso_date(value, field_label="due_date")
+
+    @field_validator("verified_at")
+    @classmethod
+    def check_verified_at(cls, value: str | None) -> str | None:
+        return _validate_iso_date(value, field_label="verified_at")
 
 
 class TeamReviewItemsData(BaseModel):

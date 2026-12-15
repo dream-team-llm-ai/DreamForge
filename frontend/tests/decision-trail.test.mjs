@@ -22,12 +22,14 @@ const {
   filterContributionVersions,
   resolveVisibleTrailEntry,
 } = await vite.ssrLoadModule('/src/workspace/DecisionTrail.tsx')
-const { Ikr } = await vite.ssrLoadModule('/src/workspace/Ikr.tsx')
+const { Ikr, checkIkrImplementationBias } = await vite.ssrLoadModule('/src/workspace/Ikr.tsx')
 const { Smarter } = await vite.ssrLoadModule('/src/workspace/Smarter.tsx')
 const { Research } = await vite.ssrLoadModule('/src/workspace/Research.tsx')
 const { Canvas } = await vite.ssrLoadModule('/src/workspace/Canvas.tsx')
 const { StoryMap } = await vite.ssrLoadModule('/src/workspace/StoryMap.tsx')
 const { createEmptyCanvas } = await vite.ssrLoadModule('/src/api/artifacts.ts')
+const { buildDecisionCardMarkdown, decisionCardFilename, sanitizeAuthorName, stripEmails } =
+  await vite.ssrLoadModule('/src/workspace/decisionCardExport.ts')
 
 const appliedByA = {
   version: 2,
@@ -248,4 +250,284 @@ test('CSS следа решения самодостаточен и соблюд
   const scopeActiveMatch = historyCss.match(/\.history-scope-btn--active\s*\{[^}]*\}/)
   assert.ok(scopeActiveMatch, 'ожидается правило .history-scope-btn--active')
   assert.doesNotMatch(scopeActiveMatch[0], /box-shadow/)
+
+  const exportBarMatch = historyCss.match(/\.history-export-bar\s*\{[^}]*\}/)
+  assert.ok(exportBarMatch, 'ожидается правило .history-export-bar')
+  assert.doesNotMatch(exportBarMatch[0], /border-left/)
+  assert.doesNotMatch(exportBarMatch[0], /box-shadow/)
+})
+
+test('buildDecisionCardMarkdown формирует v1 карточку из 5 секций без email и лишних техполей', () => {
+  const v1 = {
+    ...appliedByB,
+    version: 1,
+    author_name: 'Борис <boris@urfu.ru>',
+    data: {
+      level_1_self_service: 'Студент сам видит график',
+      level_2_no_system: '',
+      level_3_no_need: '',
+      funnel_levels: [],
+    },
+  }
+  const md = buildDecisionCardMarkdown({
+    projectTitle: 'Трекер подписок УрФУ',
+    module: 'ikr',
+    version: v1,
+    includeAuthorName: true,
+  })
+
+  assert.equal(decisionCardFilename('ikr', 1), 'decision-ikr-v1.md')
+  assert.match(md, /^# Карточка решения: ИКР \(v1\)/)
+  assert.match(md, /\*\*Проект:\*\* Трекер подписок УрФУ/)
+  assert.match(md, /\*\*Тип правки:\*\* Предложение ИИ/)
+  assert.match(md, /\*\*Подтвердил\(а\):\*\* Борис <\[email скрыт\]>/)
+  assert.doesNotMatch(md, /boris@urfu\.ru/)
+  assert.doesNotMatch(md, /u-b/)
+  assert.match(md, /## 1\. Что предполагали\nПервая зафиксированная версия раздела\./)
+  assert.match(md, /## 2\. На какой материал опирались\n- Обезличенные коды источников: `M01`/)
+  assert.match(md, /## 3\. Что изменили[\s\S]*\*\*Самообслуживание:\*\* Студент сам видит график/)
+  assert.match(md, /## 4\. Почему согласились\nПодтвердили гипотезу на защите/)
+  assert.match(md, /## 5\. Что ещё требует проверки/)
+})
+
+test('buildDecisionCardMarkdown для v2 показывает дифф с v1, needs_review, скрывает автора и не содержит email/сырых интервью', () => {
+  const prevCanvas = {
+    ...appliedByB,
+    version: 1,
+    data: {
+      problem: [{ id: 'c1', text: 'Студенты забывают отменять триал' }],
+      solution: [],
+      key_metrics: [],
+      uvp: [],
+      unfair_advantage: [],
+      channels: [],
+      customer_segments: [],
+      cost_structure: [],
+      revenue_streams: [],
+    },
+  }
+  const currCanvas = {
+    ...appliedByA,
+    version: 2,
+    author_name: 'anna@urfu.ru',
+    rationale: 'Контакт респондента respondent@mail.ru удалён, решение подтверждено командой',
+    data: {
+      ...prevCanvas.data,
+      problem: [{ id: 'c1', text: 'Регулярные списания без уведомления' }],
+      solution: [{ id: 's1', text: 'Напоминание за 3 дня' }],
+    },
+  }
+
+  const mdHiddenAuthor = buildDecisionCardMarkdown({
+    projectTitle: 'Подписки',
+    module: 'canvas',
+    version: currCanvas,
+    previousVersion: prevCanvas,
+    includeAuthorName: false,
+    needsReview: true,
+    reviewTrigger: 'research_analysis',
+  })
+
+  assert.doesNotMatch(mdHiddenAuthor, /\*\*Подтвердил\(а\):\*\*/)
+  assert.doesNotMatch(mdHiddenAuthor, /anna@urfu\.ru|respondent@mail\.ru/)
+  const section1Match = mdHiddenAuthor.match(/## 1\. Что предполагали([\s\S]*?)## 2\./)
+  assert.ok(section1Match)
+  assert.match(section1Match[1], /Студенты забывают отменять триал/)
+  assert.doesNotMatch(section1Match[1], /Напоминание за 3 дня/)
+  assert.match(mdHiddenAuthor, /## 2\. На какой материал опирались\n- Обезличенные коды источников: `M01`, `R02`/)
+  assert.match(mdHiddenAuthor, /## 3\. Что изменили[\s\S]*\*\*Кратко:\*\* Добавлен вывод о регулярных списаниях/)
+  assert.match(mdHiddenAuthor, /Регулярные списания без уведомления/)
+  assert.match(mdHiddenAuthor, /Напоминание за 3 дня/)
+  assert.match(mdHiddenAuthor, /## 4\. Почему согласились\nКонтакт респондента \[email скрыт\] удалён, решение подтверждено командой/)
+  assert.match(mdHiddenAuthor, /- \[ \] Раздел отмечен «Нужно пересмотреть» \(обновился раздел «Анализ материалов»\)/)
+  assert.match(mdHiddenAuthor, /- \[ \] Заполнить блок Lean Canvas «Ключевые метрики»/)
+
+  const mdOnlyEmailAuthor = buildDecisionCardMarkdown({
+    projectTitle: 'Подписки',
+    module: 'canvas',
+    version: currCanvas,
+    previousVersion: prevCanvas,
+    includeAuthorName: true,
+  })
+  assert.doesNotMatch(mdOnlyEmailAuthor, /\*\*Подтвердил\(а\):\*\*/)
+})
+
+test('buildDecisionCardMarkdown корректно обрабатывает пустые rationale/summary/cited_source_ids', () => {
+  assert.equal(stripEmails('mail user.name+1@urfu.ru'), 'mail [email скрыт]')
+  const md = buildDecisionCardMarkdown({
+    module: 'smarter',
+    version: {
+      ...deletedAuthorMinimal,
+      version: 2,
+      data: {
+        specific: 'Сделать напоминания',
+        measurable: '',
+        achievable: '',
+        relevant: '',
+        time_bound: '',
+        evaluate: '',
+        reevaluate: '',
+      },
+    },
+  })
+  assert.match(md, /## 1\. Что предполагали\nПредыдущая версия для сравнения недоступна\./)
+  assert.match(md, /## 2\. На какой материал опирались\nОбезличенные коды источников не привязаны к этой версии\./)
+  assert.match(md, /## 4\. Почему согласились\nПричина не указана\./)
+  assert.match(md, /- \[ \] Заполнить критерий M \(Измеримость\)/)
+  assert.doesNotMatch(md, /\bnull\b|\bundefined\b/)
+})
+
+test('buildDecisionCardMarkdown для research_analysis собирает источники из findings, открытые проверки и форматирует локальную дату', () => {
+  assert.equal(sanitizeAuthorName('anna@urfu.ru'), null)
+  assert.equal(sanitizeAuthorName('Анна Петрова <anna@urfu.ru>'), 'Анна Петрова <[email скрыт]>')
+  assert.equal(sanitizeAuthorName('   '), null)
+
+  const isoTimestamp = '2026-12-13T21:30:00Z'
+  const parsed = new Date(isoTimestamp)
+  const expectedLocalDate = `${String(parsed.getDate()).padStart(2, '0')}.${String(
+    parsed.getMonth() + 1,
+  ).padStart(2, '0')}.${parsed.getFullYear()}`
+
+  const analysisVersion = {
+    ...appliedByA,
+    version: 1,
+    created_at: isoTimestamp,
+    cited_source_ids: [],
+    data: {
+      summary: 'Синтез интервью по подпискам',
+      findings: [
+        { id: 'f1', text: 'Пользователи забывают про автопродление', cited_source_ids: ['M01', 'R03'] },
+      ],
+      hypothesis_verdicts: [
+        { hypothesis: 'Нужны пуши за 3 дня', verdict: 'inconclusive', evidence: 'Нужно больше данных' },
+        { hypothesis: 'Дорогой тариф мешает', verdict: 'confirmed', evidence: 'Подтверждено в M01' },
+      ],
+      next_actions: ['Провести 3 доп. интервью по сегменту Б'],
+    },
+  }
+
+  const md = buildDecisionCardMarkdown({
+    projectTitle: 'Трекер',
+    module: 'research_analysis',
+    version: analysisVersion,
+  })
+  assert.match(md, new RegExp(`\\*\\*Дата:\\*\\* ${expectedLocalDate.replaceAll('.', '\\.')}`))
+  assert.match(md, /## 2\. На какой материал опирались\n- Обезличенные коды источников: `M01`, `R03`/)
+  const section5 = md.split('## 5. Что ещё требует проверки')[1] ?? ''
+  assert.match(section5, /- \[ \] Следующий шаг: Провести 3 доп\. интервью по сегменту Б/)
+  assert.match(section5, /- \[ \] Проверить гипотезу \(Недостаточно данных\): Нужны пуши за 3 дня/)
+  assert.doesNotMatch(section5, /Дорогой тариф мешает/)
+
+  const dateOnlyMd = buildDecisionCardMarkdown({
+    projectTitle: 'Трекер',
+    module: 'research_analysis',
+    version: { ...analysisVersion, created_at: '2026-12-14' },
+  })
+  assert.match(dateOnlyMd, /\*\*Дата:\*\* 14\.12\.2026/)
+  assert.doesNotMatch(dateOnlyMd, /## 6\. Упражнение «Передай решение»/)
+
+  const handoffMd = buildDecisionCardMarkdown({
+    projectTitle: 'Трекер',
+    module: 'research_analysis',
+    version: analysisVersion,
+    includeHandoffExercise: true,
+  })
+  assert.match(handoffMd, /## 6\. Упражнение «Передай решение» \(для напарника\)/)
+  assert.match(handoffMd, /- \[ \] \*\*Что меняется в продукте после этого решения\?\*\* Опишите своими словами в 1–2 предложениях\./)
+  assert.match(handoffMd, /- \[ \] \*\*Какое новое свидетельство из интервью или метрик заставило бы пересмотреть это решение\?\*\*/)
+})
+
+test('ArtifactHistory помечает текущую версию, автора «Подтвердил(а):» и чекбокс «Передай решение»', () => {
+  const previewDetail = {
+    ...appliedByA,
+    data: {
+      level_1_self_service: 'Студент видит списание заранее',
+      level_2_no_system: '',
+      level_3_no_need: '',
+      funnel_levels: [],
+    },
+  }
+  const html = renderToStaticMarkup(
+    createElement(ArtifactHistory, {
+      projectId: 'p1',
+      currentUserId: 'u-a',
+      initialVersions: [appliedByA, appliedByB],
+      initialPreview: previewDetail,
+      onClose: () => {},
+      onRestore: async () => {},
+    }),
+  )
+
+  assert.match(html, /class="history-current-badge">Текущая<\/span>/)
+  assert.equal((html.match(/history-current-badge/g) ?? []).length, 2)
+  assert.match(html, /Подтвердил\(а\): Анна/)
+  assert.match(html, /Подтвердил\(а\): Борис/)
+  assert.match(html, /class="history-preview-author">Подтвердил\(а\): Анна<\/span>/)
+  assert.match(html, /Добавить вопросы упражнения «Передай решение»/)
+})
+
+test('Идея 6.2: checkIkrImplementationBias и Ikr показывают спокойный хинт без блокировки', () => {
+  const appBias = checkIkrImplementationBias({
+    levels: ['Сделать удобное приложение', '', ''],
+    funnel: [],
+  })
+  assert.deepEqual(appBias, {
+    reason: 'Формулировка описывает инструмент или реализацию, а не желаемый эффект.',
+    question: 'Что изменится у пользователя, когда эта задача будет решена?',
+  })
+
+  const botBias = checkIkrImplementationBias({
+    levels: ['Создать телеграм-бот для заметок', '', ''],
+    funnel: [],
+  })
+  assert.ok(botBias)
+
+  assert.equal(
+    checkIkrImplementationBias({
+      levels: ['Пользователь сразу видит расход без ручного ввода', '', ''],
+      funnel: [],
+    }),
+    null,
+  )
+  assert.equal(
+    checkIkrImplementationBias({
+      levels: ['', 'Системы нет, а функция выполняется', ''],
+      funnel: [],
+    }),
+    null,
+  )
+  assert.equal(
+    checkIkrImplementationBias({
+      levels: ['', 'Если самой системы не существует, задача всё равно решается', ''],
+      funnel: [],
+    }),
+    null,
+  )
+  assert.equal(checkIkrImplementationBias({ levels: ['', '', ''], funnel: [] }), null)
+
+  const biasedHtml = renderToStaticMarkup(
+    createElement(Ikr, {
+      value: { levels: ['Сделать удобное приложение', '', ''], funnel: [] },
+      onChange: () => {},
+      error: '',
+    }),
+  )
+  assert.match(biasedHtml, /<aside class="ikr-soft-hint" role="note">/)
+  assert.match(biasedHtml, /Формулировка описывает инструмент или реализацию, а не желаемый эффект\./)
+  assert.match(biasedHtml, /Что изменится у пользователя, когда эта задача будет решена\?/)
+
+  const cleanHtml = renderToStaticMarkup(
+    createElement(Ikr, {
+      value: { levels: ['Пользователь сразу видит расход без ручного ввода', '', ''], funnel: [] },
+      onChange: () => {},
+      error: '',
+    }),
+  )
+  assert.doesNotMatch(cleanHtml, /ikr-soft-hint/)
+
+  const artifactCss = readFileSync(join(root, 'src/workspace/artifact.css'), 'utf8')
+  const hintRule = artifactCss.match(/\.ikr-soft-hint\s*\{[^}]*\}/)
+  assert.ok(hintRule, 'ожидается правило .ikr-soft-hint')
+  assert.doesNotMatch(hintRule[0], /border-left/)
+  assert.doesNotMatch(hintRule[0], /box-shadow/)
 })

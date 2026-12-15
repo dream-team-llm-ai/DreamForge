@@ -1,6 +1,7 @@
 """Сервисный слой продуктового бэклога (CRUD, перестановка, детерминированный agent-brief)."""
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any, cast
 
 from sqlalchemy import select
@@ -19,6 +20,7 @@ from app.schemas.backlog import (
     BacklogPriority,
     BacklogReorderRequest,
     BacklogStatus,
+    compute_backlog_cycle_time,
 )
 from app.services.membership import get_accessible_project, is_project_member
 from app.storage.database import begin_immediate
@@ -43,6 +45,41 @@ def _normalize_positions(items: Sequence[BacklogItem]) -> None:
     for idx, item in enumerate(items):
         if item.position != idx:
             item.position = idx
+
+
+def initial_backlog_timestamps(
+    status: BacklogStatus,
+    now: datetime,
+) -> tuple[datetime | None, datetime | None]:
+    """Возвращает (started_at, completed_at) для новой задачи по начальному статусу."""
+    if status == "in_progress":
+        return now, None
+    return None, None
+
+
+def apply_backlog_status_timestamps(
+    item: BacklogItem,
+    new_status: BacklogStatus,
+    now: datetime,
+) -> None:
+    """Обновляет статус и метки цикла in_progress -> done без искажения прямого done."""
+    if new_status == item.status:
+        if new_status == "in_progress" and item.started_at is None:
+            item.started_at = now
+        return
+
+    if new_status == "in_progress":
+        if item.started_at is None:
+            item.started_at = now
+        item.completed_at = None
+    elif new_status == "done":
+        if item.status == "in_progress" and item.started_at is not None:
+            item.completed_at = now
+        else:
+            item.completed_at = None
+    else:
+        item.completed_at = None
+    item.status = new_status
 
 
 async def _ensure_assignee_member(
@@ -156,22 +193,23 @@ async def list_backlog_items(
     assignee_user_id: str | None = None,
     executor: BacklogExecutor | None = None,
 ) -> BacklogListResponse:
-    """Возвращает отфильтрованный список задач бэклога и текущую ревизию проекта."""
+    """Возвращает отфильтрованный список задач бэклога, ревизию проекта и cycle time."""
     project, _member = await get_accessible_project(session, project_id, user_id)
-    stmt = select(BacklogItem).where(BacklogItem.project_id == project_id)
-    if item_type is not None:
-        stmt = stmt.where(BacklogItem.item_type == item_type)
-    if priority is not None:
-        stmt = stmt.where(BacklogItem.priority == priority)
-    if status is not None:
-        stmt = stmt.where(BacklogItem.status == status)
-    if assignee_user_id is not None and assignee_user_id.strip():
-        stmt = stmt.where(BacklogItem.assignee_user_id == assignee_user_id.strip())
-    if executor is not None:
-        stmt = stmt.where(BacklogItem.executor == executor)
+    all_rows = await _load_project_backlog_items(session, project_id)
+    cycle_time = compute_backlog_cycle_time(all_rows)
 
-    stmt = stmt.order_by(BacklogItem.position.asc(), BacklogItem.id.asc())
-    rows = list((await session.scalars(stmt)).all())
+    rows = all_rows
+    if item_type is not None:
+        rows = [item for item in rows if item.item_type == item_type]
+    if priority is not None:
+        rows = [item for item in rows if item.priority == priority]
+    if status is not None:
+        rows = [item for item in rows if item.status == status]
+    if assignee_user_id is not None and assignee_user_id.strip():
+        target_assignee = assignee_user_id.strip()
+        rows = [item for item in rows if item.assignee_user_id == target_assignee]
+    if executor is not None:
+        rows = [item for item in rows if item.executor == executor]
 
     # Фильтруем q через casefold() в Python для корректного поиска кириллицы в SQLite.
     if q is not None:
@@ -188,6 +226,7 @@ async def list_backlog_items(
     return BacklogListResponse(
         backlog_version=project.backlog_version,
         items=[BacklogItemOut.model_validate(item) for item in rows],
+        cycle_time=cycle_time,
     )
 
 
@@ -217,6 +256,7 @@ async def create_backlog_item(
         _normalize_positions(existing_items)
 
         now = utc_now()
+        started_at, completed_at = initial_backlog_timestamps(payload.status, now)
         item = BacklogItem(
             project_id=project_id,
             title=payload.title,
@@ -229,9 +269,12 @@ async def create_backlog_item(
             executor_reason=payload.executor_reason,
             estimate_hours=payload.estimate_hours,
             story_points=payload.story_points,
+            result_url=payload.result_url,
             acceptance_criteria_json=list(payload.acceptance_criteria),
             position=len(existing_items),
             version=1,
+            started_at=started_at,
+            completed_at=completed_at,
             created_at=now,
             updated_at=now,
         )
@@ -271,6 +314,7 @@ async def update_backlog_item(
             await _ensure_assignee_member(session, project_id, payload.assignee_user_id)
             item.assignee_user_id = payload.assignee_user_id
 
+        now = utc_now()
         if "title" in fields and payload.title is not None:
             item.title = payload.title
         if "item_type" in fields and payload.item_type is not None:
@@ -278,7 +322,7 @@ async def update_backlog_item(
         if "priority" in fields and payload.priority is not None:
             item.priority = payload.priority
         if "status" in fields and payload.status is not None:
-            item.status = payload.status
+            apply_backlog_status_timestamps(item, payload.status, now)
         if "epic" in fields and payload.epic is not None:
             item.epic = payload.epic
         if "executor" in fields and payload.executor is not None:
@@ -289,10 +333,11 @@ async def update_backlog_item(
             item.estimate_hours = payload.estimate_hours
         if "story_points" in fields:
             item.story_points = payload.story_points
+        if "result_url" in fields:
+            item.result_url = payload.result_url
         if "acceptance_criteria" in fields and payload.acceptance_criteria is not None:
             item.acceptance_criteria_json = list(payload.acceptance_criteria)
 
-        now = utc_now()
         item.version += 1
         item.updated_at = now
         project.backlog_version += 1
@@ -379,6 +424,7 @@ async def reorder_backlog_items(
     return BacklogListResponse(
         backlog_version=project.backlog_version,
         items=[BacklogItemOut.model_validate(item) for item in reordered],
+        cycle_time=compute_backlog_cycle_time(reordered),
     )
 
 
@@ -430,6 +476,8 @@ async def build_agent_brief(
         md_sections.append(f"- Оценка (часы): {item.estimate_hours}")
     if item.story_points is not None:
         md_sections.append(f"- Оценка (SP): {item.story_points}")
+    if item.result_url:
+        md_sections.append(f"- Ссылка на результат: {item.result_url}")
 
     md_sections.extend(["", "## Критерии приёмки"])
     if criteria:
@@ -447,6 +495,18 @@ async def build_agent_brief(
     if sprint_lines:
         md_sections.extend(["", "## Активный спринт", *sprint_lines])
 
+    md_sections.extend(
+        [
+            "",
+            "## Передача внешнему агенту и приёмка",
+            "- Внешний ИИ-агент запускается вне DreamForge; результат проверяет владелец задачи.",
+            (
+                "- После выполнения проверьте критерии приёмки и "
+                "подтвердите статус задачи в бэклоге DreamForge."
+            ),
+        ]
+    )
+
     summary_parts = [f"Проект «{project.title}»"]
     if project.description.strip():
         summary_parts.append(project.description.strip())
@@ -462,6 +522,7 @@ async def build_agent_brief(
         item_id=item.id,
         executor=cast(BacklogExecutor, item.executor),
         title=item.title,
+        result_url=item.result_url,
         brief_markdown="\n".join(md_sections),
         acceptance_criteria=criteria,
         context_summary=" | ".join(summary_parts),

@@ -1302,6 +1302,95 @@ test('trainer: в research_analysis всегда показывает повто
   assert.deepEqual(retryPayload.payload.material_ids, ['M01'])
 })
 
+test('trainer: formatEvidenceQuote не добавляет второй слой кавычек к уже закавыченным цитатам', async () => {
+  const { Trainer, formatEvidenceQuote } = await load('workspace/Trainer.tsx')
+  assert.equal(formatEvidenceQuote('Текст.'), '«Текст.»')
+  assert.equal(formatEvidenceQuote('«Текст.»'), '«Текст.»')
+  assert.equal(formatEvidenceQuote('«Текст».'), '«Текст».')
+  assert.equal(formatEvidenceQuote('"Текст"'), '"Текст"')
+  assert.equal(formatEvidenceQuote('"Текст".'), '"Текст".')
+  assert.equal(formatEvidenceQuote('„Текст“'), '„Текст“')
+  assert.equal(formatEvidenceQuote('“Текст”'), '“Текст”')
+  assert.equal(formatEvidenceQuote('"'), '«"»')
+  assert.equal(
+    formatEvidenceQuote('«Функция быстрой отмены нужна сразу» — сказал студент на интервью.'),
+    '«Функция быстрой отмены нужна сразу» — сказал студент на интервью.',
+  )
+  assert.equal(
+    formatEvidenceQuote('«Функция "быстрой отмены" нужна сразу», иначе брошу.'),
+    '«Функция "быстрой отмены" нужна сразу», иначе брошу.',
+  )
+  assert.equal(formatEvidenceQuote('«Незакрытая цитата'), '«Незакрытая цитата')
+
+  const html = renderToStaticMarkup(createElement(Trainer, {
+    dialog: {
+      id: 'd-quote',
+      title: 'Цитата',
+      messages: [
+        { id: 'u1', role: 'user', mode: 'research_analysis', text: 'Проанализируй R01' },
+        {
+          id: 'a1',
+          role: 'trainer',
+          mode: 'research_analysis',
+          text: 'Нашла подтверждение.',
+          cited_source_ids: ['R01'],
+          evidence_quotes: [{ source_id: 'R01', quote: '«Текст цитаты». ' }],
+          draft: null,
+        },
+      ],
+    },
+    draft: '',
+    materialIds: [],
+    materials: [],
+    draftErrors: {},
+    draftOperations: new Map(),
+    busy: false,
+    mode: 'research_analysis',
+  }))
+  assert.ok(!html.includes('««'), 'Should not double-quote already quoted snippet')
+  assert.ok(html.includes('«Текст цитаты».'))
+})
+
+test('trainer: renderTrainerMarkdown форматирует заголовки, списки, жирный текст и безопасно экранирует HTML', async () => {
+  const { Trainer } = await load('workspace/Trainer.tsx')
+  const html = renderToStaticMarkup(createElement(Trainer, {
+    dialog: {
+      id: 'd-md',
+      title: 'Markdown',
+      messages: [
+        { id: 'u1', role: 'user', mode: 'general', text: '**Пользовательский текст** остаётся обычным' },
+        {
+          id: 'a1',
+          role: 'trainer',
+          mode: 'general',
+          text: '### Отличия ИКР и SMARTER\n- **ИКР** — Идеальный конечный результат\n- `SMARTER` — измеримая цель\n1. Сформулируй образ\n2. Проверь <script>alert(1)</script>',
+          draft: null,
+        },
+      ],
+    },
+    draft: '',
+    materialIds: [],
+    materials: [],
+    draftErrors: {},
+    draftOperations: new Map(),
+    busy: false,
+    mode: 'general',
+  }))
+  assert.ok(html.includes('class="trainer-md-heading"'))
+  assert.ok(html.includes('<strong>ИКР</strong>'))
+  assert.ok(html.includes('<code class="trainer-md-code">SMARTER</code>'))
+  assert.ok(html.includes('<ul class="trainer-md-list">'))
+  assert.ok(html.includes('<ol class="trainer-md-list">'))
+  assert.ok(!html.includes('### Отличия'))
+  assert.ok(!html.includes('<script>alert(1)</script>'))
+  assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'))
+  assert.ok(html.includes('**Пользовательский текст** остаётся обычным'))
+
+  const hookSource = readFileSync(join(root, 'src/workspace/hooks/useWorkspaceTrainer.ts'), 'utf8')
+  assert.ok(hookSource.includes('resetFailedFirst'))
+  assert.ok(hookSource.includes('lastFailedDraftRef'))
+})
+
 test('research: текст отслеживается до сохранения, анализ доступен с карточки проведённого материала', async () => {
   const { ResearchMaterialsView, hasMaterialChanges } = await load('workspace/ResearchMaterials.tsx')
   const original = {

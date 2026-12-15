@@ -34,8 +34,100 @@ function isArtifactModule(value: DraftArtifactType): value is ArtifactModule {
   return ARTIFACT_MODULES.has(value)
 }
 import type { StageId } from '../panels'
-import type { PromptId } from '../Trainer'
+import { PATCH_FIELD_LABELS, type PromptId } from '../Trainer'
 import { dialogModuleToScope, type DialogSelection } from '../workspaceStorage'
+
+export interface StaleDraftInfo {
+  message: string
+  baseRevisions: Record<string, number>
+  currentRevisions: Record<string, number>
+}
+
+const REVISION_SCOPE_LABELS: Record<string, string> = {
+  artifact: 'Версия артефакта',
+  backlog: 'Версия бэклога',
+  backlog_version: 'Версия бэклога',
+  sprint: 'Версия спринта',
+  team_review: 'Версия встречи',
+}
+
+const DRAFT_SECTION_LABELS: Record<DraftArtifactType, string> = {
+  ikr: 'ИКР',
+  research_plan: 'План исследования',
+  research_analysis: 'Анализ исследований',
+  smarter: 'SMARTER',
+  canvas: 'Lean Canvas',
+  story_map: 'User Story Map',
+  backlog: 'Бэклог',
+  sprint: 'Спринт',
+  team_review: 'Встреча команды',
+}
+
+function toNumericRevisionRecord(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const result: Record<string, number> = {}
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      result[key] = value
+    }
+  }
+  return result
+}
+
+/** Извлекает структурированные версии конфликта из ответа 409 DRAFT_STALE. */
+export function parseStaleDraftDetails(error: ApiError): StaleDraftInfo {
+  const details = error.details && typeof error.details === 'object' ? error.details : null
+  const baseRevisions = toNumericRevisionRecord(details?.base_revisions)
+  const currentRevisions = toNumericRevisionRecord(details?.current_revisions)
+  return {
+    message: error.message.trim() || 'Раздел изменился после создания черновика.',
+    baseRevisions,
+    currentRevisions,
+  }
+}
+
+/** Форматирует человекочитаемую строку несовпадения версий для устаревшего черновика. */
+export function formatStaleRevisions(info: StaleDraftInfo): string {
+  const keys = Array.from(new Set([
+    ...Object.keys(info.baseRevisions),
+    ...Object.keys(info.currentRevisions),
+  ]))
+  const parts: string[] = []
+  for (const key of keys) {
+    const base = info.baseRevisions[key]
+    const current = info.currentRevisions[key]
+    const label = REVISION_SCOPE_LABELS[key] ?? 'Версия'
+    if (base !== undefined && current !== undefined) {
+      parts.push(`${label}: была v${base} → сейчас v${current}`)
+    } else if (current !== undefined) {
+      parts.push(`${label}: текущая v${current}`)
+    } else if (base !== undefined) {
+      parts.push(`${label}: черновик от v${base}`)
+    }
+  }
+  return parts.length > 0 ? parts.join(', ') : 'Черновик создан для устаревшей версии раздела'
+}
+
+/** Определяет целевое поле черновика для прицельной пересборки. */
+export function firstDraftPatchField(draft: DraftOut): string | null {
+  if (draft.scope === 'full') return null
+  if (typeof draft.target_field === 'string' && draft.target_field.trim()) {
+    return draft.target_field.trim()
+  }
+  if (draft.target_kind !== 'artifact') return null
+  for (const [key, value] of Object.entries(draft.patch ?? {})) {
+    if (value !== undefined && value !== null) return key
+  }
+  return null
+}
+
+/** Формирует короткий целевой запрос в тот же диалог для пересборки устаревшего черновика. */
+export function buildRebuildDraftPrompt(draft: DraftOut, fieldLabel?: string | null): string {
+  const sectionLabel = DRAFT_SECTION_LABELS[draft.artifact_type]
+  const cleanField = fieldLabel?.trim()
+  const fieldPart = cleanField && cleanField !== sectionLabel ? ` (поле «${cleanField}»)` : ''
+  return `Пересобери черновик для раздела «${sectionLabel}»${fieldPart} с учётом последней сохранённой версии.`
+}
 
 type EnqueueFn = <T>(key: string, save: () => Promise<T>) => Promise<T>
 
@@ -178,6 +270,7 @@ export function useWorkspaceTrainer(params: {
   )
   const persistedDialogIdsRef = useRef(new Set(initialDialogs.map(dialog => dialog.id)))
   const pendingNewDialogIdRef = useRef<string | null>(null)
+  const lastFailedDraftRef = useRef('')
   const [activeDialogs, setActiveDialogs] = useState<DialogSelection>(initialActiveDialogs)
   const [draft, setDraft] = useState(params.initialDraft ?? '')
   const [draftMode, setDraftMode] = useState(params.initialDraftMode ?? trainerMode)
@@ -187,6 +280,9 @@ export function useWorkspaceTrainer(params: {
   }, [trainerMode])
   const [materialIds, setMaterialIds] = useState<string[]>([])
   const [draftErrors, setDraftErrors] = useState<Record<string, string>>({})
+  const [staleDrafts, setStaleDrafts] = useState<Record<string, StaleDraftInfo>>({})
+  const staleDraftsRef = useRef<Record<string, StaleDraftInfo>>({})
+  staleDraftsRef.current = staleDrafts
   const [draftOperations, setDraftOperations] = useState<ReadonlyMap<string, DraftOperation>>(new Map())
   const [applyingModules, setApplyingModules] = useState<ReadonlySet<string>>(new Set())
   const draftLocks = useRef(new Map<string, DraftOperation>())
@@ -280,6 +376,7 @@ export function useWorkspaceTrainer(params: {
         setPendingDialog(undefined)
       }
       pendingNewDialogIdRef.current = null
+      lastFailedDraftRef.current = ''
       setActiveDialogs(current => ({ ...current, [dialogScope]: id ?? null }))
       setDraft('')
       setMaterialIds([])
@@ -300,11 +397,19 @@ export function useWorkspaceTrainer(params: {
   )
 
   const send = useCallback(
-    async (text: string, _topic?: PromptId, quickReplySourceIds?: string[], useOriginalSources = false) => {
+    async (
+      text: string,
+      _topic?: PromptId,
+      quickReplySourceIds?: string[],
+      useOriginalSources = false,
+      override?: { mode?: TrainerMode; activeField?: string | null; targetId?: string | null },
+    ) => {
       const content = text.trim()
+      const effectiveMode = override?.mode ?? trainerMode
+      const effectiveActiveField = override?.activeField !== undefined ? override.activeField : activeField
       const hasTooManyMaterials = !useOriginalSources && quickReplySourceIds === undefined && materialIds.length > 20
       if (sendLock.current || content.length < 1 || content.length > 4000 || hasTooManyMaterials) return
-      if (!useOriginalSources && quickReplySourceIds === undefined && content === draft.trim() && draftMode !== trainerMode) return
+      if (!override && !useOriginalSources && quickReplySourceIds === undefined && content === draft.trim() && draftMode !== trainerMode) return
 
       const isFirst =
         !trainerDialogSummary || !persistedDialogIdsRef.current.has(trainerDialogSummary.id)
@@ -314,12 +419,16 @@ export function useWorkspaceTrainer(params: {
           : (pendingNewDialogIdRef.current ??= crypto.randomUUID())
 
       const { payload: context, key } = trainerTurnPayload(
-        targetDialogId, content, trainerMode, activeField,
-        { sprint: targetSprintId, team_review: targetReviewId }, materialIds, quickReplySourceIds, useOriginalSources,
+        targetDialogId, content, effectiveMode, effectiveActiveField,
+        {
+          sprint: override?.targetId !== undefined ? override.targetId : targetSprintId,
+          team_review: override?.targetId !== undefined ? override.targetId : targetReviewId,
+        },
+        materialIds, quickReplySourceIds, useOriginalSources,
       )
       const sentMaterialIds = context.material_ids
-      if (!draft.trim() || quickReplySourceIds !== undefined) changeDraft(text)
-      if (quickReplySourceIds !== undefined) {
+      if (!override && (!draft.trim() || quickReplySourceIds !== undefined)) changeDraft(text)
+      if (!override && quickReplySourceIds !== undefined) {
         setMaterialIds(sentMaterialIds)
       }
       const seq = ++sendSeqRef.current
@@ -338,7 +447,7 @@ export function useWorkspaceTrainer(params: {
             ...basePayload,
             dialog_id: targetDialogId,
             title: content.slice(0, 80),
-            module_type: trainerMode === 'general' ? null : trainerMode,
+            module_type: effectiveMode === 'general' ? null : effectiveMode,
           }
         : basePayload
 
@@ -380,6 +489,7 @@ export function useWorkspaceTrainer(params: {
       setSendError(undefined)
       setChatStatusNotice('')
 
+      let resetFailedFirst = false
       try {
         const detail = await enqueue('send', () => pending.accepted
           ? trainerApi.getDialog(projectId, targetDialogId, controller.signal)
@@ -446,15 +556,26 @@ export function useWorkspaceTrainer(params: {
           setSendError({ mode: trainerMode, details: 'Предыдущий ход завершился ошибкой.' })
           return
         }
-        setDraft(previous => (previous === text ? '' : previous))
-        setMaterialIds(previous =>
-          previous.length === sentMaterialIds.length &&
-          previous.every((code, index) => code === sentMaterialIds[index])
-            ? []
-            : previous,
-        )
+        if (!override) {
+          setDraft(previous =>
+            previous === text || (lastFailedDraftRef.current && previous.trim() === lastFailedDraftRef.current)
+              ? ''
+              : previous,
+          )
+          lastFailedDraftRef.current = ''
+          setMaterialIds(previous =>
+            previous.length === sentMaterialIds.length &&
+            previous.every((code, index) => code === sentMaterialIds[index])
+              ? []
+              : previous,
+          )
+        }
       } catch (error) {
         if (controller.signal.aborted || seq !== sendSeqRef.current) return
+        if (!override) lastFailedDraftRef.current = content
+        if (isFirst && error instanceof ApiError && error.status >= 400 && error.status < 600) {
+          resetFailedFirst = true
+        }
         setSendError({
           mode: trainerMode,
           details: error instanceof ApiError && error.code === 'LLM_CONTEXT_TOO_LARGE'
@@ -474,6 +595,12 @@ export function useWorkspaceTrainer(params: {
             }
             return { ...current, [targetDialogId]: { ...existing, messages: remaining } }
           })
+          if (resetFailedFirst) {
+            if (pendingNewDialogIdRef.current === targetDialogId) {
+              pendingNewDialogIdRef.current = null
+            }
+            pendingClientMessageIdRef.current.delete(key)
+          }
         }
         if (seq === sendSeqRef.current && sendAbortRef.current === controller) {
           sendingDialogRef.current = undefined
@@ -508,6 +635,7 @@ export function useWorkspaceTrainer(params: {
     async (dialogId: string): Promise<void> => {
       if (sendingDialogRef.current === dialogId) return
       const generation = invalidateDialog(dialogId)
+      let resetFailedFirst = false
       try {
         const fresh = await trainerApi.getDialog(projectId, dialogId, unmountAbortRef.current?.signal)
         if (!mountedRef.current || cacheGeneration.current.get(dialogId) !== generation) return
@@ -522,7 +650,7 @@ export function useWorkspaceTrainer(params: {
   const applyDraft = useCallback(
     async (dialogId: string, draftItem: DraftOut, rationale?: string) => {
       const mod = draftPanelModule(draftItem)
-      if (draftItem.status !== 'pending' || draftLocks.current.has(draftItem.id) || moduleLocks.current.has(mod)) {
+      if (draftItem.status !== 'pending' || staleDraftsRef.current[draftItem.id] || draftLocks.current.has(draftItem.id) || moduleLocks.current.has(mod)) {
         return
       }
       invalidateDialog(dialogId)
@@ -532,6 +660,7 @@ export function useWorkspaceTrainer(params: {
       setApplyingModules(new Set(moduleLocks.current))
       setDraftErrors(current => ({ ...current, [draftItem.id]: '' }))
 
+      let resetFailedFirst = false
       try {
         if (draftItem.target_kind === 'sprint') await flushSprints()
         else if (draftItem.target_kind === 'team_review') await flushReviews()
@@ -561,10 +690,20 @@ export function useWorkspaceTrainer(params: {
         }
         onDraftApplied()
       } catch (error) {
-        setDraftErrors(current => ({
-          ...current,
-          [draftItem.id]: errorMessage(error, 'Не удалось применить черновик. Попробуйте ещё раз.'),
-        }))
+        if (error instanceof ApiError && error.code === 'DRAFT_STALE') {
+          const info = parseStaleDraftDetails(error)
+          setStaleDrafts(current => {
+            const next = { ...current, [draftItem.id]: info }
+            staleDraftsRef.current = next
+            return next
+          })
+          setDraftErrors(current => ({ ...current, [draftItem.id]: '' }))
+        } else {
+          setDraftErrors(current => ({
+            ...current,
+            [draftItem.id]: errorMessage(error, 'Не удалось применить черновик. Попробуйте ещё раз.'),
+          }))
+        }
         void refreshDialogSilently(dialogId)
       } finally {
         draftLocks.current.delete(draftItem.id)
@@ -601,9 +740,17 @@ export function useWorkspaceTrainer(params: {
       setApplyingModules(new Set(moduleLocks.current))
       setDraftErrors(current => ({ ...current, [draftItem.id]: '' }))
 
+      let resetFailedFirst = false
       try {
         await trainerApi.dismissDraft(projectId, draftItem.id)
         invalidateDialog(dialogId)
+        setStaleDrafts(current => {
+          if (!current[draftItem.id]) return current
+          const next = { ...current }
+          delete next[draftItem.id]
+          staleDraftsRef.current = next
+          return next
+        })
         setDialogCache(current => {
           const existing = current[dialogId]
           if (!existing) return current
@@ -628,6 +775,27 @@ export function useWorkspaceTrainer(params: {
     [invalidateDialog, projectId, refreshDialogSilently],
   )
 
+  const rebuildDraft = useCallback(
+    async (draftItem: DraftOut) => {
+      const targetField = firstDraftPatchField(draftItem)
+      const fieldLabel = targetField ? (PATCH_FIELD_LABELS[targetField] ?? targetField) : null
+      const prompt = buildRebuildDraftPrompt(draftItem, fieldLabel)
+      const hasCitedSources = Boolean(draftItem.cited_source_ids?.length)
+      await send(
+        prompt,
+        undefined,
+        hasCitedSources ? draftItem.cited_source_ids : undefined,
+        hasCitedSources,
+        {
+          mode: draftItem.artifact_type,
+          activeField: targetField,
+          targetId: draftItem.target_id,
+        },
+      )
+    },
+    [send],
+  )
+
   return {
     dialogs,
     persistedDialogIds: persistedDialogIdsRef.current,
@@ -640,6 +808,7 @@ export function useWorkspaceTrainer(params: {
     materialIds,
     setMaterialIds,
     draftErrors,
+    staleDrafts,
     draftOperations,
     applyingModules,
     pendingDialog,
@@ -650,5 +819,6 @@ export function useWorkspaceTrainer(params: {
     send,
     applyDraft,
     dismissDraft,
+    rebuildDraft,
   }
 }
