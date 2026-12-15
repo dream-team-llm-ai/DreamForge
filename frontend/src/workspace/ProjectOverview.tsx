@@ -1,15 +1,25 @@
-import { useState, type FormEvent } from 'react'
+import { cloneElement, isValidElement, useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { formatBacklogCycleTime } from '../api/backlog'
 import { MAX_PROJECT_MEMBERS, RECOMMENDED_TEAM_MIN } from '../api/members'
 import {
-  OVERVIEW_STATUS_LABELS,
+  getOverviewModuleDisplay,
   getOverviewReviewAlert,
+  getRecapModuleTitle,
   getRecommendedStepCopy,
   moduleKeyToToolId,
+  projectApi,
   projectDescriptionLimit,
   type Project,
 } from '../api/projects'
 import { errorMessage } from '../api/client'
-import type { ArtifactModule, ProjectMemberOut, ProjectOverviewOut, ProjectUpdate } from '../api/types'
+import type {
+  ArtifactModule,
+  ProjectMemberOut,
+  ProjectOverviewOut,
+  ProjectRecapOut,
+  ProjectUpdate,
+  RecapTargetTool,
+} from '../api/types'
 import { Field, PrimaryButton } from '../ui'
 import { ExternalLinkIcon } from '../ExternalLinkIcon'
 import { Icon } from './Icon'
@@ -21,22 +31,37 @@ type Props = {
   project: Project
   members: ProjectMemberOut[]
   overview: ProjectOverviewOut
+  recap?: ProjectRecapOut | null
   currentUserId?: string | null
+  impactMap?: ReactNode
   onOpenTeam: () => void
   onOpen: (tool: ToolId) => void
+  onOpenModule?: (module: string) => void
+  onOpenRecapTarget?: (target: RecapTargetTool) => void
   onOpenTrainer?: () => void
   onOpenHistory?: () => void
   onSave: (project: ProjectUpdate) => Promise<void>
   onRestore?: (module: ArtifactModule, version: number, expected: number) => Promise<void>
 }
 
+export function truncateRecapNote(text: string | null | undefined, maxLength = 180): string | null {
+  const cleaned = typeof text === 'string' ? text.trim() : ''
+  if (!cleaned) return null
+  if (cleaned.length <= maxLength) return cleaned
+  return `${cleaned.slice(0, maxLength - 1).trimEnd()}…`
+}
+
 export function ProjectOverview({
   project,
   members,
   overview,
+  recap,
   currentUserId,
+  impactMap,
   onOpenTeam,
   onOpen,
+  onOpenModule,
+  onOpenRecapTarget,
   onOpenTrainer,
   onOpenHistory,
   onSave,
@@ -47,12 +72,68 @@ export function ProjectOverview({
   const [nameError, setNameError] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [fetchedRecap, setFetchedRecap] = useState<ProjectRecapOut | null>(null)
+
+  useEffect(() => {
+    if (recap !== undefined) return
+    const controller = new AbortController()
+    projectApi.getRecap(project.id, controller.signal)
+      .then(data => {
+        if (!controller.signal.aborted) {
+          setFetchedRecap(data)
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setFetchedRecap(null)
+        }
+      })
+    return () => controller.abort()
+  }, [project.id, overview, recap])
+
+  const resolvedRecap = recap !== undefined ? recap : fetchedRecap
+  const matchingRecap = resolvedRecap?.project_id === project.id ? resolvedRecap : null
+  const latestDecision = matchingRecap?.recent_team_decisions[0] ?? null
+  const firstActionItem = matchingRecap?.my_action_items[0] ?? null
+  const firstStep = matchingRecap?.first_step ?? null
+  const decisionNote = latestDecision ? truncateRecapNote(latestDecision.rationale || latestDecision.summary) : null
+  const showRecap = Boolean(
+    matchingRecap?.has_personal_updates &&
+    latestDecision &&
+    firstActionItem &&
+    firstStep,
+  )
 
   const stepCopy = getRecommendedStepCopy(overview)
   const modules = overview.phases.flatMap(phase => phase.modules)
   const completed = overview.phases.reduce((count, phase) => count + phase.done, 0)
+  const needsReviewCount = modules.filter(mod => mod.needs_review).length
+  const cycleTimeText = formatBacklogCycleTime(overview.cycle_time)
   const reviewAlert = getOverviewReviewAlert(overview)
   const reviewToolId = reviewAlert?.toolId ?? null
+  const resolvedImpactMap =
+    reviewAlert && impactMap
+      ? isValidElement<{ onOpenAnalysis?: () => void }>(impactMap) && onOpenModule
+        ? cloneElement(impactMap, { onOpenAnalysis: () => onOpenModule('research_analysis') })
+        : impactMap
+      : null
+
+  function handleOpenRecapModule(moduleKey: string) {
+    if (onOpenModule) {
+      onOpenModule(moduleKey)
+      return
+    }
+    const toolId = moduleKeyToToolId(moduleKey)
+    if (toolId) onOpen(toolId)
+  }
+
+  function handleOpenRecapTarget(target: RecapTargetTool) {
+    if (onOpenRecapTarget) {
+      onOpenRecapTarget(target)
+      return
+    }
+    onOpen(target === 'team_reviews' ? 'sprints' : 'backlog')
+  }
 
   function handleRecommendedAction() {
     if (stepCopy.isTrainer && onOpenTrainer) {
@@ -153,41 +234,89 @@ export function ProjectOverview({
       {historyOpen && onRestore && (
         <ArtifactHistory
           projectId={project.id}
+          projectTitle={project.title}
+          overview={overview}
           currentUserId={currentUserId}
           onRestore={onRestore}
           onClose={() => setHistoryOpen(false)}
         />
       )}
+      {showRecap && matchingRecap && latestDecision && firstActionItem && firstStep && (
+        <section className="overview-recap" aria-labelledby="overview-recap-title">
+          <div className="overview-recap-copy">
+            <h2 id="overview-recap-title" className="overview-recap-title">Что изменилось для меня</h2>
+            <p className="overview-recap-line">
+              Коллега <strong>{latestDecision.author_name || 'команды'}</strong> подтвердил(а){' '}
+              <button
+                type="button"
+                className="overview-recap-link"
+                onClick={() => handleOpenRecapModule(latestDecision.module)}
+              >
+                {getRecapModuleTitle(latestDecision.module)} v{latestDecision.version}
+              </button>
+              {latestDecision.cited_source_ids.length > 0 ? (
+                <>
+                  {' '}· источники: <span className="overview-recap-sources">{latestDecision.cited_source_ids.join(', ')}</span>
+                </>
+              ) : null}
+              {decisionNote ? <> — {decisionNote}</> : null}
+            </p>
+            <p className="overview-recap-task">
+              <span>{firstActionItem.kind === 'retro_improvement' ? 'Ваше обещание ретро' : 'Ваша задача'}:</span>{' '}
+              <strong>{firstActionItem.title}</strong>
+              {matchingRecap.my_action_items.length > 1 ? (
+                <small className="overview-recap-more"> (+ ещё {matchingRecap.my_action_items.length - 1})</small>
+              ) : null}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="overview-secondary overview-recap-cta"
+            onClick={() => handleOpenRecapTarget(firstStep.target_tool)}
+          >
+            {firstStep.label}
+          </button>
+        </section>
+      )}
       <section
         className={reviewAlert ? 'overview-team-strip overview-team-strip--review' : 'overview-team-strip'}
         aria-label="Готовность проекта"
       >
-        <div className="overview-team-info">
-          {reviewAlert ? (
-            <>
-              <div className="overview-readiness-meta">
-                <strong>Готовность проекта</strong>
-                <span>Заполнено {completed} из {modules.length} разделов.</span>
-              </div>
-              <p className="overview-review-reason">{reviewAlert.reason}</p>
-            </>
-          ) : (
-            <>
+        <div className="overview-review-top">
+          <div className="overview-team-info overview-readiness-info">
+            <div className="overview-readiness-meta">
               <strong>Готовность проекта</strong>
-              <span>Заполнено {completed} из {modules.length} разделов.</span>
-              <span>Качество заполненных разделов проверяет команда.</span>
-            </>
-          )}
+            </div>
+            <div className="overview-readiness-metrics">
+              <span className="overview-readiness-metric">
+                <span className="overview-readiness-label">Заполненность:</span>
+                <span>Заполнено {completed} из {modules.length} разделов.</span>
+              </span>
+              <span className="overview-readiness-metric">
+                <span className="overview-readiness-label">Актуальность:</span>
+                <span className={needsReviewCount > 0 ? 'overview-readiness-stale' : 'overview-readiness-fresh'}>
+                  {needsReviewCount > 0 ? `Требуют пересмотра: ${needsReviewCount}` : 'Все разделы актуальны'}
+                </span>
+              </span>
+              <span className="overview-readiness-cycle">{cycleTimeText}</span>
+            </div>
+            {reviewAlert ? (
+              <p className="overview-review-reason">{reviewAlert.reason}</p>
+            ) : (
+              <span className="overview-readiness-note">Качество заполненных разделов проверяет команда.</span>
+            )}
+          </div>
+          {reviewAlert && reviewToolId ? (
+            <button
+              type="button"
+              className="overview-secondary overview-review-action"
+              onClick={() => onOpen(reviewToolId)}
+            >
+              {reviewAlert.actionLabel}
+            </button>
+          ) : null}
         </div>
-        {reviewAlert && reviewToolId ? (
-          <button
-            type="button"
-            className="overview-secondary overview-review-action"
-            onClick={() => onOpen(reviewToolId)}
-          >
-            {reviewAlert.actionLabel}
-          </button>
-        ) : null}
+        {resolvedImpactMap}
       </section>
       <section className="overview-team-strip" aria-label="Команда проекта">
         <div className="overview-team-info">
@@ -226,6 +355,7 @@ export function ProjectOverview({
               </header>
               {phase.modules.map(mod => {
                 const toolId = moduleKeyToToolId(mod.key)
+                const display = getOverviewModuleDisplay(mod)
                 return (
                   <button
                     type="button"
@@ -235,15 +365,21 @@ export function ProjectOverview({
                   >
                     <span className="overview-tool-name">
                       <Icon name={`route-${toolId ?? mod.key}`} />
-                      <span>{mod.title}</span>
+                      <span className="overview-tool-copy">
+                        <span>{mod.title}</span>
+                        {display.note ? <small className="overview-tool-note">{display.note}</small> : null}
+                      </span>
                     </span>
                     <span className="overview-tool-meta">
-                      {mod.needs_review ? (
-                        <span className="overview-review-badge">Нужно пересмотреть</span>
-                      ) : null}
-                      <span className={`overview-status-badge overview-status-badge--${mod.status}`}>
-                        {OVERVIEW_STATUS_LABELS[mod.status]}
-                      </span>
+                      {display.badgeKind === 'review' ? (
+                        <span className="overview-review-badge" title={display.note ?? undefined}>
+                          {display.badgeLabel}
+                        </span>
+                      ) : (
+                        <span className={`overview-status-badge overview-status-badge--${display.statusClass}`}>
+                          {display.badgeLabel}
+                        </span>
+                      )}
                       <span className="overview-tool-chevron" aria-hidden="true">›</span>
                     </span>
                   </button>

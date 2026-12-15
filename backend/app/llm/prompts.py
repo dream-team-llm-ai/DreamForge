@@ -1,4 +1,4 @@
-"""Сборка промптов v2.1, nonce-изоляция данных, S4-сканирование и контроль бюджета 16k."""
+"""Сборка промптов v2.1, nonce-изоляция данных, S4-сканирование и контроль бюджета 48k."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from app.schemas.artifact import ARTIFACT_TOP_LEVEL_KEYS
 from app.schemas.dialog import TrainerMode
 
 PROMPT_VERSION: Final[str] = "v2.1"
-MAX_INPUT_BUDGET_CHARS: Final[int] = 16_000
+MAX_INPUT_BUDGET_CHARS: Final[int] = 48_000
 
 _PROMPTS_DIR: Final[Path] = Path(__file__).resolve().parents[2] / "data" / "prompts"
 _SYSTEM_PROMPT_PATH: Final[Path] = _PROMPTS_DIR / "system-v2.1.txt"
@@ -58,6 +58,16 @@ _INJECTION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
 )
 
 _NONCE_DETECT_RE = re.compile(r"<<<UNTRUSTED_DATA_([A-Za-z0-9_-]{6,})\s+source_id=")
+
+SMARTER_SUFFICIENT_METRIC_RE: Final[re.Pattern[str]] = re.compile(
+    r"\d+\s*(?:%|процент|мин|сек|ч\b|час|дн|нед|месяц|выпис|чел|респондент|студент|"
+    r"пользовател|участник|разработчик|инженер|дизайнер|задач|кейс|сценари|подпис|раз\b|шт|балл|₽|руб)"
+    r"|\d+\s+из\s+\d+"
+    r"|(?:>=|<=|не\s+менее|не\s+ниже|не\s+более|не\s+выше|от|до)\s*\d+"
+    r"|\d{1,2}\s+(?:январ|феврал|март|апрел|ма[яй]|июн|июл|август|сентябр|октябр|ноябр|декабр)"
+    r"|20\d{2}-\d{2}-\d{2}",
+    flags=re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,7 +321,7 @@ def _slice_current_artifact_for_prompt(
     return data
 
 
-def _count_consecutive_smarter_turns(history: Sequence[Mapping[str, Any]]) -> int:
+def count_consecutive_smarter_turns(history: Sequence[Mapping[str, Any]]) -> int:
     """Считает подряд идущие завершённые ходы smarter в хвосте history текущего диалога."""
     turns = 0
     for item in reversed(history[-_MAX_HISTORY_MESSAGES:]):
@@ -321,6 +331,9 @@ def _count_consecutive_smarter_turns(history: Sequence[Mapping[str, Any]]) -> in
         if str(item.get("role", "")).strip().lower() == "assistant":
             turns += 1
     return turns
+
+
+_count_consecutive_smarter_turns = count_consecutive_smarter_turns
 
 
 def _smarter_ladder_step_hint(turns: int) -> str:
@@ -343,7 +356,10 @@ def _smarter_ladder_step_hint(turns: int) -> str:
             "questions: [])"
         )
     return (
-        '4 (четвёртая подряд попытка -> ОБЯЗАТЕЛЬНО верни непустой draft со scope="field", '
+        "4 (четвёртая подряд попытка -> ОБЯЗАТЕЛЬНО верни непустой draft: "
+        'при active_field != null используй scope="field" и target_field=active_field, '
+        'при active_field == null используй scope="full" с подтверждёнными полями '
+        '(либо scope="field" с нужным ключом SMARTER); '
         "в reply явно напиши «вариант для обсуждения» для предложенных чисел/сроков "
         "и объясни способ проверки)"
     )

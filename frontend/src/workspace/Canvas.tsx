@@ -4,12 +4,50 @@ import {
   MAX_CANVAS_ITEMS_PER_BLOCK,
   MAX_CANVAS_ITEM_TEXT,
 } from '../api/artifacts'
-import { pythonJsonByteLength } from '../api/client'
+import { errorMessage, pythonJsonByteLength } from '../api/client'
 import { normalizeCanvas } from '../api/normalizers'
+import { OVERVIEW_MODULE_TITLES, type ProjectOverviewModuleKey } from '../api/projects'
 import type { CanvasBlockKey, CanvasData, CanvasItem } from '../api/types'
 import { IconButton } from './Icon'
 import './artifact.css'
 import './canvas.css'
+
+export const CANVAS_REVIEW_PRIORITY_BLOCKS: readonly CanvasBlockKey[] = [
+  'problem',
+  'uvp',
+  'customer_segments',
+] as const
+
+export interface CanvasReviewBanner {
+  triggerTitle: string | null
+  reason: string
+  priorityBlocks: readonly CanvasBlockKey[]
+}
+
+/** Возвращает данные спокойного баннера пересмотра Canvas и список 3 стартовых блоков. */
+export function getCanvasReviewBanner(
+  needsReview: boolean,
+  reviewTrigger?: string | null,
+): CanvasReviewBanner | null {
+  if (!needsReview) return null
+
+  const triggerKey =
+    typeof reviewTrigger === 'string' &&
+    reviewTrigger !== 'canvas' &&
+    Object.hasOwn(OVERVIEW_MODULE_TITLES, reviewTrigger)
+      ? (reviewTrigger as ProjectOverviewModuleKey)
+      : null
+  const triggerTitle = triggerKey ? OVERVIEW_MODULE_TITLES[triggerKey] : null
+  const reason = triggerTitle
+    ? `Раздел «${triggerTitle}» обновился позже Lean Canvas — сверьте проблему, ценностное предложение и сегменты.`
+    : 'Обновился предыдущий этап — проверьте актуальность блоков Lean Canvas и подтвердите решение.'
+
+  return {
+    triggerTitle,
+    reason,
+    priorityBlocks: CANVAS_REVIEW_PRIORITY_BLOCKS,
+  }
+}
 
 interface CanvasBlockSpec {
   key: CanvasBlockKey
@@ -78,18 +116,35 @@ const BOTTOM_BLOCKS: readonly CanvasBlockSpec[] = [
   },
 ] as const
 
-export function Canvas({ value: data, onChange, error, onFieldFocus, decisionTrail }: {
+export function Canvas({
+  value: data,
+  onChange,
+  error,
+  onFieldFocus,
+  decisionTrail,
+  needsReview = false,
+  reviewTrigger = null,
+  onConfirmReviewed,
+}: {
   value: CanvasData
   onFieldFocus?: (field: string) => void
   onChange: (next: CanvasData) => void
   error?: string
   decisionTrail?: ReactNode
+  needsReview?: boolean
+  reviewTrigger?: string | null
+  onConfirmReviewed?: () => Promise<void> | void
 }) {
   const value = Array.isArray(data.problem) && [...TOP_BLOCKS, ...BOTTOM_BLOCKS].every(block => Array.isArray(data[block.key]))
     ? data : normalizeCanvas({ ...data })
   const [focusItemId, setFocusItemId] = useState<string | null>(null)
   const [limitError, setLimitError] = useState('')
+  const [confirming, setConfirming] = useState(false)
+  const [confirmError, setConfirmError] = useState('')
+  const [expandedReading, setExpandedReading] = useState(false)
   const itemRefs = useRef<Record<string, HTMLTextAreaElement | null>>({})
+  const reviewBanner = getCanvasReviewBanner(needsReview, reviewTrigger)
+  const priorityBlockSet = new Set<CanvasBlockKey>(reviewBanner?.priorityBlocks ?? [])
 
   useEffect(() => {
     if (!focusItemId) return
@@ -97,6 +152,23 @@ export function Canvas({ value: data, onChange, error, onFieldFocus, decisionTra
     if (target) target.focus()
     setFocusItemId(null)
   }, [focusItemId, value])
+
+  useEffect(() => {
+    if (!needsReview) setConfirmError('')
+  }, [needsReview])
+
+  async function handleConfirmReviewed() {
+    if (!onConfirmReviewed || confirming) return
+    setConfirming(true)
+    setConfirmError('')
+    try {
+      await onConfirmReviewed()
+    } catch (err) {
+      setConfirmError(errorMessage(err, 'Не удалось сохранить подтверждение актуальности Canvas.'))
+    } finally {
+      setConfirming(false)
+    }
+  }
 
   function updateBlock(blockKey: CanvasBlockKey, items: CanvasItem[]): boolean {
     const next = { ...value, [blockKey]: items }
@@ -137,7 +209,8 @@ export function Canvas({ value: data, onChange, error, onFieldFocus, decisionTra
   function renderBlock(spec: CanvasBlockSpec) {
     const items = value[spec.key]
     const isEmpty = items.length === 0
-    const isStarter = isEmpty && (spec.key === 'problem' || spec.key === 'customer_segments')
+    const isReviewFocus = priorityBlockSet.has(spec.key)
+    const isStarter = !isReviewFocus && isEmpty && (spec.key === 'problem' || spec.key === 'customer_segments')
     return (
       <section
         key={spec.key}
@@ -146,13 +219,17 @@ export function Canvas({ value: data, onChange, error, onFieldFocus, decisionTra
           spec.className,
           isEmpty ? 'canvas-block--empty' : '',
           isStarter ? 'canvas-block--starter' : '',
+          isReviewFocus ? 'canvas-block--review-focus' : '',
         ]
           .filter(Boolean)
           .join(' ')}
+        data-search-field={`canvas:${spec.key}`}
+        tabIndex={-1}
         aria-label={spec.title}
       >
         <div className="canvas-block-header">
           <h2 className="canvas-block-title">{spec.title}</h2>
+          {isReviewFocus && <span className="canvas-review-badge">Сверить сначала</span>}
           {isStarter && <span className="canvas-starter-badge">Начните здесь</span>}
         </div>
         {isEmpty && <small className="canvas-block-hint">Пока пусто</small>}
@@ -196,9 +273,43 @@ export function Canvas({ value: data, onChange, error, onFieldFocus, decisionTra
   }
 
   return (
-    <div className="artifact canvas">
+    <div className={expandedReading ? 'artifact canvas canvas--expanded-reading' : 'artifact canvas'}>
       <h1>Lean Canvas</h1>
-      <p className="canvas-start">Начните с проблемы и сегментов клиентов, затем опишите решение.</p>
+      <div className="canvas-header-row">
+        <p className="canvas-start">Начните с проблемы и сегментов клиентов, затем опишите решение.</p>
+        <button
+          type="button"
+          className="canvas-reading-toggle"
+          aria-pressed={expandedReading}
+          onClick={() => setExpandedReading((prev) => !prev)}
+        >
+          Развёрнутое чтение
+        </button>
+      </div>
+      {reviewBanner && (
+        <aside className="canvas-review-banner" aria-label="Требуется пересмотр Lean Canvas">
+          <div className="canvas-review-copy">
+            <strong>Нужно пересмотреть блоки</strong>
+            <p>{reviewBanner.reason}</p>
+          </div>
+          {onConfirmReviewed && (
+            <button
+              type="button"
+              className="canvas-review-confirm-btn"
+              disabled={confirming}
+              aria-busy={confirming}
+              onClick={() => void handleConfirmReviewed()}
+            >
+              {confirming ? 'Сохраняем…' : 'Проверено — сохранить актуальность'}
+            </button>
+          )}
+          {confirmError && (
+            <p className="field-error canvas-review-error" role="alert">
+              {confirmError}
+            </p>
+          )}
+        </aside>
+      )}
       {decisionTrail}
       <div className="canvas-top-grid">{TOP_BLOCKS.map(renderBlock)}</div>
       <div className="canvas-bottom-grid">{BOTTOM_BLOCKS.map(renderBlock)}</div>

@@ -3,10 +3,17 @@ const FOCUSABLE_SELECTOR =
 
 function isFocusable(element: HTMLElement | null | undefined): element is HTMLElement {
   if (!element || !element.isConnected) return false
+  if (typeof document !== 'undefined' && (element === document.body || element === document.documentElement)) {
+    return false
+  }
   if ('disabled' in element && (element as HTMLButtonElement).disabled) return false
   if ('hidden' in element && element.hidden) return false
   if (typeof element.hasAttribute === 'function' && (element.hasAttribute('disabled') || element.hasAttribute('hidden'))) return false
-  if (typeof element.closest === 'function' && element.closest('[inert], [hidden], fieldset[disabled]')) return false
+  if (typeof element.closest === 'function') {
+    if (element.closest('[inert], [hidden], fieldset[disabled]')) return false
+    const closedDetails = element.closest('details:not([open])')
+    if (closedDetails && element.closest('summary')?.parentElement !== closedDetails) return false
+  }
   return true
 }
 

@@ -93,6 +93,37 @@ async def _validate_improvement_owners(
         )
 
 
+async def _validate_improvement_verified_reviews(
+    session: AsyncSession,
+    project_id: str,
+    items: TeamReviewItemsData,
+) -> None:
+    """Проверяет, что все verified_in_review_id принадлежат текущему проекту."""
+    verified_ids = {
+        item.verified_in_review_id
+        for item in items.improvements
+        if item.verified_in_review_id is not None
+    }
+    if not verified_ids:
+        return
+    known_ids = set(
+        (
+            await session.scalars(
+                select(TeamReview.id).where(
+                    TeamReview.project_id == project_id,
+                    TeamReview.id.in_(verified_ids),
+                )
+            )
+        ).all()
+    )
+    if verified_ids - known_ids:
+        raise AppError(
+            code="NOT_FOUND",
+            message="Указанная встреча проверки улучшения не найдена в проекте",
+            status_code=404,
+        )
+
+
 async def list_team_reviews(
     session: AsyncSession,
     project_id: str,
@@ -151,6 +182,7 @@ async def create_team_review(
 
         await _validate_sprint_belongs_to_project(session, project_id, payload.sprint_id)
         await _validate_improvement_owners(session, project_id, payload.items)
+        await _validate_improvement_verified_reviews(session, project_id, payload.items)
 
         review_date = payload.review_date or utc_now().date().isoformat()
         data_json = {
@@ -226,6 +258,7 @@ async def update_team_review(
         # не блокировал редактирование summary/review_date/sprint_id.
         if "items" in fields and payload.items is not None:
             await _validate_improvement_owners(session, project_id, payload.items)
+            await _validate_improvement_verified_reviews(session, project_id, payload.items)
             items_dict = payload.items.model_dump(mode="json")
         else:
             items_dict = TeamReviewItemsData.model_validate(

@@ -1,10 +1,12 @@
-import { useLayoutEffect, useRef, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { moduleKeyToToolId } from '../api/projects'
 import './workspaceTabFocus.css'
 import { Backlog } from './Backlog'
 import { Canvas } from './Canvas'
 import { ConflictBar } from './ConflictBar'
 import { ArtifactDecisionTrail } from './DecisionTrail'
 import { Icon, IconButton } from './Icon'
+import { ProjectImpactMap } from './ImpactMap'
 import { Ikr } from './Ikr'
 import { ProjectOverview } from './ProjectOverview'
 import { Research } from './Research'
@@ -30,8 +32,44 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
           members={state.members}
           overview={state.overview}
           currentUserId={state.profile.id}
+          impactMap={
+            <ProjectImpactMap
+              projectId={state.project.id}
+              overview={state.overview}
+              analysis={state.analysisEditor.value}
+              analysisVersion={state.analysisEditor.version ?? 0}
+              materials={state.materials}
+              onOpenMaterial={id => actions.openMaterial(id, panel.id)}
+              onOpenTool={tool => actions.openTool(tool, panel.id)}
+              variant="overview"
+            />
+          }
           onOpenTeam={() => actions.setTeamModalOpen(true)}
           onOpen={tool => actions.openTool(tool, panel.id)}
+          onOpenModule={moduleKey => {
+            if (moduleKey === 'research_analysis') {
+              actions.setResearchTab('analysis')
+              actions.openTool('research', panel.id)
+              return
+            }
+            if (moduleKey === 'research_plan') {
+              actions.setResearchTab('plan')
+              actions.openTool('research', panel.id)
+              return
+            }
+            const toolId = moduleKeyToToolId(moduleKey)
+            if (toolId) {
+              actions.openTool(toolId, panel.id)
+            }
+          }}
+          onOpenRecapTarget={target => {
+            if (target === 'team_reviews') {
+              actions.setSprintsTab('reviews')
+              actions.openTool('sprints', panel.id)
+              return
+            }
+            actions.openTool('backlog', panel.id)
+          }}
           onOpenTrainer={() => actions.openTool('trainer', panel.id)}
           onOpenHistory={() => actions.openArtifactHistory('ikr')}
           onSave={actions.updateProject}
@@ -46,6 +84,7 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             value={state.ikrEditor.value}
             onChange={state.ikrEditor.change}
             error={state.ikrEditor.error}
+            saveStatus={state.ikrEditor.saveStatus}
             onFieldFocus={field => actions.setActiveField('ikr', field)}
             decisionTrail={
               <ArtifactDecisionTrail
@@ -93,6 +132,7 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             plan={state.researchEditor.value}
             onChange={state.researchEditor.change}
             error={state.researchEditor.error}
+            saveStatus={state.researchEditor.saveStatus}
             activeTab={state.researchTab}
             onTabChange={actions.setResearchTab}
             materials={state.materials}
@@ -102,10 +142,13 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             analysis={state.analysisEditor.value}
             onChangeAnalysis={state.analysisEditor.change}
             analysisError={state.analysisEditor.error}
+            analysisSaveStatus={state.analysisEditor.saveStatus}
             onFieldFocus={field => actions.setActiveField(
               state.researchTab === 'analysis' ? 'research_analysis' : 'research_plan', field,
             )}
             onAnalyzeMaterial={code => actions.setMaterialIds([code])}
+            onOpenMaterial={id => actions.openMaterial(id, panel.id)}
+            focusedMaterialId={state.focusedMaterialId}
             decisionTrail={
               state.researchTab === 'materials' ? undefined : (
                 <ArtifactDecisionTrail
@@ -117,11 +160,28 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
                 />
               )
             }
+            impactMap={
+              state.researchTab === 'analysis' ? (
+                <ProjectImpactMap
+                  projectId={state.project.id}
+                  overview={state.overview}
+                  analysis={state.analysisEditor.value}
+                  analysisVersion={state.analysisEditor.version ?? 0}
+                  materials={state.materials}
+                  onOpenMaterial={id => actions.openMaterial(id, panel.id)}
+                  onOpenTool={tool => actions.openTool(tool, panel.id)}
+                  variant="analysis"
+                />
+              ) : undefined
+            }
           />
         </>
       )
     }
-    case 'canvas':
+    case 'canvas': {
+      const canvasModule = state.overview.phases
+        .flatMap(phase => phase.modules)
+        .find(mod => mod.key === 'canvas')
       return (
         <>
           <ConflictBar controller={state.canvasEditor} />
@@ -130,6 +190,9 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             onChange={state.canvasEditor.change}
             error={state.canvasEditor.error}
             onFieldFocus={field => actions.setActiveField('canvas', field)}
+            needsReview={Boolean(canvasModule?.needs_review)}
+            reviewTrigger={canvasModule?.review_trigger ?? null}
+            onConfirmReviewed={actions.confirmCanvasReviewed}
             decisionTrail={
               <ArtifactDecisionTrail
                 projectId={state.project.id}
@@ -142,6 +205,7 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
           />
         </>
       )
+    }
     case 'stories':
       return (
         <>
@@ -167,6 +231,7 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
       return (
         <Backlog
           items={state.backlog}
+          cycleTime={state.backlogCycleTime}
           visibleItems={state.filteredBacklogItems}
           filters={state.backlogFilters}
           onFiltersChange={actions.setBacklogFilters}
@@ -204,6 +269,8 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             reviewsError={state.teamReviewsError}
             trainerReviewTargetId={state.trainerReviewTargetId}
             onTrainerReviewTarget={actions.setTrainerReviewTargetId}
+            focusedReviewId={state.focusedReviewId}
+            onClearFocusedReview={actions.clearFocusedReview}
           />
         </>
       )
@@ -240,10 +307,33 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
   const { state, actions, meta } = useWorkspaceContext()
   const menuOpen = state.menu === panel.id
   const menuTrigger = useRef<HTMLButtonElement>(null)
+  const [tabsMenuOpen, setTabsMenuOpen] = useState(false)
+  const tabsMenuRef = useRef<HTMLDivElement>(null)
+  const tabsMenuTrigger = useRef<HTMLButtonElement>(null)
 
   useLayoutEffect(() => {
     if (menuOpen) meta.menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()
   }, [menuOpen, meta.menuRef])
+
+  useLayoutEffect(() => {
+    if (tabsMenuOpen) tabsMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()
+  }, [tabsMenuOpen])
+
+  useEffect(() => {
+    if (menuOpen || panel.tabs.length <= 1) setTabsMenuOpen(false)
+  }, [menuOpen, panel.active, panel.tabs.length])
+
+  useEffect(() => {
+    if (!tabsMenuOpen) return
+    function handleOutsidePointerDown(event: PointerEvent) {
+      const target = event.target as Node | null
+      if (!target) return
+      if (tabsMenuRef.current?.contains(target) || tabsMenuTrigger.current?.contains(target)) return
+      setTabsMenuOpen(false)
+    }
+    document.addEventListener('pointerdown', handleOutsidePointerDown)
+    return () => document.removeEventListener('pointerdown', handleOutsidePointerDown)
+  }, [tabsMenuOpen])
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, tool: ToolId) {
     const direction = panel.id === 'left' ? 'ArrowRight' : 'ArrowLeft'
@@ -272,12 +362,16 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
     document.getElementById(`tab-${panel.id}-${next}`)?.focus()
   }
 
-  function handleMenuKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+  function handleMenuKeyDown(
+    event: KeyboardEvent<HTMLDivElement>,
+    closeMenu: () => void,
+    trigger: HTMLButtonElement | null,
+  ) {
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
-      actions.setMenu(null)
-      menuTrigger.current?.focus()
+      closeMenu()
+      trigger?.focus()
       return
     }
 
@@ -300,13 +394,18 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
   return (
     <section
       className={state.draggedTab ? 'workspace-panel workspace-panel--drop' : 'workspace-panel'}
-      aria-label={panel.id === 'left' ? 'Первая панель' : 'Вторая панель'}
+      aria-label={panel.id === 'left' ? 'Левая панель' : 'Правая панель'}
       onPointerDown={() => actions.dispatchLayout({ type: 'focus', panel: panel.id })}
       onFocusCapture={() => actions.dispatchLayout({ type: 'focus', panel: panel.id })}
       onDragOver={actions.allowDrop}
       onDrop={event => actions.dropTab(event, panel.id)}
     >
       <div className="workspace-toolbar">
+        {other && (
+          <span className="workspace-panel-badge">
+            {panel.id === 'left' ? 'Левая панель' : 'Правая панель'}
+          </span>
+        )}
         <div className="workspace-tab-strip">
           <div className="workspace-tabs" role="tablist" aria-label="Вкладки панели">
             {panel.tabs.map(tool => (
@@ -334,6 +433,7 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
                   type="button"
                   role="tab"
                   title={meta.tabLabel(tool)}
+                  aria-label={meta.tabLabel(tool)}
                   id={`tab-${panel.id}-${tool}`}
                   tabIndex={panel.active === tool ? 0 : -1}
                   aria-selected={panel.active === tool}
@@ -368,8 +468,30 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
               label="Новая вкладка"
               aria-haspopup="menu"
               aria-expanded={menuOpen}
-              onClick={event => actions.toggleMenu(panel.id, event.currentTarget)}
+              onClick={event => {
+                setTabsMenuOpen(false)
+                actions.toggleMenu(panel.id, event.currentTarget)
+              }}
             />
+            {panel.tabs.length > 1 && (
+              <button
+                ref={tabsMenuTrigger}
+                type="button"
+                className="workspace-icon-button workspace-tabs-list-trigger"
+                aria-label={`Открытые вкладки (${panel.tabs.length})`}
+                title="Список открытых вкладок"
+                aria-haspopup="menu"
+                aria-expanded={tabsMenuOpen}
+                onClick={() => {
+                  actions.setMenu(null)
+                  setTabsMenuOpen(open => !open)
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M4 6L8 10L12 6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+            )}
           </div>
         </div>
         <div className="workspace-toolbar-actions">
@@ -409,7 +531,7 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
           className="workspace-menu"
           role="menu"
           aria-label="Открыть инструмент"
-          onKeyDown={handleMenuKeyDown}
+          onKeyDown={event => handleMenuKeyDown(event, () => actions.setMenu(null), menuTrigger.current)}
           style={{ left: `${state.menuPos.left}px`, transformOrigin: `${state.menuPos.originX}px top` }}
         >
           <div className="workspace-menu-count" role="presentation">{tabCount(state.layout)} из {tabLimit} вкладок</div>
@@ -419,31 +541,103 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
             { label: 'Помощь', items: pickerToolIds.filter(tool => tool === 'trainer' || isTheoryTab(tool)) },
           ].map(group => <div key={group.label} role="group" aria-label={group.label}>
             <div className="workspace-menu-group-label" aria-hidden="true">{group.label}</div>
-            {group.items.map(tool => (
+            {group.items.map(tool => {
+              const existingInOther = other
+                ? (isTheoryTab(tool)
+                    ? other.tabs.find(isTheoryTab)
+                    : other.tabs.includes(tool)
+                      ? tool
+                      : undefined)
+                : undefined
+              if (existingInOther) {
+                return (
+                  <div key={tool} className="workspace-menu-other-item" role="presentation">
+                    <div className="workspace-menu-other-info">
+                      <span className="workspace-menu-other-title">
+                        <span aria-hidden="true">
+                          <Icon name={`picker-${isTheoryTab(tool) ? 'materials' : tool}`} />
+                        </span>
+                        <span>{isTheoryTab(tool) ? 'Теория' : tools[tool].label}</span>
+                      </span>
+                      <span className="workspace-menu-other-note">
+                        {other?.id === 'left' ? 'Открыто в левой панели' : 'Открыто в правой панели'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      tabIndex={-1}
+                      className="workspace-menu-move-btn"
+                      aria-label={`Переместить «${isTheoryTab(tool) ? 'Теория' : tools[tool].label}» сюда`}
+                      onClick={() => {
+                        actions.dispatchLayout({ type: 'move', panel: panel.id, tool: existingInOther })
+                        actions.setMenu(null)
+                        requestAnimationFrame(() => document.getElementById(`tab-${panel.id}-${existingInOther}`)?.focus())
+                      }}
+                    >
+                      Переместить сюда
+                    </button>
+                  </div>
+                )
+              }
+              return (
+                <button
+                  key={tool}
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
+                  onClick={() => {
+                    isTheoryTab(tool) ? actions.openTheory(panel.id) : actions.openTool(tool, panel.id)
+                    requestAnimationFrame(() => {
+                      const tab = document.querySelector<HTMLElement>(
+                        isTheoryTab(tool) ? '[role="tab"][aria-selected="true"][id*="-theory-"]'
+                          : `[role="tab"][aria-selected="true"][id$="-${tool}"]`,
+                      )
+                      const focusTarget = tab ?? menuTrigger.current
+                      focusTarget?.focus()
+                    })
+                  }}
+                >
+                  <span aria-hidden="true">
+                    <Icon name={`picker-${isTheoryTab(tool) ? 'materials' : tool}`} />
+                  </span>
+                  {isTheoryTab(tool) ? 'Теория' : tools[tool].label}
+                </button>
+              )
+            })}
+          </div>)}
+        </div>
+      )}
+      {tabsMenuOpen && panel.tabs.length > 1 && (
+        <div
+          ref={tabsMenuRef}
+          className="workspace-menu workspace-tabs-menu"
+          role="menu"
+          aria-label="Открытые вкладки панели"
+          onKeyDown={event => handleMenuKeyDown(event, () => setTabsMenuOpen(false), tabsMenuTrigger.current)}
+        >
+          <div className="workspace-menu-group-label" role="presentation">
+            Открытые вкладки ({panel.tabs.length})
+          </div>
+          {panel.tabs.map(tool => (
             <button
               key={tool}
               type="button"
               role="menuitem"
               tabIndex={-1}
+              aria-current={panel.active === tool ? 'true' : undefined}
               onClick={() => {
-                isTheoryTab(tool) ? actions.openTheory(panel.id) : actions.openTool(tool, panel.id)
-                requestAnimationFrame(() => {
-                  const tab = document.querySelector<HTMLElement>(
-                    isTheoryTab(tool) ? '[role="tab"][aria-selected="true"][id*="-theory-"]'
-                      : `[role="tab"][aria-selected="true"][id$="-${tool}"]`,
-                  )
-                  const focusTarget = tab ?? menuTrigger.current
-                  focusTarget?.focus()
-                })
+                actions.openTool(tool, panel.id)
+                setTabsMenuOpen(false)
+                requestAnimationFrame(() => document.getElementById(`tab-${panel.id}-${tool}`)?.focus())
               }}
             >
               <span aria-hidden="true">
-                <Icon name={`picker-${isTheoryTab(tool) ? 'materials' : tool}`} />
+                <Icon name={!isTheoryTab(tool) && tool !== 'trainer' ? `${tool}-tab` : tools[tool].icon} />
               </span>
-              {isTheoryTab(tool) ? 'Теория' : tools[tool].label}
+              {meta.tabLabel(tool)}
             </button>
-            ))}
-          </div>)}
+          ))}
         </div>
       )}
       <div
@@ -452,7 +646,10 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
         inert={Boolean(panel.active && state.applyingModules.has(panel.active))}
         role={panel.active ? 'tabpanel' : undefined}
         aria-labelledby={panel.active ? `tab-${panel.id}-${panel.active}` : undefined}
-        onPointerDown={() => actions.setMenu(null)}
+        onPointerDown={() => {
+          actions.setMenu(null)
+          setTabsMenuOpen(false)
+        }}
       >
         <WorkspacePanelContent panel={panel} />
       </div>

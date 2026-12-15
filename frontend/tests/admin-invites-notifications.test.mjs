@@ -263,7 +263,148 @@ test('Admin, AnnouncementEditor, AdminMetrics и /admin guard в App.tsx', async
   assert.match(metricsHtml, /14 дней/)
   assert.match(metricsHtml, /Загрузка…/)
 
+  const { AdminMetricsContent } = metricsMod
+  assert.equal(typeof AdminMetricsContent, 'function')
+  const metricsContentHtml = renderToStaticMarkup(createElement(AdminMetricsContent, {
+    metrics: {
+      timezone: 'Asia/Yekaterinburg',
+      build_sha: 'a29fa1e',
+      llm_model: 'GigaChat-2-Pro',
+      retained_projects_created: 3,
+      retained_projects_total: 5,
+      days: [],
+      errors_by_code: {},
+    },
+  }))
+  assert.match(metricsContentHtml, /Сборка:/)
+  assert.match(metricsContentHtml, /a29fa1e/)
+  assert.match(metricsContentHtml, /Модель ИИ:/)
+  assert.match(metricsContentHtml, /GigaChat-2-Pro/)
+
   assert.deepEqual(routerMod.parseRoute('/admin', ''), { name: 'admin' })
   const appSource = readFileSync(join(root, 'src', 'App.tsx'), 'utf8')
   assert.match(appSource, /if\s*\(\s*route\.name\s*===\s*'admin'\s*\)\s*\{[\s\S]*sessionUser\.is_admin[\s\S]*Требуются права администратора/)
+})
+
+test('Admin: разделяет вкладки Наблюдение/Действия и различает нулевые токены и отсутствие замера', () => {
+  const { AdminPanelView } = adminMod
+  const { AdminMetricsContent, formatTokenUsageCell } = metricsMod
+
+  assert.deepEqual(formatTokenUsageCell(0, 0, 2, 2), {
+    primary: '0 / 0',
+    secondary: 'Измерено 2 из 2',
+    state: 'measured',
+  })
+  assert.deepEqual(formatTokenUsageCell(null, null, 0, 3), {
+    primary: 'Нет замера (до учёта токенов)',
+    secondary: 'Измерено 0 из 3',
+    state: 'unmeasured',
+  })
+  assert.deepEqual(formatTokenUsageCell(null, null, 0, 0), {
+    primary: '—',
+    secondary: 'Запросов не было',
+    state: 'empty',
+  })
+
+  const observeHtml = renderToStaticMarkup(createElement(AdminPanelView, {
+    accounts: [],
+    activeTab: 'observe',
+  }))
+  assert.match(observeHtml, /id="admin-tab-observe"[^>]*aria-selected="true"/)
+  assert.match(observeHtml, /id="admin-tab-actions"[^>]*aria-selected="false"/)
+  assert.match(observeHtml, /Активность и GigaChat/)
+  assert.doesNotMatch(observeHtml, /Объявление для всех пользователей/)
+  assert.doesNotMatch(observeHtml, /Аккаунты участников/)
+
+  const accounts = [
+    {
+      id: 'u-zero',
+      name: 'Нулевой',
+      email: 'zero@example.com',
+      is_admin: false,
+      banned_until: null,
+      ban_reason: null,
+      turns: 2,
+      model_requests: 2,
+      prompt_tokens: 0,
+      completion_tokens: 0,
+      measured_turns: 2,
+    },
+    {
+      id: 'u-unmeasured',
+      name: 'Старый',
+      email: 'legacy@example.com',
+      is_admin: false,
+      banned_until: null,
+      ban_reason: null,
+      turns: 3,
+      model_requests: 3,
+      prompt_tokens: null,
+      completion_tokens: null,
+      measured_turns: 0,
+    },
+  ]
+  const actionsHtml = renderToStaticMarkup(createElement(AdminPanelView, {
+    accounts,
+    activeTab: 'actions',
+  }))
+  assert.match(actionsHtml, /admin-caution-banner/)
+  assert.match(actionsHtml, /Объявление для всех пользователей/)
+  assert.match(actionsHtml, /0 \/ 0/)
+  assert.match(actionsHtml, /Нет замера \(до учёта токенов\)/)
+  assert.doesNotMatch(actionsHtml, /Активность и GigaChat/)
+
+  const metricsHtml = renderToStaticMarkup(createElement(AdminMetricsContent, {
+    metrics: {
+      timezone: 'Asia/Yekaterinburg',
+      build_sha: 'b123456',
+      llm_model: 'GigaChat-2-Pro',
+      retained_projects_created: 1,
+      retained_projects_total: 2,
+      days: [
+        {
+          day: '2026-12-14',
+          attempts: 2,
+          new_requests: 2,
+          retries: 0,
+          model_requests: 2,
+          errors: 0,
+          prompt_tokens: 0,
+          completion_tokens: 0,
+          measured_attempts: 2,
+          avg_response_ms: 950,
+        },
+        {
+          day: '2026-12-13',
+          attempts: 3,
+          new_requests: 3,
+          retries: 0,
+          model_requests: 3,
+          errors: 0,
+          prompt_tokens: null,
+          completion_tokens: null,
+          measured_attempts: 0,
+          avg_response_ms: 1100,
+        },
+        {
+          day: '2026-12-12',
+          attempts: 0,
+          new_requests: 0,
+          retries: 0,
+          model_requests: 0,
+          errors: 0,
+          prompt_tokens: null,
+          completion_tokens: null,
+          measured_attempts: 0,
+          avg_response_ms: null,
+        },
+      ],
+      errors_by_code: {},
+    },
+  }))
+  assert.match(metricsHtml, /<div class="admin-table-wrap" tabindex="0" role="region" aria-label="Таблица активности GigaChat">/)
+  assert.equal((metricsHtml.match(/<th scope="col">/g) ?? []).length, 6)
+  assert.match(metricsHtml, /0 \/ 0/)
+  assert.match(metricsHtml, /Нет замера \(до учёта токенов\)/)
+  assert.match(metricsHtml, /Запросов не было/)
 })

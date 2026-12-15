@@ -43,7 +43,13 @@ async def test_health_and_sqlite_wal(app: FastAPI, client: AsyncClient) -> None:
     response = await client.get("/api/v1/health")
     assert response.status_code == 200
     assert response.headers.get("x-content-type-options") == "nosniff"
-    assert response.json() == {"status": "ok", "llm_provider": "mock", "db": "ok"}
+    assert response.json() == {
+        "status": "ok",
+        "llm_provider": "mock",
+        "llm_model": "mock",
+        "build_sha": "dev",
+        "db": "ok",
+    }
 
     async with app.state.session_factory() as session:
         mode = await session.scalar(text("PRAGMA journal_mode;"))
@@ -443,3 +449,51 @@ def test_secret_redacting_filter_masks_quoted_passwords_with_spaces() -> None:
     assert "secret" not in single_quoted
     assert "phrase" not in single_quoted
     assert "user=ok" in single_quoted
+
+
+async def test_health_and_settings_build_sha_and_llm_model(
+    app_client_factory: ClientOpener,
+    test_settings_factory: Callable[..., Settings],
+) -> None:
+    """Проверяет app_build_sha, active_llm_model и отдачу build_sha/llm_model в /health."""
+    base = test_settings_factory()
+    blank_sha = Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        jwt_secret=base.jwt_secret,
+        database_url=base.database_url,
+        app_build_sha="   ",
+    )
+    assert blank_sha.app_build_sha == "dev"
+    assert blank_sha.active_llm_model == "mock"
+
+    with pytest.raises(ValidationError):
+        Settings(  # type: ignore[call-arg]
+            _env_file=None,
+            jwt_secret=base.jwt_secret,
+            database_url=base.database_url,
+            app_build_sha="/etc/secret env=1",
+        )
+
+    gigachat_settings = Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        llm_env=base.llm_env,
+        llm_provider="gigachat",
+        gigachat_auth_key="test-auth-key",
+        database_url=base.database_url,
+        jwt_secret=base.jwt_secret,
+        app_build_sha="a29fa1e",
+    )
+    assert gigachat_settings.active_llm_model == "GigaChat-2-Pro"
+    async with app_client_factory(settings=gigachat_settings, db_name="health_meta.sqlite") as (
+        _test_app,
+        test_client,
+    ):
+        resp = await test_client.get("/api/v1/health")
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "status": "ok",
+            "llm_provider": "gigachat",
+            "llm_model": "GigaChat-2-Pro",
+            "build_sha": "a29fa1e",
+            "db": "ok",
+        }

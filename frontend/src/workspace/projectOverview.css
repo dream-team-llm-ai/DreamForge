@@ -126,16 +126,29 @@
 }
 
 .overview-team-strip--review {
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
   border-color: #fde68a;
   background: #fffbeb;
 }
 
-.overview-team-strip--review .overview-team-info {
+.overview-review-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  width: 100%;
+}
+
+.overview-team-strip--review .overview-team-info,
+.overview-readiness-info {
   flex: 1 1 220px;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
+  gap: 6px;
 }
 
 .overview-readiness-meta {
@@ -143,7 +156,54 @@
   flex-wrap: wrap;
   align-items: baseline;
   gap: 4px 8px;
+}
+
+.overview-team-strip--review .overview-readiness-meta {
   color: #78350f;
+}
+
+.overview-readiness-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.overview-readiness-metric {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.overview-readiness-label {
+  color: #475569;
+  font-weight: 500;
+}
+
+.overview-readiness-fresh {
+  color: #047857;
+  font-weight: 600;
+}
+
+.overview-readiness-stale {
+  color: #92400e;
+  font-weight: 600;
+}
+
+.overview-readiness-cycle {
+  color: #475569;
+  font-size: 12px;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+}
+
+.overview-readiness-note {
+  color: #475569;
+  font-size: 12px;
+  line-height: 17px;
 }
 
 .overview-review-reason {
@@ -180,6 +240,89 @@
   border: 1px solid #c7d2fe;
   border-radius: var(--radius);
   background: #f8faff;
+}
+
+.overview-recap {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: #f8fafc;
+}
+
+.overview-recap-copy {
+  display: grid;
+  flex: 1 1 260px;
+  gap: 5px;
+  min-width: 0;
+}
+
+.overview-recap-title {
+  margin: 0;
+  color: var(--accent);
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.overview-recap-line,
+.overview-recap-task {
+  margin: 0;
+  color: var(--workspace-text);
+  font-size: 13px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.overview-recap-task span {
+  color: var(--workspace-muted);
+}
+
+.overview-recap-more {
+  color: var(--workspace-muted);
+  font-size: 12px;
+}
+
+.overview-recap-sources {
+  font-weight: 600;
+  color: var(--workspace-text);
+}
+
+.overview-recap-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.overview-recap-link:hover {
+  color: #4338ca;
+}
+
+.overview-recap-cta {
+  margin-left: auto;
+  border-color: #c7d2fe;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.overview-recap-cta:hover:not(:disabled) {
+  background: #eef2ff;
+  color: #4338ca;
 }
 
 .overview-step-icon { width: 36px; height: 36px; border-radius: var(--radius); }
@@ -261,8 +404,22 @@
   font-weight: 500;
 }
 
-.overview-tool-name span {
+.overview-tool-copy {
+  display: grid;
+  gap: 2px;
   min-width: 0;
+}
+
+.overview-tool-copy span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.overview-tool-note {
+  color: var(--workspace-muted);
+  font-size: 11.5px;
+  line-height: 15px;
+  font-weight: 400;
   overflow-wrap: anywhere;
 }
 
@@ -321,7 +478,13 @@
   .overview-header, .overview-recommendation, .overview-team-strip { flex-wrap: wrap; }
   .overview-header button,
   .overview-recommendation .primary-button,
-  .overview-review-action { margin-left: auto; }
+  .overview-review-action,
+  .overview-recap-cta { margin-left: auto; }
+  .overview-recap-cta {
+    max-width: 100%;
+    white-space: normal;
+    text-align: center;
+  }
   .overview-recommendation .primary-button {
     max-width: 100%;
     min-width: 0;
@@ -338,10 +501,12 @@
 
 @container (max-width: 380px) {
   .project-overview { padding: 12px; gap: 12px; }
-  .overview-recommendation, .overview-team-strip { padding: 11px 12px; gap: 10px; }
+  .overview-recommendation, .overview-team-strip, .overview-recap { padding: 11px 12px; gap: 10px; }
   .overview-header { padding: 0 0 12px; gap: 10px; }
   .overview-header button,
-  .overview-team-strip button,
+  .overview-team-strip > button,
+  .overview-review-action,
+  .overview-recap-cta,
   .overview-recommendation .primary-button {
     width: 100%;
     margin-left: 0;
@@ -367,6 +532,7 @@
   .overview-secondary,
   .overview-route-item,
   .overview-recommendation .primary-button { min-height: 44px; }
+  .overview-recap-link { padding-block: 6px; }
 }
 
 @media (min-width: 1600px) {

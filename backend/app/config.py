@@ -11,6 +11,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 _FORBIDDEN_SECRET_PREFIXES = ("change-me", "replace-me", "placeholder", "changeme")
 _GIGACHAT_MODEL_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
+_BUILD_SHA_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 GIGACHAT_PRO_MODEL = "GigaChat-2-Pro"
 
 
@@ -26,6 +27,7 @@ class Settings(BaseSettings):
 
     llm_env: Literal["dev", "prod"] = "dev"
     llm_provider: Literal["mock", "gigachat"] = "mock"
+    app_build_sha: str = Field(default="dev", min_length=1, max_length=64)
     llm_turn_deadline_s: int = Field(default=60, ge=5, le=300)
     llm_queue_wait_cap_s: float = Field(default=10.0, gt=0.0, le=60.0)
     llm_max_tokens: int = Field(default=1500, ge=128, le=8192)
@@ -84,6 +86,21 @@ class Settings(BaseSettings):
     max_sprints_per_project: int = Field(default=50, ge=1, le=1000)
     max_team_reviews_per_project: int = Field(default=100, ge=1, le=2000)
     log_format: Literal["text", "json"] = "text"
+
+    @field_validator("app_build_sha", mode="before")
+    @classmethod
+    def normalize_app_build_sha(cls, value: Any) -> Any:
+        """Нормализует пустой APP_BUILD_SHA в 'dev' и проверяет безопасный формат SHA."""
+        if value is None:
+            return "dev"
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return "dev"
+            if not _BUILD_SHA_RE.fullmatch(stripped):
+                raise ValueError("APP_BUILD_SHA содержит недопустимые символы")
+            return stripped
+        return value
 
     @field_validator(
         "daily_turn_limit_per_user",
@@ -217,6 +234,11 @@ class Settings(BaseSettings):
             if cleaned:
                 domains.add(cleaned)
         return frozenset(domains)
+
+    @property
+    def active_llm_model(self) -> str:
+        """Возвращает активный идентификатор модели ИИ без утечки секретов."""
+        return "mock" if self.llm_provider == "mock" else self.gigachat_model
 
     @property
     def admin_user_id_set(self) -> frozenset[str]:

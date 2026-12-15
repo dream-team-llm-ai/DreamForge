@@ -12,6 +12,34 @@ import { Field, PrimaryButton } from './ui'
 type RegistrationValues = Omit<RegisterRequest, 'invite_code' | 'terms_version' | 'privacy_version'>
 type Errors = Partial<Record<keyof RegistrationValues, string>>
 
+function parseAllowedEmailDomains(
+  env: { VITE_ALLOWED_EMAIL_DOMAINS?: string } = import.meta.env ?? {},
+): string[] {
+  return (env.VITE_ALLOWED_EMAIL_DOMAINS ?? '')
+    .split(',')
+    .map(item => item.trim().toLowerCase().replace(/^@+/, ''))
+    .filter(Boolean)
+}
+
+/** Формирует подсказку о допустимых почтовых адресах для регистрации в текущем пилоте. */
+export function formatRegistrationEmailHint(
+  env: { VITE_ALLOWED_EMAIL_DOMAINS?: string } = import.meta.env ?? {},
+): string {
+  const domains = parseAllowedEmailDomains(env)
+  if (domains.length > 0) {
+    return `Для текущего пилота подходят адреса в доменах: ${domains.map(domain => `@${domain}`).join(', ')}. Почта нужна для подтверждения аккаунта и восстановления доступа.`
+  }
+  return 'В текущем пилоте подойдёт университетская или личная почта с доступом к письмам — она нужна для подтверждения аккаунта и восстановления пароля.'
+}
+
+/** Формирует пример email в placeholder поля регистрации по активным доменам пилота. */
+export function formatRegistrationEmailPlaceholder(
+  env: { VITE_ALLOWED_EMAIL_DOMAINS?: string } = import.meta.env ?? {},
+): string {
+  const domains = parseAllowedEmailDomains(env)
+  return domains.length > 0 ? `name@${domains[0]}` : 'name@urfu.ru или личная почта'
+}
+
 function validate({ name, email, password }: RegistrationValues): Errors {
   const errors: Errors = {}
   if (!name.trim()) errors.name = 'Введите имя.'
@@ -45,6 +73,8 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
   const attempt = useRef<AbortController | null>(null)
   useLayoutEffect(() => () => attempt.current?.abort(), [])
   const errors = submitted ? validate(values) : {}
+  const emailHint = formatRegistrationEmailHint()
+  const emailPlaceholder = formatRegistrationEmailPlaceholder()
 
   function change(field: keyof RegistrationValues, value: string) {
     setValues(current => ({ ...current, [field]: value }))
@@ -109,9 +139,11 @@ export function Registration({ profile, onComplete }: RegistrationProps) {
         <Field id="name" name="name" label="Имя" autoComplete="name" required
           placeholder="Введите имя" value={values.name} error={errors.name}
           onChange={event => change('name', event.target.value)} />
-        <Field id="email" name="email" label="Университетская почта" type="email" autoComplete="email" spellCheck={false} required
-          placeholder="name@university.ru" value={values.email} error={errors.email}
+        <Field id="email" name="email" label="Почта для аккаунта" type="email" autoComplete="email" spellCheck={false} required
+          aria-describedby="registration-email-hint"
+          placeholder={emailPlaceholder} value={values.email} error={errors.email}
           onChange={event => change('email', event.target.value)} />
+        <p className="field-hint" id="registration-email-hint">{emailHint}</p>
         <PasswordField autoComplete="new-password" minLength={8}
           placeholder="Минимум 8 символов" value={values.password} error={errors.password}
           onChange={event => change('password', event.target.value)} />

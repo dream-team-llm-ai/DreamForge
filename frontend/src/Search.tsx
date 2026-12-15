@@ -35,7 +35,7 @@ export function groupSearchResults(hits: Hit[]) {
     .filter(group => group.items.length > 0)
 }
 
-function hitPath(hit: Hit) {
+export function hitPath(hit: Hit) {
   const project = `/projects/${encodeURIComponent(hit.project_id)}`
   if (!hit.onboarding_completed) return `${project}/onboarding`
   if (hit.kind === 'project') return project
@@ -57,6 +57,12 @@ export function SearchResult({ hit }: { hit: Hit }) {
     </div>
     <p className="search-result-meta">
       {kindNames[hit.kind]}{hit.kind !== 'project' && ` · ${hit.project_title}`}
+      {!hit.onboarding_completed && (
+        <>
+          {' · '}
+          <span className="search-result-badge">Онбординг не завершён</span>
+        </>
+      )}
     </p>
     {!hit.onboarding_completed && <p className="search-result-blocked">Сначала завершите онбординг: чтобы открыть результат, завершите настройку проекта.{' '}
       <a className="search-result-action" href={hitPath(hit)}>Продолжить настройку проекта</a></p>}

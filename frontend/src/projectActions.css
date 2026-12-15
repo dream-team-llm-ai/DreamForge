@@ -63,6 +63,79 @@
   font-size: 13px;
 }
 
+.projects-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: 18px;
+}
+
+.projects-count {
+  margin: 0;
+  color: #475569;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.projects-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #475569;
+  font-size: 13px;
+}
+
+.projects-sort select {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: #1e293b;
+  font: inherit;
+  font-size: 13px;
+}
+
+.projects-toolbar + .projects-list {
+  margin-top: 12px;
+}
+
+.projects-item--demo {
+  border-color: #c7d2fe;
+  background: #f8faff;
+}
+
+.projects-item--demo:hover {
+  background: #eef2ff;
+}
+
+.projects-item-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.projects-kind-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 1px 8px;
+  border-radius: 9999px;
+  font-size: 11.5px;
+  line-height: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.projects-kind-badge--demo {
+  border: 1px solid #c7d2fe;
+  background: #eef2ff;
+  color: #3730a3;
+}
+
 .projects-item-status {
   display: grid;
   justify-items: end;
@@ -83,17 +156,26 @@
 }
 
 .projects-status-badge--active {
-  background: var(--accent-soft, #e0e7ff);
-  color: var(--accent-hover, #4338ca);
+  background: #f1f5f9;
+  color: #334155;
 }
 
 .projects-status-badge--onboarding {
-  background: #f1f5f9;
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.projects-item-updated {
   color: #475569;
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .projects-item-status time {
   margin-top: 0;
+  display: inline;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -138,25 +220,25 @@
   line-height: 19px;
 }
 
+.onboarding-team-note {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: #f8fafc;
+  color: #334155;
+  font-size: 13px;
+  line-height: 19px;
+}
+
 .onboarding-finish-card {
   display: grid;
-  gap: 6px;
+  gap: 8px;
   margin-top: 20px;
   padding: 14px 16px;
   border: 1px solid #c7d2fe;
   border-radius: var(--radius);
   background: #f8faff;
-}
-
-.onboarding-finish-badge {
-  justify-self: start;
-  padding: 2px 8px;
-  border-radius: 9999px;
-  background: var(--accent-soft, #e0e7ff);
-  color: var(--accent-hover, #4338ca);
-  font-size: 11.5px;
-  line-height: 16px;
-  font-weight: 600;
 }
 
 .onboarding-finish-card h2 {
@@ -174,6 +256,11 @@
   line-height: 19px;
 }
 
+.onboarding-finish-card .onboarding-finish-nav {
+  color: #334155;
+  font-weight: 500;
+}
+
 .onboarding-actions .primary-button {
   padding-inline: 16px;
 }
@@ -186,7 +273,8 @@
 
 @media (pointer: coarse) {
   .projects-actions a.primary-button,
-  .projects-demo-btn {
+  .projects-demo-btn,
+  .projects-sort select {
     height: auto;
     min-height: 44px;
   }

@@ -11,6 +11,20 @@
   gap: 8px;
 }
 
+.backlog-header-info {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.backlog-cycle-time {
+  margin: 0;
+  color: #475569;
+  font-size: 12.5px;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+}
+
 .backlog-header h1 {
   font-size: 20.81px;
   line-height: 26px;
@@ -268,15 +282,44 @@
 .backlog-title-btn {
   padding: 0;
   border: 0;
+  border-radius: 4px;
   background: transparent;
   color: var(--workspace-text);
   font-weight: 500;
   text-align: left;
+  cursor: pointer;
   overflow-wrap: anywhere;
 }
 
 .backlog-title-btn:hover {
   color: var(--accent);
+}
+
+.backlog-title-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.backlog-result-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+.backlog-result-link:hover {
+  color: var(--accent-hover);
+}
+
+.backlog-result-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .backlog-meta-row {
@@ -683,6 +726,7 @@ dialog.backlog-dialog[open]::backdrop {
 .backlog-modal-actions {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   position: static;
   justify-content: flex-end;
   gap: 8px;
@@ -690,6 +734,196 @@ dialog.backlog-dialog[open]::backdrop {
   padding-bottom: max(12px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--border);
   background: var(--surface);
+}
+
+dialog.backlog-dialog--brief {
+  width: min(calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)), 640px);
+  max-width: 640px;
+}
+
+.backlog-modal-header--brief {
+  align-items: flex-start;
+}
+
+.backlog-brief-heading {
+  display: grid;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.backlog-brief-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.backlog-brief-subtitle {
+  color: var(--workspace-muted);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+}
+
+.backlog-brief-cycle-box {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.backlog-brief-external-note {
+  margin: 0;
+  color: var(--workspace-text);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.backlog-brief-cycle {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.backlog-brief-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--workspace-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.backlog-brief-step[data-step-state='active'] {
+  border-color: #c7d2fe;
+  background: #eef2ff;
+  color: var(--workspace-text);
+  font-weight: 500;
+}
+
+.backlog-brief-step[data-step-state='done'] {
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+  color: #166534;
+}
+
+.backlog-brief-step-num {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: #f1f5f9;
+  color: var(--workspace-text);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.backlog-brief-step[data-step-state='active'] .backlog-brief-step-num {
+  background: var(--accent);
+  color: var(--surface);
+}
+
+.backlog-brief-step[data-step-state='done'] .backlog-brief-step-num {
+  background: #15803d;
+  color: var(--surface);
+}
+
+.backlog-brief-checklist {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.backlog-brief-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--workspace-text);
+  font-size: 12.5px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.backlog-brief-check input[type='checkbox'] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  accent-color: var(--accent);
+}
+
+.backlog-brief-check span {
+  overflow-wrap: anywhere;
+}
+
+.backlog-brief-acceptance {
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.backlog-brief-acceptance-hint {
+  margin: 0;
+  color: var(--workspace-muted);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.backlog-brief-notice {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid #bbf7d0;
+  border-radius: 6px;
+  background: #f0fdf4;
+  color: #166534;
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.backlog-brief-acceptance-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.backlog-brief-saved-link {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--workspace-text);
+  overflow-wrap: anywhere;
+}
+
+.backlog-brief-result-field {
+  display: grid;
+  gap: 8px;
+  justify-items: stretch;
+}
+
+.backlog-brief-result-field .backlog-secondary-btn {
+  justify-self: start;
 }
 
 .backlog-brief-details summary {
@@ -848,6 +1082,14 @@ dialog.backlog-dialog[open]::backdrop {
   background: var(--accent-soft);
 }
 
+.backlog-actions-danger-group {
+  display: grid;
+  gap: 4px;
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
 .backlog-action-menu summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -987,7 +1229,15 @@ dialog.backlog-dialog[open]::backdrop {
   .backlog-action-menu summary { min-height: 44px; height: auto; }
   .backlog-action-menu .backlog-action-btn { min-height: 44px; }
   .backlog-modal-header .workspace-icon-button { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
-  .backlog-field select { min-height: 44px; height: auto; }
+  .backlog-field :is(input, select) { min-height: 44px; height: auto; }
+  .backlog-title-btn, .backlog-result-link { min-height: 44px; display: inline-flex; align-items: center; }
+  .backlog-brief-check { min-height: 44px; align-items: center; }
+}
+
+@media (max-width: 560px) {
+  .backlog-brief-cycle {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 760px) and (pointer: coarse) {

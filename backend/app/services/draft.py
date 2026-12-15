@@ -31,8 +31,13 @@ from app.schemas.sprint import (
     TeamAvailability,
     compute_sprint_capacity,
 )
-from app.schemas.team_review import TeamReviewDraftPatch
+from app.schemas.team_review import (
+    ReviewImprovementItem,
+    TeamReviewDraftPatch,
+    TeamReviewItemsData,
+)
 from app.services.artifact import persist_artifact_version
+from app.services.backlog import apply_backlog_status_timestamps, initial_backlog_timestamps
 from app.services.membership import get_accessible_project
 from app.services.team_review import to_team_review_out
 from app.storage.database import begin_immediate
@@ -344,7 +349,14 @@ async def _apply_backlog_draft(
                 code="DRAFT_STALE",
                 message="Задача из черновика бэклога была удалена",
                 status_code=409,
-                details={"missing_item_id": item.id},
+                details={
+                    "missing_item_id": item.id,
+                    "base_revisions": copy.deepcopy(draft.base_revisions_json),
+                    "current_revisions": {
+                        "backlog_version": project.backlog_version,
+                        "items": {row.id: row.version for row in existing_rows},
+                    },
+                },
             )
         for expected_ver in (base_items_map.get(item.id), patch.base_item_versions.get(item.id)):
             if expected_ver is not None and int(expected_ver) != existing.version:
@@ -352,7 +364,15 @@ async def _apply_backlog_draft(
                     code="DRAFT_STALE",
                     message="Задача бэклога была изменена после создания черновика",
                     status_code=409,
-                    details={"item_id": item.id, "current_version": existing.version},
+                    details={
+                        "item_id": item.id,
+                        "current_version": existing.version,
+                        "base_revisions": copy.deepcopy(draft.base_revisions_json),
+                        "current_revisions": {
+                            "backlog_version": project.backlog_version,
+                            "items": {item.id: existing.version},
+                        },
+                    },
                 )
 
     if (
@@ -384,7 +404,7 @@ async def _apply_backlog_draft(
             row.title = item.title
             row.item_type = item.item_type
             row.priority = item.priority
-            row.status = item.status
+            apply_backlog_status_timestamps(row, item.status, now)
             row.epic = item.epic
             # Инвариант 2.2: если модель прислала None, сохраняем прежнее назначение команды.
             if item.assignee_user_id is not None:
@@ -398,6 +418,7 @@ async def _apply_backlog_draft(
             row.updated_at = now
             updated_ids.append(row.id)
         else:
+            started_at, completed_at = initial_backlog_timestamps(item.status, now)
             new_row = BacklogItem(
                 project_id=project.id,
                 title=item.title,
@@ -413,6 +434,8 @@ async def _apply_backlog_draft(
                 acceptance_criteria_json=list(item.acceptance_criteria),
                 position=next_position,
                 version=1,
+                started_at=started_at,
+                completed_at=completed_at,
                 created_at=now,
                 updated_at=now,
             )
@@ -503,7 +526,14 @@ async def _apply_sprint_draft(
                 code="DRAFT_STALE",
                 message="Часть задач бэклога для спринта была удалена",
                 status_code=409,
-                details={"missing_backlog_item_ids": missing_ids},
+                details={
+                    "missing_backlog_item_ids": missing_ids,
+                    "base_revisions": copy.deepcopy(draft.base_revisions_json),
+                    "current_revisions": {
+                        "backlog_version": project.backlog_version,
+                        "backlog_item_ids": sorted(items_by_id.keys()),
+                    },
+                },
             )
         selected_items = [items_by_id[bid] for bid in patch.backlog_item_ids]
 
@@ -519,6 +549,13 @@ async def _apply_sprint_draft(
                 code="DRAFT_STALE",
                 message="Целевой спринт для черновика не найден",
                 status_code=409,
+                details={
+                    "base_revisions": copy.deepcopy(draft.base_revisions_json),
+                    "current_revisions": {
+                        "backlog_version": project.backlog_version,
+                        "sprint": None,
+                    },
+                },
             )
         if existing_sprint.status == "completed":
             raise AppError(
@@ -576,6 +613,13 @@ async def _apply_sprint_draft(
                 code="DRAFT_STALE",
                 message="Несогласованная базовая ревизия нового спринта",
                 status_code=409,
+                details={
+                    "base_revisions": copy.deepcopy(draft.base_revisions_json),
+                    "current_revisions": {
+                        "backlog_version": project.backlog_version,
+                        "sprint": 0,
+                    },
+                },
             )
         concurrent_open = await session.scalar(
             select(Sprint.id).where(
@@ -588,7 +632,14 @@ async def _apply_sprint_draft(
                 code="DRAFT_STALE",
                 message="В проекте уже появился новый или активный спринт после создания черновика",
                 status_code=409,
-                details={"concurrent_sprint_id": concurrent_open},
+                details={
+                    "concurrent_sprint_id": concurrent_open,
+                    "base_revisions": copy.deepcopy(draft.base_revisions_json),
+                    "current_revisions": {
+                        "backlog_version": project.backlog_version,
+                        "concurrent_sprint_id": concurrent_open,
+                    },
+                },
             )
         if settings is not None:
             sprint_count = int(
@@ -719,6 +770,33 @@ async def _apply_team_review_draft(
     }
     await _ensure_project_members(session, project.id, owner_ids, field_label="owner_user_id")
 
+    verified_review_ids = {
+        item.verified_in_review_id
+        for item in patch.items.improvements
+        if item.verified_in_review_id is not None
+    }
+    if verified_review_ids:
+        known_reviews = set(
+            (
+                await session.scalars(
+                    select(TeamReview.id).where(
+                        TeamReview.project_id == project.id,
+                        TeamReview.id.in_(verified_review_ids),
+                    )
+                )
+            ).all()
+        )
+        if verified_review_ids - known_reviews:
+            raise AppError(
+                code="DRAFT_STALE",
+                message="Указанная в черновике встреча проверки не найдена в проекте",
+                status_code=409,
+                details={
+                    "base_revisions": copy.deepcopy(draft.base_revisions_json),
+                    "current_revisions": {"known_review_ids": sorted(known_reviews)},
+                },
+            )
+
     if patch.sprint_id is not None:
         sprint_exists = await session.scalar(
             select(Sprint.id).where(Sprint.id == patch.sprint_id, Sprint.project_id == project.id)
@@ -728,6 +806,10 @@ async def _apply_team_review_draft(
                 code="DRAFT_STALE",
                 message="Указанный в черновике спринт не найден в проекте",
                 status_code=409,
+                details={
+                    "base_revisions": copy.deepcopy(draft.base_revisions_json),
+                    "current_revisions": {"sprint_id": None},
+                },
             )
 
     now = utc_now()
@@ -748,7 +830,38 @@ async def _apply_team_review_draft(
                 code="DRAFT_STALE",
                 message="Запись встречи команды была изменена или удалена",
                 status_code=409,
+                details={
+                    "base_revisions": copy.deepcopy(draft.base_revisions_json),
+                    "current_revisions": {
+                        "team_review": review.version if review is not None else None,
+                    },
+                },
             )
+        existing_items = TeamReviewItemsData.model_validate(
+            (review.data_json or {}).get("items") or {}
+        )
+        prev_by_action: dict[str, list[ReviewImprovementItem]] = {}
+        for prev_imp in existing_items.improvements:
+            prev_by_action.setdefault(prev_imp.action.strip().casefold(), []).append(prev_imp)
+        for imp in patch.items.improvements:
+            bucket = prev_by_action.get(imp.action.strip().casefold())
+            if not bucket:
+                continue
+            prev_imp = bucket.pop(0)
+            if imp.owner_user_id is None and prev_imp.owner_user_id is not None:
+                imp.owner_user_id = prev_imp.owner_user_id
+            if imp.status == "open" and prev_imp.status == "done":
+                imp.status = prev_imp.status
+            if imp.outcome_note is None and prev_imp.outcome_note is not None:
+                imp.outcome_note = prev_imp.outcome_note
+            if imp.verified_in_review_id is None and prev_imp.verified_in_review_id is not None:
+                imp.verified_in_review_id = prev_imp.verified_in_review_id
+            if imp.verified_at is None and prev_imp.verified_at is not None:
+                imp.verified_at = prev_imp.verified_at
+        canonical_data = {
+            "summary": patch.summary,
+            "items": patch.items.model_dump(mode="json"),
+        }
         review.kind = patch.kind
         review.sprint_id = patch.sprint_id
         if patch.review_date is not None:
@@ -842,6 +955,10 @@ async def apply_draft(
                 code="DRAFT_STALE",
                 message="Черновик уже обрабатывается или устарел",
                 status_code=409,
+                details={
+                    "base_revisions": copy.deepcopy(draft.base_revisions_json),
+                    "current_revisions": {"draft_status": draft.status},
+                },
             )
 
         target_kind = draft.target_kind or "artifact"
@@ -883,6 +1000,10 @@ async def apply_draft(
                 code="DRAFT_STALE",
                 message="Неизвестный тип цели черновика",
                 status_code=409,
+                details={
+                    "base_revisions": copy.deepcopy(draft.base_revisions_json),
+                    "current_revisions": {"target_kind": target_kind},
+                },
             )
 
         draft.status = "applied"
@@ -908,6 +1029,10 @@ async def dismiss_draft(
                 code="DRAFT_STALE",
                 message="Уже применённый черновик нельзя отклонить",
                 status_code=409,
+                details={
+                    "base_revisions": copy.deepcopy(draft.base_revisions_json),
+                    "current_revisions": {"draft_status": draft.status},
+                },
             )
 
         res = await session.execute(
@@ -925,5 +1050,9 @@ async def dismiss_draft(
                 code="DRAFT_STALE",
                 message="Не удалось отклонить черновик в текущем состоянии",
                 status_code=409,
+                details={
+                    "base_revisions": copy.deepcopy(draft.base_revisions_json),
+                    "current_revisions": {"draft_status": draft.status},
+                },
             )
         return DraftDismissResponse(draft_status="dismissed", id=draft.id)

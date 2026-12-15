@@ -22,6 +22,26 @@ import './sprints.css'
 
 export type SprintsSubtab = 'plan' | 'reviews'
 
+export function getSprintStartBlockers(
+  sprint: SprintDetailOut,
+  sprints: readonly SprintDetailOut[],
+): string[] {
+  if (sprint.status !== 'draft') return []
+  const reasons: string[] = []
+  if (!sprint.start_date || !sprint.end_date) {
+    reasons.push('укажите дату начала и окончания')
+  } else if (sprint.end_date < sprint.start_date) {
+    reasons.push('дата окончания раньше даты начала')
+  }
+  if (sprints.some(other => other.id !== sprint.id && other.status === 'active')) {
+    reasons.push('завершите текущий активный спринт')
+  }
+  if (sprint.capacity_summary.over_capacity) {
+    reasons.push('уменьшите объём или увеличьте лимит ёмкости')
+  }
+  return reasons
+}
+
 const MAX_SPRINT_TEXT = 2000
 const MAX_PLAN_ACTION = 500
 const MAX_PLAN_ITEMS = 50
@@ -54,6 +74,8 @@ export function Sprints({
   reviewsError,
   trainerReviewTargetId,
   onTrainerReviewTarget,
+  focusedReviewId,
+  onClearFocusedReview,
 }: {
   sprints: SprintDetailOut[]
   activeSprintId: string | null
@@ -72,6 +94,8 @@ export function Sprints({
   reviewsError?: string
   trainerReviewTargetId?: string | null
   onTrainerReviewTarget?: (id: string | null) => void
+  focusedReviewId?: string | null
+  onClearFocusedReview?: () => void
 }) {
   const [pickerOpen, setPickerOpen] = useState(false)
   const [creating, setCreating] = useState(false)
@@ -150,6 +174,8 @@ export function Sprints({
           error={reviewsError}
           trainerTargetId={trainerReviewTargetId}
           onTrainerTarget={onTrainerReviewTarget}
+          focusedReviewId={focusedReviewId}
+          onClearFocusedReview={onClearFocusedReview}
         />
       </div>
     )
@@ -199,8 +225,8 @@ export function Sprints({
   }
 
   const isCompleted = currentSprint.status === 'completed'
-  const startAllowed = canStartSprint(currentSprint, sprints)
-  const missingDates = !currentSprint.start_date || !currentSprint.end_date
+  const startBlockers = getSprintStartBlockers(currentSprint, sprints)
+  const startAllowed = canStartSprint(currentSprint, sprints) && startBlockers.length === 0
   const anotherActiveExists = sprints.some(
     other => other.id !== currentSprint.id && other.status === 'active',
   )
@@ -476,44 +502,44 @@ export function Sprints({
           </button>
 
           {currentSprint.status === 'draft' && (
-            <button
-              type="button"
-              className="sprints-primary-btn"
-              disabled={!startAllowed || missingDates || statusBusy}
-              title={
-                missingDates
-                  ? 'Укажите дату начала и окончания'
-                  : startAllowed
-                  ? 'Перевести спринт в статус «Активный»'
-                  : anotherActiveExists
-                    ? 'Нельзя запустить: в проекте уже есть активный спринт'
-                    : currentSprint.capacity_summary.over_capacity
-                      ? 'Нельзя запустить: запланировано больше доступной ёмкости'
-                      : 'Нельзя запустить: дата окончания раньше даты начала'
-              }
-              onClick={async () => {
-                if (statusBusy) return
-                setConfirmComplete(false)
-                if (!onStartSprint) {
-                  updateCurrentSprint(sprint => ({ ...sprint, status: 'active' }))
-                  return
+            <div className="sprints-launch-group">
+              <button
+                type="button"
+                className="sprints-primary-btn"
+                disabled={!startAllowed || statusBusy}
+                aria-describedby={startBlockers.length > 0 ? 'sprint-launch-hint' : undefined}
+                title={
+                  startBlockers.length > 0
+                    ? `Нельзя запустить: ${startBlockers.join('; ')}`
+                    : 'Перевести спринт в статус «Активный»'
                 }
-                setStatusBusy(true)
-                setActionError('')
-                try {
-                  await onStartSprint(currentSprint.id)
-                } catch (err) {
-                  setActionError(formatSprintError(err, 'Не удалось запустить спринт.'))
-                } finally {
-                  setStatusBusy(false)
-                }
-              }}
-            >
-              {statusBusy ? 'Запускаем…' : 'Запустить'}
-            </button>
+                onClick={async () => {
+                  if (statusBusy) return
+                  setConfirmComplete(false)
+                  if (!onStartSprint) {
+                    updateCurrentSprint(sprint => ({ ...sprint, status: 'active' }))
+                    return
+                  }
+                  setStatusBusy(true)
+                  setActionError('')
+                  try {
+                    await onStartSprint(currentSprint.id)
+                  } catch (err) {
+                    setActionError(formatSprintError(err, 'Не удалось запустить спринт.'))
+                  } finally {
+                    setStatusBusy(false)
+                  }
+                }}
+              >
+                {statusBusy ? 'Запускаем…' : 'Запустить'}
+              </button>
+              {startBlockers.length > 0 && (
+                <small id="sprint-launch-hint" className="sprints-launch-hint">
+                  Для запуска: {startBlockers.join(' · ')}.
+                </small>
+              )}
+            </div>
           )}
-
-          {currentSprint.status === 'draft' && missingDates && <small>Укажите обе даты для запуска.</small>}
           {currentSprint.status === 'active' && (
             confirmComplete ? (
               <>
@@ -572,25 +598,32 @@ export function Sprints({
         </div>
       )}
 
-      {actionError && (
-        <div className="sprints-warning sprints-warning--danger" role="alert">
-          {actionError}
+      {(actionError || error || (currentSprint.status === 'draft' && (anotherActiveExists || currentSprint.capacity_summary.over_capacity))) && (
+        <div className="sprints-alerts">
+          {actionError && (
+            <div className="sprints-warning sprints-warning--danger" role="alert">
+              {actionError}
+            </div>
+          )}
+          {error && (
+            <p className="field-error" role="alert">
+              {error}
+            </p>
+          )}
+          {currentSprint.status === 'draft' && anotherActiveExists && (
+            <div className="sprints-warning sprints-warning--amber" role="status">
+              В проекте уже есть активный спринт. Завершите его перед запуском этого спринта.
+            </div>
+          )}
+          {currentSprint.status === 'draft' && !anotherActiveExists && currentSprint.capacity_summary.over_capacity && (
+            <div className="sprints-warning sprints-warning--danger" role="status">
+              Запуск заблокирован: запланированный объём превышает лимит ёмкости спринта.
+            </div>
+          )}
         </div>
       )}
 
-      {currentSprint.status === 'draft' && anotherActiveExists && (
-        <div className="sprints-warning sprints-warning--amber" role="status">
-          В проекте уже есть активный спринт. Завершите его перед запуском этого спринта.
-        </div>
-      )}
-
-      {currentSprint.status === 'draft' && !anotherActiveExists && currentSprint.capacity_summary.over_capacity && (
-        <div className="sprints-warning sprints-warning--danger" role="status">
-          Запуск заблокирован: запланированный объём превышает лимит ёмкости спринта.
-        </div>
-      )}
-
-      <section className="sprints-summary" aria-label="Сводка спринта">
+      <section id={`search-item-${currentSprint.id}`} tabIndex={-1} className="sprints-summary" aria-label="Сводка спринта">
         <div className="sprints-summary-grid">
           <div className="sprints-summary-cell">
             <span className="sprints-summary-label">Цель</span>
@@ -1241,12 +1274,6 @@ export function Sprints({
           }
         />
       </section>
-
-      {error && (
-        <p className="field-error" role="alert">
-          {error}
-        </p>
-      )}
     </div>
   )
 }

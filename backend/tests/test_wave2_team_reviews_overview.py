@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.config import Settings
 from app.core.errors import ErrorResponse
 from app.storage.database import begin_immediate
-from app.storage.models import Artifact, BacklogItem, Sprint, utc_now
+from app.storage.models import Artifact, BacklogItem, Sprint, TeamReview, utc_now
 from tests.conftest import ClientOpener
 
 
@@ -490,3 +490,265 @@ async def test_overview_real_backlog_and_sprint_transitions_and_completed_projec
     assert ov3_data["project_status"] == "completed"
     assert ov3_data["current_stage"] is None
     assert [p["done"] for p in ov3_data["phases"]] == [2, 3, 2]
+
+
+async def test_retro_improvement_promises_backcompat_verification_and_project_isolation(
+    app: FastAPI,
+    client: AsyncClient,
+) -> None:
+    """Проверяет обратную совместимость улучшений, закрытие обещаний и изоляцию между проектами."""
+    owner_token, _owner_id = await _register_user(
+        client, name="Владелец Ретро", email="retro-owner@example.com"
+    )
+    member_token, member_id = await _register_user(
+        client, name="Участник Ретро", email="retro-member@example.com"
+    )
+    outsider_token, _outsider_id = await _register_user(
+        client, name="Чужой Ретро", email="retro-outsider@example.com"
+    )
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+    member_headers = {"Authorization": f"Bearer {member_token}"}
+    outsider_headers = {"Authorization": f"Bearer {outsider_token}"}
+
+    project_id = await _create_project(client, token=owner_token, title="Проект с ретро-обещаниями")
+    foreign_project_id = await _create_project(
+        client, token=outsider_token, title="Чужой проект ретро"
+    )
+
+    add_member_resp = await client.post(
+        f"/api/v1/projects/{project_id}/members",
+        headers=owner_headers,
+        json={"email": "retro-member@example.com"},
+    )
+    assert add_member_resp.status_code == 201, add_member_resp.text
+
+    # 1. Старая запись без 4 новых полей валидируется с дефолтами status="open", остальное None.
+    async with begin_immediate(app.state.session_factory) as session:
+        legacy_row = TeamReview(
+            project_id=project_id,
+            sprint_id=None,
+            kind="retro",
+            review_date="2026-12-01",
+            author_user_id=_owner_id,
+            version=1,
+            data_json={
+                "summary": "Старое ретро",
+                "items": {
+                    "improvements": [
+                        {
+                            "action": "Старое обещание",
+                            "owner_user_id": None,
+                            "due_date": "2026-12-10",
+                        }
+                    ]
+                },
+            },
+        )
+        session.add(legacy_row)
+        await session.flush()
+        legacy_id = legacy_row.id
+
+    list_legacy = await client.get(
+        f"/api/v1/projects/{project_id}/team-reviews",
+        headers=owner_headers,
+        params={"kind": "retro"},
+    )
+    assert list_legacy.status_code == 200, list_legacy.text
+    legacy_out = next(row for row in list_legacy.json() if row["id"] == legacy_id)
+    assert legacy_out["items"]["improvements"] == [
+        {
+            "action": "Старое обещание",
+            "owner_user_id": None,
+            "due_date": "2026-12-10",
+            "status": "open",
+            "outcome_note": None,
+            "verified_in_review_id": None,
+            "verified_at": None,
+        }
+    ]
+
+    # 2. Создаём Retro 1 с обещанием и Retro 2, затем второй участник закрывает обещание.
+    retro1_resp = await client.post(
+        f"/api/v1/projects/{project_id}/team-reviews",
+        headers=owner_headers,
+        json={
+            "kind": "retro",
+            "review_date": "2026-12-10",
+            "summary": "Ретро 1",
+            "items": {
+                "improvements": [
+                    {
+                        "action": "Добавлять критерий приёмки в каждую агентную задачу",
+                        "owner_user_id": member_id,
+                        "due_date": "2026-12-15",
+                    }
+                ]
+            },
+        },
+    )
+    assert retro1_resp.status_code == 201, retro1_resp.text
+    retro1 = retro1_resp.json()
+
+    retro2_resp = await client.post(
+        f"/api/v1/projects/{project_id}/team-reviews",
+        headers=owner_headers,
+        json={
+            "kind": "retro",
+            "review_date": "2026-12-14",
+            "summary": "Ретро 2",
+        },
+    )
+    assert retro2_resp.status_code == 201, retro2_resp.text
+    retro2 = retro2_resp.json()
+
+    verify_patch = await client.patch(
+        f"/api/v1/projects/{project_id}/team-reviews/{retro1['id']}",
+        headers=member_headers,
+        json={
+            "expected_version": 1,
+            "items": {
+                **retro1["items"],
+                "improvements": [
+                    {
+                        "action": "Добавлять критерий приёмки в каждую агентную задачу",
+                        "owner_user_id": member_id,
+                        "due_date": "2026-12-15",
+                        "status": "done",
+                        "outcome_note": "  в 4 из 5 агентных задач был критерий приёмки  ",
+                        "verified_in_review_id": retro2["id"],
+                        "verified_at": "2026-12-14",
+                    }
+                ],
+            },
+        },
+    )
+    assert verify_patch.status_code == 200, verify_patch.text
+    verified = verify_patch.json()
+    assert verified["version"] == 2
+    assert verified["items"]["improvements"][0] == {
+        "action": "Добавлять критерий приёмки в каждую агентную задачу",
+        "owner_user_id": member_id,
+        "due_date": "2026-12-15",
+        "status": "done",
+        "outcome_note": "в 4 из 5 агентных задач был критерий приёмки",
+        "verified_in_review_id": retro2["id"],
+        "verified_at": "2026-12-14",
+    }
+
+    # Владелец видит подтверждённое обещание в общем списке встреч.
+    owner_list = await client.get(
+        f"/api/v1/projects/{project_id}/team-reviews",
+        headers=owner_headers,
+        params={"kind": "retro"},
+    )
+    assert owner_list.status_code == 200, owner_list.text
+    owner_retro1 = next(row for row in owner_list.json() if row["id"] == retro1["id"])
+    assert owner_retro1["items"]["improvements"][0]["status"] == "done"
+    assert (
+        owner_retro1["items"]["improvements"][0]["outcome_note"]
+        == "в 4 из 5 агентных задач был критерий приёмки"
+    )
+    assert owner_retro1["items"]["improvements"][0]["verified_in_review_id"] == retro2["id"]
+
+    # 3. Пустая строка outcome_note -> None, невалидная дата или лишнее поле -> 422.
+    blank_note_patch = await client.patch(
+        f"/api/v1/projects/{project_id}/team-reviews/{retro1['id']}",
+        headers=owner_headers,
+        json={
+            "expected_version": 2,
+            "items": {
+                **verified["items"],
+                "improvements": [
+                    {
+                        **verified["items"]["improvements"][0],
+                        "outcome_note": "   ",
+                    }
+                ],
+            },
+        },
+    )
+    assert blank_note_patch.status_code == 200, blank_note_patch.text
+    assert blank_note_patch.json()["items"]["improvements"][0]["outcome_note"] is None
+
+    bad_date_patch = await client.patch(
+        f"/api/v1/projects/{project_id}/team-reviews/{retro1['id']}",
+        headers=owner_headers,
+        json={
+            "expected_version": 3,
+            "items": {
+                "improvements": [
+                    {
+                        "action": "Тест даты",
+                        "verified_at": "14.12.2026",
+                    }
+                ]
+            },
+        },
+    )
+    assert bad_date_patch.status_code == 422
+
+    extra_key_patch = await client.patch(
+        f"/api/v1/projects/{project_id}/team-reviews/{retro1['id']}",
+        headers=owner_headers,
+        json={
+            "expected_version": 3,
+            "items": {
+                "improvements": [
+                    {
+                        "action": "Тест extra",
+                        "unknown_flag": True,
+                    }
+                ]
+            },
+        },
+    )
+    assert extra_key_patch.status_code == 422
+
+    # 4. Cross-project isolation: чужой или несуществующий verified_in_review_id -> 404 NOT_FOUND.
+    foreign_review_resp = await client.post(
+        f"/api/v1/projects/{foreign_project_id}/team-reviews",
+        headers=outsider_headers,
+        json={"kind": "retro", "summary": "Чужое ретро"},
+    )
+    assert foreign_review_resp.status_code == 201, foreign_review_resp.text
+    foreign_review_id = foreign_review_resp.json()["id"]
+
+    for target_ref in (foreign_review_id, "missing-review-id-999"):
+        cross_post = await client.post(
+            f"/api/v1/projects/{project_id}/team-reviews",
+            headers=owner_headers,
+            json={
+                "kind": "retro",
+                "summary": "Попытка чужой ссылки",
+                "items": {
+                    "improvements": [
+                        {
+                            "action": "Проверка изоляции POST",
+                            "status": "done",
+                            "verified_in_review_id": target_ref,
+                        }
+                    ]
+                },
+            },
+        )
+        assert cross_post.status_code == 404
+        assert ErrorResponse.model_validate(cross_post.json()).error.code == "NOT_FOUND"
+
+        cross_patch = await client.patch(
+            f"/api/v1/projects/{project_id}/team-reviews/{retro1['id']}",
+            headers=owner_headers,
+            json={
+                "expected_version": 3,
+                "items": {
+                    "improvements": [
+                        {
+                            "action": "Проверка изоляции PATCH",
+                            "status": "done",
+                            "verified_in_review_id": target_ref,
+                        }
+                    ]
+                },
+            },
+        )
+        assert cross_patch.status_code == 404
+        assert ErrorResponse.model_validate(cross_patch.json()).error.code == "NOT_FOUND"
