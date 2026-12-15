@@ -771,3 +771,129 @@ async def test_gigachat_http_client_disables_trust_env() -> None:
         assert provider._client._trust_env is False
     finally:
         await provider.aclose()
+
+
+async def test_gigachat_transient_retry_on_503_and_read_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Допускает до 1 retry на 503/ReadError при остатке > 12с и не ретраит 400/422/429."""
+    sleep_calls: list[float] = []
+
+    async def _fast_sleep(delay: float) -> None:
+        sleep_calls.append(delay)
+
+    monkeypatch.setattr("app.llm.gigachat.asyncio.sleep", _fast_sleep)
+
+    # 1) Транзиентный 503 -> 1 retry -> 200 (requests_used увеличивается только 1 раз).
+    calls_503 = 0
+    send_flags_503: list[bool] = []
+
+    async def _handler_503(request: httpx.Request) -> httpx.Response:
+        nonlocal calls_503
+        if str(request.url) == _OAUTH_URL:
+            return _oauth_ok_response(access_token="tok-ok")
+        calls_503 += 1
+        if calls_503 == 1:
+            return httpx.Response(503, json={"message": "busy"})
+        return _completions_ok_response(content='{"mode":"general","reply":"ОК"}')
+
+    provider = GigaChatProvider(_make_settings(), transport=httpx.MockTransport(_handler_503))
+    try:
+        loop = asyncio.get_running_loop()
+        resp = await provider.complete(
+            _make_request(function_call="none"),
+            deadline=loop.time() + 30.0,
+            before_physical_send=lambda _req, is_retry: send_flags_503.append(is_retry),
+        )
+        assert resp.finish_reason == "stop"
+        assert calls_503 == 2
+        assert send_flags_503 == [False, True]
+        assert sleep_calls == [1.5]
+    finally:
+        await provider.aclose()
+
+    # 2) Транзиентный httpx.ReadError -> 1 retry -> 200.
+    sleep_calls.clear()
+    calls_net = 0
+    send_flags_net: list[bool] = []
+
+    async def _handler_read_error(request: httpx.Request) -> httpx.Response:
+        nonlocal calls_net
+        if str(request.url) == _OAUTH_URL:
+            return _oauth_ok_response(access_token="tok-ok")
+        calls_net += 1
+        if calls_net == 1:
+            raise httpx.ReadError("socket reset", request=request)
+        return _completions_ok_response(content='{"mode":"general","reply":"Восстановлен"}')
+
+    provider_net = GigaChatProvider(
+        _make_settings(), transport=httpx.MockTransport(_handler_read_error)
+    )
+    try:
+        loop = asyncio.get_running_loop()
+        resp_net = await provider_net.complete(
+            _make_request(function_call="none"),
+            deadline=loop.time() + 30.0,
+            before_physical_send=lambda _req, is_retry: send_flags_net.append(is_retry),
+        )
+        assert resp_net.finish_reason == "stop"
+        assert calls_net == 2
+        assert send_flags_net == [False, True]
+        assert sleep_calls == [1.5]
+    finally:
+        await provider_net.aclose()
+
+    # 3) При остатке <= 12с retry не выполняется -> сразу 502.
+    sleep_calls.clear()
+    calls_short = 0
+
+    async def _handler_short(request: httpx.Request) -> httpx.Response:
+        nonlocal calls_short
+        if str(request.url) == _OAUTH_URL:
+            return _oauth_ok_response(access_token="tok-ok")
+        calls_short += 1
+        return httpx.Response(503, json={"message": "busy"})
+
+    provider_short = GigaChatProvider(
+        _make_settings(), transport=httpx.MockTransport(_handler_short)
+    )
+    try:
+        loop = asyncio.get_running_loop()
+        with pytest.raises(AppError) as short_exc:
+            await provider_short.complete(
+                _make_request(function_call="none"),
+                deadline=loop.time() + 11.5,
+            )
+        assert short_exc.value.status_code == 502
+        assert calls_short == 1
+        assert sleep_calls == []
+    finally:
+        await provider_short.aclose()
+
+    # 4) 400, 422, 429 никогда не ретраятся.
+    for status_code, expected_http in ((400, 502), (422, 502), (429, 429)):
+        sleep_calls.clear()
+        calls_no_retry = 0
+
+        async def _handler_no_retry(
+            request: httpx.Request, *, code: int = status_code
+        ) -> httpx.Response:
+            nonlocal calls_no_retry
+            if str(request.url) == _OAUTH_URL:
+                return _oauth_ok_response(access_token="tok-ok")
+            calls_no_retry += 1
+            return httpx.Response(code, json={"message": "fail"})
+
+        p_no = GigaChatProvider(_make_settings(), transport=httpx.MockTransport(_handler_no_retry))
+        try:
+            loop = asyncio.get_running_loop()
+            with pytest.raises(AppError) as no_exc:
+                await p_no.complete(
+                    _make_request(function_call="none"),
+                    deadline=loop.time() + 30.0,
+                )
+            assert no_exc.value.status_code == expected_http
+            assert calls_no_retry == 1
+            assert sleep_calls == []
+        finally:
+            await p_no.aclose()

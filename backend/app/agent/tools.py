@@ -1082,6 +1082,9 @@ def validate_draft(
         read_source_codes=read_source_codes,
         current_artifact_data=current_artifact_data,
         read_source_slices=read_source_slices,
+        turn_nonce=turn_nonce,
+        functions_state_ids=functions_state_ids,
+        untrusted_urls=untrusted_urls,
     )
     check_output_security(
         envelope,

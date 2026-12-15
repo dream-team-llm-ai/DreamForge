@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     app_build_sha: str = Field(default="dev", min_length=1, max_length=64)
     llm_turn_deadline_s: int = Field(default=60, ge=5, le=300)
     llm_queue_wait_cap_s: float = Field(default=10.0, gt=0.0, le=60.0)
-    llm_max_tokens: int = Field(default=1500, ge=128, le=8192)
+    llm_max_tokens: int = Field(default=2200, ge=128, le=8192)
 
     gigachat_auth_key: str | None = Field(default=None, max_length=2048)
     gigachat_scope: str = Field(default="GIGACHAT_API_PERS", min_length=1, max_length=128)

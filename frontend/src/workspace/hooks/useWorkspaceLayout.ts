@@ -9,7 +9,7 @@ import {
   type PointerEvent,
 } from 'react'
 import { ApiError, errorMessage } from '../../api/client'
-import type { TrainerMode, WorkspaceOut, WorkspaceState } from '../../api/types'
+import type { TrainerMode, TrainerStyle, WorkspaceOut, WorkspaceState } from '../../api/types'
 import {
   isTheoryTab,
   isTabLimitReached,
@@ -358,6 +358,7 @@ export function useWorkspaceSync(params: {
   persistedDialogIds: ReadonlySet<string>
   activeSprintId: string | null
   enqueue: EnqueueFn
+  trainerStyle: TrainerStyle
   trainerDraft: string
   trainerDraftMode: TrainerMode
   materialDraft: WorkspaceState['material_draft']
@@ -375,6 +376,7 @@ export function useWorkspaceSync(params: {
     persistedDialogIds,
     activeSprintId,
     enqueue,
+    trainerStyle,
   } = params
 
   const confirmed = useRef<Pick<WorkspaceOut, 'revision' | 'state'>>(initialWorkspace)
@@ -387,7 +389,7 @@ export function useWorkspaceSync(params: {
   const rawActiveDialog = activeDialogs[dialogScope] ?? null
   const persistedActiveDialog =
     rawActiveDialog && persistedDialogIds.has(rawActiveDialog) ? rawActiveDialog : null
-  const snapshot = { layout, split, collapsed, projectExpanded: true, historyOpen, activeDialogs, activeSprintId }
+  const snapshot = { layout, split, collapsed, projectExpanded: true, historyOpen, activeDialogs, activeSprintId, trainerStyle }
   const state: WorkspaceState = {
     ...workspaceDocument(snapshot, persistedActiveDialog, layout.visited.map(stageToModuleKey)),
     trainer_draft: params.trainerDraft || null,

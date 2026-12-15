@@ -1882,6 +1882,16 @@
             ],
             "title": "Module Type"
           },
+          "style": {
+            "default": "coach",
+            "enum": [
+              "autonomous",
+              "coach",
+              "consultant"
+            ],
+            "title": "Style",
+            "type": "string"
+          },
           "target_id": {
             "anyOf": [
               {
@@ -3439,6 +3449,16 @@
             "title": "Mode",
             "type": "string"
           },
+          "style": {
+            "default": "coach",
+            "enum": [
+              "autonomous",
+              "coach",
+              "consultant"
+            ],
+            "title": "Style",
+            "type": "string"
+          },
           "target_id": {
             "anyOf": [
               {
@@ -4801,6 +4821,16 @@
             "maxItems": 32,
             "title": "Trainer Seen Tools",
             "type": "array"
+          },
+          "trainer_style": {
+            "default": "coach",
+            "enum": [
+              "autonomous",
+              "coach",
+              "consultant"
+            ],
+            "title": "Trainer Style",
+            "type": "string"
           }
         },
         "title": "WorkspaceState",

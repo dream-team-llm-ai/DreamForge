@@ -55,6 +55,7 @@ export function trainerScope(layout: Layout): StageId | 'general' {
 export type LayoutAction =
   | { type: 'focus' | 'split' | 'maximize' | 'close-panel'; panel: PanelId }
   | { type: 'open'; tool: ToolId; panel?: PanelId; section?: StageId }
+  | { type: 'open-trainer-beside'; stage: StageId }
   | { type: 'theory-section'; tool: TheoryTab; section: StageId; scrollTop: number }
   | { type: 'close-tab'; panel: PanelId; tool: ToolId }
   | { type: 'move'; panel: PanelId; tool: ToolId; before?: ToolId }
@@ -124,12 +125,80 @@ function openTab(layout: Layout, tool: ToolId, requested?: PanelId, section?: St
   return { ...next, panels }
 }
 
+function openTrainerBeside(layout: Layout, stage: StageId): Layout {
+  const basePanels = layout.panels.length
+    ? layout.panels
+    : [{ id: 'left' as const, tabs: [stage] as ToolId[], active: stage }]
+  const stagePanel =
+    basePanels.find(panel => panel.tabs.includes(stage)) ??
+    basePanels.find(panel => panel.id === layout.focused) ??
+    basePanels[0]
+  const otherId: PanelId = stagePanel.id === 'left' ? 'right' : 'left'
+  const trainerOpen = basePanels.some(panel => panel.tabs.includes('trainer'))
+  const stageOpen = stagePanel.tabs.includes(stage)
+  const needed = (trainerOpen ? 0 : 1) + (stageOpen ? 0 : 1)
+
+  if (tabCount({ ...layout, panels: basePanels }) + needed > tabLimit) {
+    const theoryPanel = basePanels.find(item => item.tabs.some(isTheoryTab))
+    const oldTheory = theoryPanel?.tabs.find(isTheoryTab)
+    if (theoryPanel && oldTheory) {
+      const cleanedPanels = basePanels.flatMap(item => {
+        if (item.id !== theoryPanel.id) return item
+        const next = withoutTab(item, oldTheory)
+        return next.tabs.length || basePanels.length === 1 ? [next] : []
+      })
+      return openTrainerBeside({ ...layout, panels: cleanedPanels }, stage)
+    }
+    return {
+      ...layout,
+      panels: basePanels.map(panel =>
+        panel.id === stagePanel.id && stageOpen ? { ...panel, active: stage } : panel,
+      ),
+      maximized: null,
+      trainerStage: stage,
+    }
+  }
+
+  let panels: Panel[] = basePanels
+  if (panels.length === 1) {
+    const empty: Panel = { id: otherId, tabs: [], active: null }
+    panels = otherId === 'right' ? [...panels, empty] : [empty, ...panels]
+  }
+
+  panels = panels.map(panel => {
+    if (panel.id === otherId) {
+      return {
+        ...panel,
+        tabs: panel.tabs.includes('trainer') ? panel.tabs : [...panel.tabs, 'trainer'],
+        active: 'trainer',
+      }
+    }
+    const trimmed = panel.tabs.includes('trainer') ? withoutTab(panel, 'trainer') : panel
+    return {
+      ...trimmed,
+      tabs: trimmed.tabs.includes(stage) ? trimmed.tabs : [...trimmed.tabs, stage],
+      active: stage,
+    }
+  })
+
+  return {
+    ...layout,
+    panels,
+    focused: otherId,
+    maximized: null,
+    visited: layout.visited.includes(stage) ? layout.visited : [...layout.visited, stage],
+    trainerStage: stage,
+  }
+}
+
 export function updateLayout(layout: Layout, action: LayoutAction): Layout {
   switch (action.type) {
     case 'focus':
       return showPanel(layout, action.panel)
     case 'open':
       return openTab(layout, action.tool, action.panel, action.section)
+    case 'open-trainer-beside':
+      return openTrainerBeside(layout, action.stage)
     case 'theory-section':
       return theorySection(layout, action.tool) === action.section && layout.theoryScroll[action.tool] === action.scrollTop
         ? layout

@@ -1,6 +1,7 @@
 import { apiRequest } from '../api/client'
 import type {
   DialogModule,
+  TrainerStyle,
   UserPreferencesOut,
   WorkspaceOut,
   WorkspacePanel,
@@ -22,9 +23,17 @@ export type WorkspaceState = {
   historyOpen: boolean
   activeDialogs: DialogSelection
   activeSprintId?: string | null
+  trainerStyle: TrainerStyle
 }
 
-type WorkspaceView = Omit<WorkspaceState, 'revision'>
+type WorkspaceView = Omit<WorkspaceState, 'revision' | 'trainerStyle'> & {
+  trainerStyle?: TrainerStyle
+}
+
+/** Приводит стиль работы ИИ-тренера к допустимому значению (по умолчанию 'coach'). */
+export function normalizeTrainerStyle(value: unknown): TrainerStyle {
+  return value === 'autonomous' || value === 'coach' || value === 'consultant' ? value : 'coach'
+}
 
 const MAX_SEEN_TOOLS = 32
 const moduleKeys: Partial<Record<StageId, string>> = { research: 'research_plan', stories: 'story_map', sprints: 'sprint' }
@@ -125,6 +134,7 @@ export function workspaceDocument(
     maximized_panel_id: layout.maximized && panelIds.has(layout.maximized) ? layout.maximized : null,
     sidebar_collapsed: Boolean(value.collapsed),
     active_dialog_id: normalizedDialogId,
+    trainer_style: normalizeTrainerStyle(value.trainerStyle),
     theory_positions,
     trainer_seen_tools: mergeMonotonicTools(knownTrainerSeen, layout.visited.map(moduleKey)),
   }
@@ -182,6 +192,8 @@ export function restoreWorkspace(
     ? { [activeDialogScope]: state.active_dialog_id }
     : {}
 
+  const trainerStyle = normalizeTrainerStyle(state.trainer_style)
+
   if (saved.revision === 0 && (!Array.isArray(state.panels) || state.panels.length === 0)) {
     return {
       revision: 0,
@@ -198,6 +210,7 @@ export function restoreWorkspace(
       projectExpanded: true,
       historyOpen: false,
       activeDialogs: state.active_dialog_id ? { ...activeDialogs, general: state.active_dialog_id } : activeDialogs,
+      trainerStyle,
     }
   }
 
@@ -266,6 +279,7 @@ export function restoreWorkspace(
     activeDialogs: state.active_dialog_id
       ? { ...activeDialogs, [trainerScope(layout)]: state.active_dialog_id }
       : activeDialogs,
+    trainerStyle,
   }
 }
 
