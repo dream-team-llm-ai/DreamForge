@@ -12,8 +12,22 @@ const vite = await createServer({ root, configFile: false, server: { middlewareM
 after(() => vite.close())
 
 test('Правовые страницы показывают честную редакцию учебного пилота УрФУ и ссылку к регистрации', async () => {
-  const { LegalPage, DEFAULT_OPERATOR_NAME, DEFAULT_OPERATOR_CONTACT, resolvePilotOperator } =
-    await vite.ssrLoadModule('/src/Legal.tsx')
+  const {
+    LegalPage,
+    PILOT_DOCUMENT_VERSION,
+    DEFAULT_OPERATOR_NAME,
+    DEFAULT_OPERATOR_CONTACT,
+    legalDocuments,
+    resolvePilotOperator,
+  } = await vite.ssrLoadModule('/src/Legal.tsx')
+  assert.equal(PILOT_DOCUMENT_VERSION, 'pilot-2026-12')
+  assert.equal(legalDocuments.terms.sections.length, 4)
+  assert.equal(legalDocuments.privacy.sections.length, 4)
+  assert.equal(legalDocuments.consent.sections.length, 2)
+  assert.equal(legalDocuments.cookies.paragraphs.length, 2)
+  assert.match(legalDocuments.terms.paragraphs.join(' '), /152-ФЗ/)
+  assert.match(legalDocuments.privacy.paragraphs.join(' '), /GigaChat API/)
+  assert.match(legalDocuments.cookies.paragraphs.join(' '), /df_cookie_notice/)
   const html = renderToStaticMarkup(createElement(LegalPage, { document: 'consent' }))
   assert.match(html, /Редакция учебного пилота УрФУ \(ИРИТ-РТФ\)/)
   assert.match(html, /Редакция pilot-2026-12/)
@@ -391,4 +405,194 @@ test('deploy/Caddyfile отдаёт все SEO-файлы без ослабле�
     rewriteSitemapXml('<url><loc>/faq</loc></url>', 'https://df.urfu.ru'),
     '<url><loc>https://df.urfu.ru/faq</loc></url>',
   )
+})
+
+test('LegalLinks группирует 4 правовых документа и FAQ в два сбалансированных ряда', async () => {
+  const { LegalLinks } = await vite.ssrLoadModule('/src/Legal.tsx')
+  const html = renderToStaticMarkup(createElement(LegalLinks, { active: 'faq' }))
+  assert.match(html, /<nav class="legal-links" aria-label="Правовые документы">/)
+  const rows = [...html.matchAll(/<div class="legal-links-row">([\s\S]*?)<\/div>/g)].map(m => m[1])
+  assert.equal(rows.length, 2)
+  assert.equal((rows[0].match(/<a /g) ?? []).length, 2)
+  assert.equal((rows[1].match(/<a /g) ?? []).length, 3)
+  assert.match(rows[1], /aria-current="page"[^>]*>FAQ</)
+})
+
+test('Registration показывает подсказку по допустимой почте и связывает её с полем email', async () => {
+  const { Registration, formatRegistrationEmailHint, formatRegistrationEmailPlaceholder } =
+    await vite.ssrLoadModule('/src/Registration.tsx')
+  const defaultHint = formatRegistrationEmailHint({})
+  assert.match(defaultHint, /университетская или личная почта/i)
+  const restrictedHint = formatRegistrationEmailHint({ VITE_ALLOWED_EMAIL_DOMAINS: 'urfu.ru, @urfu.me' })
+  assert.match(restrictedHint, /@urfu\.ru, @urfu\.me/)
+  assert.equal(formatRegistrationEmailPlaceholder({}), 'name@urfu.ru или личная почта')
+  assert.equal(formatRegistrationEmailPlaceholder({ VITE_ALLOWED_EMAIL_DOMAINS: '@urfu.ru, urfu.me' }), 'name@urfu.ru')
+
+  const regHtml = renderToStaticMarkup(createElement(Registration, { profile: null, onComplete: () => {} }))
+  assert.match(regHtml, /<input[^>]*aria-describedby="registration-email-hint"[^>]*id="email"/)
+  assert.match(regHtml, /<p class="field-hint" id="registration-email-hint">/)
+})
+
+test('PasswordReset показывает пояснение про подтверждённую почту у поля email и экранирует контакт организатора', async () => {
+  const { PasswordReset } = await vite.ssrLoadModule('/src/PasswordReset.tsx')
+  const html = renderToStaticMarkup(
+    createElement(PasswordReset, {
+      initialEmail: '',
+      operator: { name: 'УрФУ', contact: '<img src=x onerror=alert(1)>@curator' },
+      onBack: () => {},
+    }),
+  )
+  assert.ok(!html.includes('<img src=x'))
+  assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;@curator'))
+  assert.match(html, /href="\/faq"[^>]*>Помощь с доступом/)
+  assert.match(html, /<input[^>]*id="reset-email"[^>]*aria-describedby="reset-email-hint"|<input[^>]*aria-describedby="reset-email-hint"[^>]*id="reset-email"/)
+  assert.match(
+    html,
+    /<p class="field-hint" id="reset-email-hint">Код отправляется только на подтверждённый адрес почты\.[^<]*&lt;img src=x onerror=alert\(1\)&gt;@curator/,
+  )
+})
+
+test('LegalPage добавляет оглавление с рабочими якорями для длинных документов и единый блок возврата', async () => {
+  const { LegalPage, legalDocuments } = await vite.ssrLoadModule('/src/Legal.tsx')
+
+  for (const doc of ['terms', 'privacy', 'consent']) {
+    const anonHtml = renderToStaticMarkup(createElement(LegalPage, { document: doc }))
+    assert.match(anonHtml, /<article id="document-top"/)
+    assert.match(anonHtml, /<nav class="legal-toc" aria-label="Содержание документа">/)
+    const tocTargets = [...anonHtml.matchAll(/class="legal-toc-list"[\s\S]*?<\/nav>/g)][0][0]
+      .match(/href="#([^"]+)"/g)
+      ?.map(item => item.slice(7, -1)) ?? []
+    assert.equal(tocTargets.length, legalDocuments[doc].sections.length)
+    for (const targetId of tocTargets) {
+      assert.ok(anonHtml.includes(`id="${targetId}"`), `${doc}: отсутствует секция id=${targetId}`)
+    }
+    for (const paragraph of legalDocuments[doc].paragraphs) {
+      assert.ok(anonHtml.includes(paragraph), `${doc}: изменился текст абзаца`)
+    }
+    assert.match(anonHtml, /href="\/login"[^>]*>Вернуться к входу/)
+    assert.match(anonHtml, /href="\/register"[^>]*>К регистрации/)
+    assert.match(anonHtml, /href="#document-top"[^>]*>Наверх/)
+
+    const authHtml = renderToStaticMarkup(
+      createElement(LegalPage, {
+        document: doc,
+        profile: {
+          id: 'u1',
+          name: 'Алиса',
+          email: 'a@urfu.ru',
+          created_at: '2026-12-14T00:00:00Z',
+        },
+      }),
+    )
+    assert.match(authHtml, /class="legal-return"[\s\S]*href="\/projects"[^>]*>К проектам/)
+    assert.ok(!authHtml.includes('Вернуться к входу'))
+  }
+
+  const cookiesHtml = renderToStaticMarkup(createElement(LegalPage, { document: 'cookies' }))
+  assert.ok(!cookiesHtml.includes('class="legal-toc"'))
+  assert.ok(!cookiesHtml.includes('href="#document-top"'))
+})
+
+test('Help выносит ключевые практические сценарии наверх, включает faq-handoff, клавиатурную навигацию и блок возврата', async () => {
+  const { Help, nextFaqSummaryIndex } = await vite.ssrLoadModule('/src/Help.tsx')
+  assert.equal(nextFaqSummaryIndex(0, 6, 'ArrowDown'), 1)
+  assert.equal(nextFaqSummaryIndex(5, 6, 'ArrowDown'), 0)
+  assert.equal(nextFaqSummaryIndex(0, 6, 'ArrowUp'), 5)
+  assert.equal(nextFaqSummaryIndex(3, 6, 'Home'), 0)
+  assert.equal(nextFaqSummaryIndex(1, 6, 'End'), 5)
+  assert.equal(nextFaqSummaryIndex(0, 6, 'Enter'), null)
+
+  const html = renderToStaticMarkup(createElement(Help))
+  const ids = [...html.matchAll(/<details[^>]*id="(faq-[^"]+)"/g)].map(m => m[1])
+  assert.deepEqual(ids, ['faq-team', 'faq-materials', 'faq-drafts', 'faq-access', 'faq-quotes', 'faq-handoff'])
+  assert.match(html, /Зачем в экспорте карточки решения упражнение «Передай решение»\?/)
+  assert.match(html, /Упражнение «Передай решение» помогает проверить, понимает ли команда смысл правки без автора/)
+  assert.match(html, /class="legal-return"[\s\S]*href="\/login"[^>]*>Вернуться к входу/)
+  assert.match(html, /href="\/register"[^>]*>К регистрации/)
+})
+
+test('Onboarding на шаге 2 выделяет номер шага и поясняет приглашение через Команду проекта', async () => {
+  const { Onboarding } = await vite.ssrLoadModule('/src/Onboarding.tsx')
+  const html = renderToStaticMarkup(
+    createElement(Onboarding, {
+      profile: {
+        id: 'u1',
+        name: 'Денис',
+        email: 'denis@urfu.ru',
+        created_at: '2026-12-14T00:00:00Z',
+      },
+      project: {
+        id: 'p1',
+        title: 'Учебный проект',
+        description: '',
+        onboarding_completed: false,
+        onboarding: { idea_summary: 'Идея', needs_idea_help: false, team_info: '', experience_level: '' },
+        backlog_version: 1,
+        created_at: '2026-12-14T00:00:00Z',
+        updated_at: '2026-12-14T00:00:00Z',
+      },
+      initialStep: 1,
+      onBack: () => {},
+      onComplete: () => {},
+    }),
+  )
+
+  assert.match(html, /class="onboarding-step-pill"[^>]*>Шаг 2 из 3<\/p>/)
+  assert.match(html, /<li[^>]*class="onboarding-step-reached"[^>]*>1\. Идея<\/li>/)
+  assert.match(html, /<li[^>]*aria-current="step"[^>]*class="onboarding-step-reached"[^>]*>2\. Команда<\/li>/)
+  assert.match(html, /<li>3\. Опыт<\/li>/)
+  assert.match(html, /aria-describedby="onboarding-description onboarding-team-note"/)
+  assert.match(
+    html,
+    /<p class="onboarding-team-note" id="onboarding-team-note" role="note">[^<]*«Команда проекта» → «Участники»/,
+  )
+})
+
+test('AdminPanelView показывает предпросмотр адресатов объявления, предупреждение и раздельные кнопки модерации', async () => {
+  const { AdminPanelView } = await vite.ssrLoadModule('/src/Admin.tsx')
+  const accounts = [
+    {
+      id: 'u1',
+      name: 'Алиса',
+      email: 'alice@urfu.ru',
+      is_admin: false,
+      banned_until: null,
+      ban_reason: null,
+      turns: 2,
+      model_requests: 2,
+      prompt_tokens: 10,
+      completion_tokens: 20,
+      measured_turns: 2,
+    },
+    {
+      id: 'u2',
+      name: 'Борис',
+      email: 'boris@urfu.ru',
+      is_admin: false,
+      banned_until: '2099-01-01T00:00:00Z',
+      ban_reason: 'Нарушение правил',
+      turns: 1,
+      model_requests: 1,
+      prompt_tokens: 5,
+      completion_tokens: 10,
+      measured_turns: 1,
+    },
+  ]
+
+  const html = renderToStaticMarkup(
+    createElement(AdminPanelView, { accounts, activeTab: 'actions' }),
+  )
+  assert.match(
+    html,
+    /class="admin-caution-banner"[\s\S]*class="admin-announcement-preview" role="note"[\s\S]*Адресаты объявления: все активные пользователи сервиса[\s\S]*Загружено аккаунтов на странице: 2, активных без блокировки: 1\.[\s\S]*id="announcement-heading"/,
+  )
+  assert.match(html, /<button type="button" class="support-secondary-btn"[^>]*>Заблокировать<\/button>/)
+  assert.match(html, /<button type="button" class="support-secondary-btn"[^>]*>Разблокировать<\/button>/)
+  assert.match(html, /<button type="button" class="text-button admin-action-danger"[^>]*>Удалить<\/button>/)
+
+  const loadingHtml = renderToStaticMarkup(
+    createElement(AdminPanelView, { accounts: null, activeTab: 'actions' }),
+  )
+  assert.match(loadingHtml, /class="admin-announcement-preview"/)
+  assert.match(loadingHtml, /Список аккаунтов загружается/)
 })

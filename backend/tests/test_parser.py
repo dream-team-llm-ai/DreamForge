@@ -908,8 +908,8 @@ def test_prompts_injection_scan_ru_en_and_urls() -> None:
 
 
 def test_enforce_input_budget_cascade_and_422_limit() -> None:
-    """Проверяет каскад сжатия <= 16 000 симв. без правки messages[0] и отказ 422."""
-    assert MAX_INPUT_BUDGET_CHARS == 16_000
+    """Проверяет каскад сжатия <= 48 000 симв. без правки messages[0] и отказ 422."""
+    assert MAX_INPUT_BUDGET_CHARS == 48_000
 
     # 1. 100 материалов с длинными заголовками + история + get_artifact + repair + get_materials.
     long_title = "Длинное описание интервью студента об отслеживании регулярных списаний " * 3
@@ -942,7 +942,7 @@ def test_enforce_input_budget_cascade_and_422_limit() -> None:
     system_snapshot = msgs[0]["content"]
 
     raw_slice = (
-        "Студент проверяет банковскую выписку каждый месяц. " * 220
+        "Студент проверяет банковскую выписку каждый месяц. " * 900
     ) + "Финальный хвост за границей усечённого среза."
     msgs.extend(
         [
@@ -1052,12 +1052,12 @@ def test_enforce_input_budget_cascade_and_422_limit() -> None:
     assert trimmed_quote_exc.value.status_code == 502
     assert trimmed_quote_exc.value.code == "LLM_INVALID_JSON"
 
-    # 2. Неужимаемый обязательный минимум > 16 000 симв. -> 422 LLM_CONTEXT_TOO_LARGE.
+    # 2. Неужимаемый обязательный минимум > 48 000 симв. -> 422 LLM_CONTEXT_TOO_LARGE.
     huge_req = LLMRequest(
         project_id="p1",
         dialog_id="d1",
         mode="general",
-        user_message="Длинный текст кириллицы " * 800,
+        user_message="Длинный текст кириллицы " * 2200,
     )
     huge_completion = ChatCompletionRequest(
         messages=build_initial_messages(huge_req, nonce="nonce9999"),
@@ -1217,10 +1217,18 @@ def test_live_gigachat_prompt_and_envelope_ratchet() -> None:
     assert "current_artifact" in ra_prompt
     assert "уже сохран" in ra_prompt
     assert "get_materials" in ra_prompt
+    assert "ограниченность выборки" in ra_prompt
+    ra_example = json.loads(ra_prompt.splitlines()[-1])
+    assert "предварительн" in ra_example["reply"].lower()
+    assert "дополнительные интервью" in ra_example["reply"].lower()
+    assert "предварительн" in ra_example["draft"]["patch"]["summary"].lower()
+    assert "дополнительные интервью" in ra_example["draft"]["patch"]["summary"].lower()
 
     canvas_prompt = load_mode_prompt("canvas")
     assert 'artifact_type="canvas"' in canvas_prompt
     assert 'scope="field"' in canvas_prompt
+    assert "обязательно положи его в объект draft" in canvas_prompt
+    assert '"target_field":"problem"' in canvas_prompt
 
     usm_prompt = load_mode_prompt("story_map")
     assert 'artifact_type="story_map"' in usm_prompt
@@ -2867,6 +2875,9 @@ def test_smarter_hint_ladder_prompt_and_consecutive_turns() -> None:
         "ДРУГОЙ предметной области",
         "НЕ повышает уровень помощи",
         "smarter_consecutive_turns: 0",
+        "без дублирования разных вопросов",
+        "без канцелярских шаблонов",
+        "без готовых чисел, процентов, сроков",
     ):
         assert ladder_token in smarter_prompt
 
@@ -2990,3 +3001,43 @@ def test_smarter_hint_ladder_prompt_and_consecutive_turns() -> None:
         assert other_msgs[0] == {"role": "system", "content": sys_prompt}
         assert "smarter_consecutive_turns:" not in other_msgs[-1]["content"]
         assert "smarter_ladder_step:" not in other_msgs[-1]["content"]
+
+
+def test_parser_allows_raw_newline_in_reply_and_general_prompt_defines_ikr() -> None:
+    """Парсер принимает буквальный перевод строки в reply, не ослабляя цитаты и схему."""
+    raw_with_newline = (
+        '{"mode":"general","reply":"ИКР — это Идеальный конечный результат.\n'
+        'SMARTER задаёт измеримую цель.","questions":[],"quick_replies":[],'
+        '"cited_source_ids":[],"evidence_quotes":[],"draft":null}'
+    )
+    envelope = parse_and_validate_envelope(
+        raw_with_newline,
+        requested_mode="general",
+        read_source_codes=set(),
+        current_artifact_data={},
+    )
+    assert "Идеальный конечный результат" in envelope.reply
+    assert "\n" in envelope.reply
+
+    # Проверка цитат и строгая схема остаются без ослаблений.
+    bad_quote = (
+        '{"mode":"research_analysis","reply":"Вывод.","questions":[],"quick_replies":[],'
+        '"cited_source_ids":["M01"],"evidence_quotes":['
+        '{"source_id":"M01","quote":"выдуманная фраза"}],'
+        '"draft":null}'
+    )
+    with pytest.raises(AppError) as exc_info:
+        parse_and_validate_envelope(
+            bad_quote,
+            requested_mode="research_analysis",
+            read_source_codes={"M01"},
+            read_source_slices={"M01": "Студент теряет форму при случайном клике."},
+            current_artifact_data={},
+        )
+    assert exc_info.value.code == "LLM_INVALID_JSON"
+
+    # В general-v2.txt зафиксированы расшифровка ИКР и запрет внутренних кодов/непрочитанных ссылок.
+    general_prompt = load_mode_prompt("general")
+    assert "Идеальный конечный результат" in general_prompt
+    assert "cited_source_ids" in general_prompt
+    assert "research_analysis" in general_prompt

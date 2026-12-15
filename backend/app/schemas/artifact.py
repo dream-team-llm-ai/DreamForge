@@ -339,6 +339,7 @@ class ArtifactOut(BaseModel):
     status: str
     version: int
     data: dict[str, Any]
+    needs_review: bool = False
 
 
 ARTIFACT_SCHEMA_MAP: dict[ArtifactModule, type[BaseModel]] = {

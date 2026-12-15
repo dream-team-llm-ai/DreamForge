@@ -699,6 +699,9 @@ async def _get_sprint_handler(
                     {
                         "action": imp.action,
                         "due_date": imp.due_date,
+                        "status": imp.status,
+                        "outcome_note": imp.outcome_note,
+                        "verified_at": imp.verified_at,
                         "has_owner": imp.owner_user_id is not None,
                     }
                     for imp in rev_items.improvements

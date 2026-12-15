@@ -1,13 +1,18 @@
 import { RussianDateInput } from './RussianDateInput'
 import { errorMessage } from '../api/client'
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
+  IMPROVEMENT_STATUS_LABELS,
+  MAX_IMPROVEMENT_OUTCOME_LENGTH,
   MAX_REVIEW_LINE_LENGTH,
   MAX_REVIEW_LIST_ITEMS,
   MAX_REVIEW_SUMMARY_LENGTH,
   REVIEW_SECTION_LABELS,
   TEAM_REVIEW_KIND_LABELS,
+  collectPreviousRetroPromises,
+  confirmRetroPromise,
   createTeamReviewDraft,
+  type RetroPromiseItem,
   type ReviewStringSectionKey,
 } from '../api/teamReviews'
 import type {
@@ -48,6 +53,8 @@ export function TeamReviews({
   error,
   trainerTargetId,
   onTrainerTarget,
+  focusedReviewId,
+  onClearFocusedReview,
 }: {
   reviews: TeamReviewOut[]
   sprints: SprintDetailOut[]
@@ -57,6 +64,8 @@ export function TeamReviews({
   error?: string
   trainerTargetId?: string | null
   onTrainerTarget?: (id: string | null) => void
+  focusedReviewId?: string | null
+  onClearFocusedReview?: () => void
 }) {
   const [kindFilter, setKindFilter] = useState<TeamReviewKind | 'all'>('all')
   const [sprintScope, setSprintScope] = useState<'active' | 'all'>('all')
@@ -65,9 +74,25 @@ export function TeamReviews({
   const [sectionByReview, setSectionByReview] = useState<Record<string, Partial<Record<ReviewStringSectionKey, string>>>>({})
   const [itemEditDrafts, setItemEditDrafts] = useState<Record<string, string>>({})
   const [improvementByReview, setImprovementByReview] = useState<Record<string, ReviewImprovementItem>>({})
+  const [promiseNotes, setPromiseNotes] = useState<Record<string, string>>({})
+  const [promiseErrors, setPromiseErrors] = useState<Record<string, string>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
   const inFlight = useRef(new Set<string>())
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set())
+
+  useEffect(() => {
+    if (!focusedReviewId) return
+    const target = reviews.find(item => item.id === focusedReviewId)
+    if (!target) return
+    if (kindFilter !== 'all' && target.kind !== kindFilter) {
+      setKindFilter('all')
+    }
+    if (sprintScope === 'active' && activeSprintId && target.sprint_id !== activeSprintId) {
+      setSprintScope('all')
+    }
+    setSelectedId(target.id)
+    onClearFocusedReview?.()
+  }, [focusedReviewId, reviews, kindFilter, sprintScope, activeSprintId, onClearFocusedReview])
 
   const visibleReviews = reviews.filter(review => {
     if (kindFilter !== 'all' && review.kind !== kindFilter) return false
@@ -219,11 +244,51 @@ export function TeamReviews({
             action: action.slice(0, MAX_REVIEW_LINE_LENGTH),
             owner_user_id: improvementDraft.owner_user_id || null,
             due_date: improvementDraft.due_date || null,
+            status: 'open',
+            outcome_note: null,
+            verified_in_review_id: null,
+            verified_at: null,
           },
         ],
       },
     }), false)
     if (saved) setImprovementDraft(prev => prev === improvementDraft ? emptyImprovement : prev)
+  }
+
+  async function handleConfirmPromise(promise: RetroPromiseItem) {
+    if (!currentReview || currentReview.kind !== 'retro') return
+    const key = `${promise.sourceReview.id}:${promise.improvementIndex}`
+    if (inFlight.current.has(promise.sourceReview.id)) return
+    setPromiseErrors(current => ({ ...current, [key]: '' }))
+    inFlight.current.add(promise.sourceReview.id)
+    setPending(new Set(inFlight.current))
+    try {
+      const result = await confirmRetroPromise({
+        sourceReview: promise.sourceReview,
+        improvementIndex: promise.improvementIndex,
+        currentReviewId: currentReview.id,
+        outcomeNote: promiseNotes[key] ?? '',
+        saveReview: next => onChange(next, false),
+      })
+      if (result.ok) {
+        setPromiseNotes(current => {
+          const next = { ...current }
+          delete next[key]
+          return next
+        })
+        setPromiseErrors(current => {
+          if (!current[key]) return current
+          const next = { ...current }
+          delete next[key]
+          return next
+        })
+      } else {
+        setPromiseErrors(current => ({ ...current, [key]: result.message }))
+      }
+    } finally {
+      inFlight.current.delete(promise.sourceReview.id)
+      setPending(new Set(inFlight.current))
+    }
   }
 
   async function handleCommitImprovementAction(index: number, fallback: string) {
@@ -270,6 +335,202 @@ export function TeamReviews({
     : []
 
   const sprintTitleById = new Map(sprints.map(sprint => [sprint.id, sprint.title]))
+  const memberNameById = new Map(members.map(member => [member.user_id, member.name]))
+  const retroPromises = currentReview ? collectPreviousRetroPromises(reviews, currentReview) : []
+  const openPromisesCount = retroPromises.filter(entry => entry.item.status !== 'done').length
+  const verifiedHereCount = retroPromises.length - openPromisesCount
+  const showImprovementsSection = Boolean(
+    currentReview && (
+      showAllSections ||
+      currentReview.kind === 'demo' ||
+      currentReview.kind === 'retro' ||
+      currentReview.items.improvements.length > 0
+    ),
+  )
+
+  const improvementsSection = currentReview && showImprovementsSection ? (
+    <section className="team-reviews-section-box" aria-labelledby="improvements-heading">
+      <header className="team-reviews-section-head">
+        <h3 id="improvements-heading">
+          Улучшения и договорённости ({currentReview.items.improvements.length})
+        </h3>
+      </header>
+
+      {currentReview.items.improvements.length > 0 && (
+        <div className="team-reviews-improvements">
+          {currentReview.items.improvements.map((row, index) => {
+            const impKey = `${currentReview.id}:imp:${index}`
+            const statusKey = row.status === 'done' ? 'done' : 'open'
+            return (
+              <div key={index} className="team-reviews-improvement-card">
+                <div className="team-reviews-improvement-row">
+                  <input
+                    maxLength={MAX_REVIEW_LINE_LENGTH}
+                    className="sprints-input"
+                    aria-label={`Улучшение ${index + 1}`}
+                    value={itemEditDrafts[impKey] ?? row.action}
+                    onChange={event => {
+                      setFormError('')
+                      setItemEditDrafts(prev => ({ ...prev, [impKey]: event.target.value }))
+                    }}
+                    onBlur={() => handleCommitImprovementAction(index, row.action)}
+                    onKeyDown={event => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault()
+                        handleCommitImprovementAction(index, row.action)
+                      } else if (event.key === 'Escape') {
+                        setItemEditDrafts(prev => {
+                          const next = { ...prev }
+                          delete next[impKey]
+                          return next
+                        })
+                        setFormError('')
+                      }
+                    }}
+                  />
+                  <select
+                    className="sprints-select"
+                    aria-label={`Ответственный за улучшение ${index + 1}`}
+                    disabled={busy}
+                    value={row.owner_user_id ?? ''}
+                    onChange={event =>
+                      updateCurrent(review => ({
+                        ...review,
+                        items: {
+                          ...review.items,
+                          improvements: review.items.improvements.map((entry, idx) =>
+                            idx === index
+                              ? { ...entry, owner_user_id: event.target.value || null }
+                              : entry,
+                          ),
+                        },
+                      }))
+                    }
+                  >
+                    <option value="">Без ответственного</option>
+                    {members.map(member => (
+                      <option key={member.user_id} value={member.user_id}>
+                        {member.name}
+                      </option>
+                    ))}
+                  </select>
+                  <RussianDateInput
+                    className="sprints-input"
+                    aria-label={`Срок улучшения ${index + 1}`}
+                    disabled={busy}
+                    value={row.due_date ?? ''}
+                    onChange={value =>
+                      updateCurrent(review => ({
+                        ...review,
+                        items: {
+                          ...review.items,
+                          improvements: review.items.improvements.map((entry, idx) =>
+                            idx === index
+                              ? { ...entry, due_date: value || null }
+                              : entry,
+                          ),
+                        },
+                      }))
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="sprints-remove-btn"
+                    disabled={busy}
+                    aria-label={`Удалить улучшение ${index + 1}`}
+                    onClick={() => {
+                      if (busy || inFlight.current.has(reviewId)) return
+                      shiftIndexedDrafts(`${reviewId}:imp:`, index)
+                      void updateCurrent(review => ({
+                        ...review,
+                        items: {
+                          ...review.items,
+                          improvements: review.items.improvements.filter(
+                            (_, idx) => idx !== index,
+                          ),
+                        },
+                      }))
+                    }}
+                  >
+                    ✕
+                  </button>
+                </div>
+                {(currentReview.kind === 'retro' || row.status === 'done' || row.outcome_note) && (
+                  <div className="team-reviews-improvement-status-row">
+                    <span className={`team-reviews-imp-badge team-reviews-imp-badge--${statusKey}`}>
+                      {IMPROVEMENT_STATUS_LABELS[statusKey]}
+                    </span>
+                    {row.verified_at && (
+                      <small className="team-reviews-imp-verified-date">
+                        Проверено {formatDateRu(row.verified_at)}
+                      </small>
+                    )}
+                    {row.outcome_note && (
+                      <span className="team-reviews-imp-outcome">
+                        Наблюдение об эффекте: {row.outcome_note}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      <form className="team-reviews-improvement-row" onSubmit={handleAddImprovement}>
+        <input
+          maxLength={MAX_REVIEW_LINE_LENGTH}
+          className="sprints-input"
+          aria-label="Новое улучшение"
+          placeholder="Новое действие по улучшению процесса…"
+          value={improvementDraft.action}
+          onChange={event => {
+            setFormError('')
+            setImprovementDraft(prev => ({ ...prev, action: event.target.value }))
+          }}
+        />
+        <select
+          className="sprints-select"
+          aria-label="Ответственный за новое улучшение"
+          value={improvementDraft.owner_user_id ?? ''}
+          onChange={event =>
+            setImprovementDraft(prev => ({
+              ...prev,
+              owner_user_id: event.target.value || null,
+            }))
+          }
+        >
+          <option value="">Без ответственного</option>
+          {members.map(member => (
+            <option key={member.user_id} value={member.user_id}>
+              {member.name}
+            </option>
+          ))}
+        </select>
+        <RussianDateInput
+          className="sprints-input"
+          aria-label="Срок нового улучшения"
+          value={improvementDraft.due_date ?? ''}
+          onChange={value =>
+            setImprovementDraft(prev => ({
+              ...prev,
+              due_date: value || null,
+            }))
+          }
+        />
+        <button
+          type="submit"
+          className="sprints-secondary-btn"
+          aria-label="Добавить улучшение"
+          title="Добавить улучшение"
+          disabled={busy || currentReview.items.improvements.length >= MAX_REVIEW_LIST_ITEMS}
+        >
+          Добавить
+        </button>
+      </form>
+    </section>
+  ) : null
 
   return (
     <div className="team-reviews">
@@ -401,7 +662,7 @@ export function TeamReviews({
             ))}
           </aside>
 
-          <div className="team-reviews-editor">
+          <div id={`search-item-${currentReview.id}`} tabIndex={-1} className="team-reviews-editor">
             <div className="team-reviews-meta-grid">
               <label className="sprints-field">
                 Формат встречи
@@ -461,6 +722,7 @@ export function TeamReviews({
                     updateCurrent(review => ({ ...review, review_date: nextDate }))
                   }}
                 />
+                <small className="team-reviews-date-hint">По умолчанию — локальная дата браузера</small>
               </div>
 
             </div>
@@ -484,6 +746,136 @@ export function TeamReviews({
               <p className="field-error" role="alert">
                 {formError}
               </p>
+            )}
+
+            {currentReview.kind === 'retro' && retroPromises.length > 0 && (
+              <section
+                className={
+                  openPromisesCount === 0
+                    ? 'team-reviews-section-box team-reviews-promises-box team-reviews-promises-box--done'
+                    : 'team-reviews-section-box team-reviews-promises-box'
+                }
+                aria-labelledby="retro-promises-heading"
+              >
+                <header className="team-reviews-promises-head">
+                  <div>
+                    <h3 id="retro-promises-heading">
+                      Обещания прошлых ретроспектив ({retroPromises.length})
+                    </h3>
+                    <p className="team-reviews-promises-subtitle">
+                      Открыто: {openPromisesCount} · Проверено в этом ретро: {verifiedHereCount}
+                    </p>
+                  </div>
+                </header>
+
+                <ul className="team-reviews-promises-list">
+                  {retroPromises.map(promise => {
+                    const key = `${promise.sourceReview.id}:${promise.improvementIndex}`
+                    const isDone = promise.item.status === 'done'
+                    const statusKey = isDone ? 'done' : 'open'
+                    const sourceBusy = pending.has(promise.sourceReview.id)
+                    const noteValue = promiseNotes[key] ?? ''
+                    const promiseError = promiseErrors[key]
+                    const noteInputId = `retro-promise-note-${currentReview.id}-${promise.sourceReview.id}-${promise.improvementIndex}`
+                    const noteHintId = `${noteInputId}-hint`
+                    const noteErrorId = `${noteInputId}-error`
+                    const ownerName = promise.item.owner_user_id
+                      ? (memberNameById.get(promise.item.owner_user_id) ?? 'Бывший участник')
+                      : 'Без ответственного'
+                    const sourceSprint = promise.sourceReview.sprint_id
+                      ? sprintTitleById.get(promise.sourceReview.sprint_id)
+                      : null
+
+                    return (
+                      <li
+                        key={key}
+                        className={
+                          isDone
+                            ? 'team-reviews-promise-card team-reviews-promise-card--done'
+                            : 'team-reviews-promise-card'
+                        }
+                      >
+                        <div className="team-reviews-promise-top">
+                          <span className="team-reviews-promise-source">
+                            Retro от {formatDateRu(promise.sourceReview.review_date)}
+                            {sourceSprint ? ` · ${sourceSprint}` : ''}
+                          </span>
+                          <span className={`team-reviews-imp-badge team-reviews-imp-badge--${statusKey}`}>
+                            {IMPROVEMENT_STATUS_LABELS[statusKey]}
+                          </span>
+                        </div>
+
+                        <p className="team-reviews-promise-action">{promise.item.action}</p>
+
+                        <p className="team-reviews-promise-meta">
+                          <span>Ответственный: {ownerName}</span>
+                          <span>
+                            Срок: {promise.item.due_date ? formatDateRu(promise.item.due_date) : 'Без срока'}
+                          </span>
+                        </p>
+
+                        {isDone ? (
+                          (promise.item.outcome_note || promise.item.verified_at) && (
+                            <div className="team-reviews-promise-outcome">
+                              {promise.item.outcome_note && (
+                                <p className="team-reviews-promise-outcome-note">
+                                  <strong>Наблюдение об эффекте:</strong> {promise.item.outcome_note}
+                                </p>
+                              )}
+                              {promise.item.verified_at && (
+                                <small className="team-reviews-promise-verified-at">
+                                  Проверено {formatDateRu(promise.item.verified_at)}
+                                </small>
+                              )}
+                            </div>
+                          )
+                        ) : (
+                          <div className="team-reviews-promise-form">
+                            <label htmlFor={noteInputId} className="team-reviews-promise-label">
+                              Наблюдение об эффекте
+                            </label>
+                            <textarea
+                              id={noteInputId}
+                              rows={2}
+                              maxLength={MAX_IMPROVEMENT_OUTCOME_LENGTH}
+                              className="sprints-textarea"
+                              disabled={sourceBusy}
+                              aria-describedby={promiseError ? `${noteHintId} ${noteErrorId}` : noteHintId}
+                              placeholder="Например: в 4 из 5 агентных задач был критерий приёмки"
+                              value={noteValue}
+                              onChange={event => {
+                                const val = event.target.value
+                                setPromiseNotes(current => ({ ...current, [key]: val }))
+                                if (promiseErrors[key]) {
+                                  setPromiseErrors(current => ({ ...current, [key]: '' }))
+                                }
+                              }}
+                            />
+                            <div className="team-reviews-promise-actions">
+                              <small id={noteHintId} className="team-reviews-date-hint">
+                                Опишите фактический эффект, чтобы закрыть обещание
+                              </small>
+                              <button
+                                type="button"
+                                className="sprints-primary-btn team-reviews-promise-confirm"
+                                disabled={sourceBusy || !noteValue.trim()}
+                                onClick={() => void handleConfirmPromise(promise)}
+                              >
+                                {sourceBusy ? 'Сохраняем…' : 'Подтвердить выполнение'}
+                              </button>
+                            </div>
+                            {promiseError && (
+                              <p id={noteErrorId} className="field-error" role="alert">
+                                {promiseError}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              </section>
             )}
 
             <div className="team-reviews-sections">
@@ -589,6 +981,8 @@ export function TeamReviews({
               })}
             </div>
 
+            {currentReview.kind === 'retro' && improvementsSection}
+
             <div className="team-reviews-toggle-wrap">
               <button
                 type="button"
@@ -602,172 +996,7 @@ export function TeamReviews({
               </button>
             </div>
 
-            {(showAllSections ||
-              currentReview.kind === 'demo' ||
-              currentReview.kind === 'retro' ||
-              currentReview.items.improvements.length > 0) && (
-              <section className="team-reviews-section-box" aria-labelledby="improvements-heading">
-                <header className="team-reviews-section-head">
-                  <h3 id="improvements-heading">
-                    Улучшения и договорённости ({currentReview.items.improvements.length})
-                  </h3>
-                </header>
-
-                {currentReview.items.improvements.length > 0 && (
-                  <div className="team-reviews-improvements">
-                    {currentReview.items.improvements.map((row, index) => {
-                      const impKey = `${currentReview.id}:imp:${index}`
-                      return (
-                        <div key={index} className="team-reviews-improvement-row">
-                          <input
-                            maxLength={MAX_REVIEW_LINE_LENGTH}
-                            className="sprints-input"
-                            aria-label={`Улучшение ${index + 1}`}
-                            value={itemEditDrafts[impKey] ?? row.action}
-                            onChange={event => {
-                              setFormError('')
-                              setItemEditDrafts(prev => ({ ...prev, [impKey]: event.target.value }))
-                            }}
-                            onBlur={() => handleCommitImprovementAction(index, row.action)}
-                            onKeyDown={event => {
-                              if (event.key === 'Enter') {
-                                event.preventDefault()
-                                handleCommitImprovementAction(index, row.action)
-                              } else if (event.key === 'Escape') {
-                                setItemEditDrafts(prev => {
-                                  const next = { ...prev }
-                                  delete next[impKey]
-                                  return next
-                                })
-                                setFormError('')
-                              }
-                            }}
-                          />
-                          <select
-                            className="sprints-select"
-                            aria-label={`Ответственный за улучшение ${index + 1}`}
-                            disabled={busy}
-                  value={row.owner_user_id ?? ''}
-                            onChange={event =>
-                              updateCurrent(review => ({
-                                ...review,
-                                items: {
-                                  ...review.items,
-                                  improvements: review.items.improvements.map((entry, idx) =>
-                                    idx === index
-                                      ? { ...entry, owner_user_id: event.target.value || null }
-                                      : entry,
-                                  ),
-                                },
-                              }))
-                            }
-                          >
-                            <option value="">Без ответственного</option>
-                            {members.map(member => (
-                              <option key={member.user_id} value={member.user_id}>
-                                {member.name}
-                              </option>
-                            ))}
-                          </select>
-                          <RussianDateInput
-                            className="sprints-input"
-                            aria-label={`Срок улучшения ${index + 1}`}
-                            disabled={busy}
-                  value={row.due_date ?? ''}
-                            onChange={value =>
-                              updateCurrent(review => ({
-                                ...review,
-                                items: {
-                                  ...review.items,
-                                  improvements: review.items.improvements.map((entry, idx) =>
-                                    idx === index
-                                      ? { ...entry, due_date: value || null }
-                                      : entry,
-                                  ),
-                                },
-                              }))
-                            }
-                          />
-                          <button
-                            type="button"
-                            className="sprints-remove-btn"
-                            disabled={busy}
-                            aria-label={`Удалить улучшение ${index + 1}`}
-                            onClick={() => {
-                              if (busy || inFlight.current.has(reviewId)) return
-                              shiftIndexedDrafts(`${reviewId}:imp:`, index)
-                              void updateCurrent(review => ({
-                                ...review,
-                                items: {
-                                  ...review.items,
-                                  improvements: review.items.improvements.filter(
-                                    (_, idx) => idx !== index,
-                                  ),
-                                },
-                              }))
-                            }}
-                          >
-                            ✕
-                          </button>
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
-
-                <form className="team-reviews-improvement-row" onSubmit={handleAddImprovement}>
-                  <input
-                    maxLength={MAX_REVIEW_LINE_LENGTH}
-                    className="sprints-input"
-                    aria-label="Новое улучшение"
-                    placeholder="Новое действие по улучшению процесса…"
-                    value={improvementDraft.action}
-                    onChange={event => {
-                      setFormError('')
-                      setImprovementDraft(prev => ({ ...prev, action: event.target.value }))
-                    }}
-                  />
-                  <select
-                    className="sprints-select"
-                    aria-label="Ответственный за новое улучшение"
-                    value={improvementDraft.owner_user_id ?? ''}
-                    onChange={event =>
-                      setImprovementDraft(prev => ({
-                        ...prev,
-                        owner_user_id: event.target.value || null,
-                      }))
-                    }
-                  >
-                    <option value="">Без ответственного</option>
-                    {members.map(member => (
-                      <option key={member.user_id} value={member.user_id}>
-                        {member.name}
-                      </option>
-                    ))}
-                  </select>
-                  <RussianDateInput
-                    className="sprints-input"
-                    aria-label="Срок нового улучшения"
-                    value={improvementDraft.due_date ?? ''}
-                    onChange={value =>
-                      setImprovementDraft(prev => ({
-                        ...prev,
-                        due_date: value || null,
-                      }))
-                    }
-                  />
-                  <button
-                    type="submit"
-                    className="sprints-secondary-btn"
-                    aria-label="Добавить улучшение"
-                    title="Добавить улучшение"
-                    disabled={busy || currentReview.items.improvements.length >= MAX_REVIEW_LIST_ITEMS}
-                  >
-                    Добавить
-                  </button>
-                </form>
-              </section>
-            )}
+            {currentReview.kind !== 'retro' && improvementsSection}
             {onTrainerTarget && (
               <div className="team-reviews-ai-box">
                 <label className="sprints-field">

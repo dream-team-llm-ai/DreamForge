@@ -148,6 +148,7 @@ async def test_artifacts_put_conflict_and_parallel_module_dialog(client: AsyncCl
         "status": "not_started",
         "version": 0,
         "data": {},
+        "needs_review": False,
     }
 
     put_ok = await client.put(

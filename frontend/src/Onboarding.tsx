@@ -33,6 +33,7 @@ const steps = [
 export function Onboarding({
   profile,
   project,
+  initialStep = 0,
   onBack,
   onComplete,
   onProjects,
@@ -43,6 +44,7 @@ export function Onboarding({
 }: {
   profile: Profile
   project: ProjectOut
+  initialStep?: 0 | 1 | 2
   onBack: () => void
   onComplete: (project: ProjectOut) => void
   onProjects?: () => void
@@ -51,7 +53,7 @@ export function Onboarding({
   onAccountDeleted?: () => void
   onUnauthorized?: () => void
 }) {
-  const [stepIndex, setStepIndex] = useState<0 | 1 | 2>(0)
+  const [stepIndex, setStepIndex] = useState<0 | 1 | 2>(initialStep)
   const [answers, setAnswers] = useState<OnboardingOut>(() => ({
     idea_summary: project.onboarding.idea_summary || project.description.slice(0, 2000),
     needs_idea_help: project.onboarding.needs_idea_help,
@@ -124,7 +126,7 @@ export function Onboarding({
       <main className="onboarding-main" id="main-content" tabIndex={-1}>
         <div className="onboarding-layout">
           <div className="onboarding-progress" aria-label="Прогресс онбординга">
-            <p aria-live="polite">Шаг {stepIndex + 1} из {steps.length}</p>
+            <p className="onboarding-step-pill" aria-live="polite">Шаг {stepIndex + 1} из {steps.length}</p>
             <ol>
               {steps.map(({ label }, index) => (
                 <li
@@ -132,7 +134,7 @@ export function Onboarding({
                   aria-current={index === stepIndex ? 'step' : undefined}
                   className={index <= stepIndex ? 'onboarding-step-reached' : undefined}
                 >
-                  {label}
+                  {index + 1}. {label}
                 </li>
               ))}
             </ol>
@@ -141,12 +143,15 @@ export function Onboarding({
             <h1 id="onboarding-title">{step.title}</h1>
             <p className="onboarding-description" id="onboarding-description">{step.description}</p>
             {stepIndex === 0 && <p className="onboarding-description">После трёх коротких шагов откроется рабочая область проекта.</p>}
-            {stepIndex === 2 && <p className="onboarding-description">После завершения откроется рабочая область проекта.</p>}
             <div className={stepIndex === 0 && answers.needs_idea_help ? 'onboarding-fields onboarding-idea-optional' : 'onboarding-fields'}>
               <textarea
                 id="onboarding-answer"
                 aria-labelledby="onboarding-title"
-                aria-describedby={ideaError ? 'onboarding-description onboarding-error' : 'onboarding-description'}
+                aria-describedby={[
+                  'onboarding-description',
+                  stepIndex === 1 ? 'onboarding-team-note' : undefined,
+                  ideaError ? 'onboarding-error' : undefined,
+                ].filter(Boolean).join(' ')}
                 aria-invalid={ideaError}
                 disabled={saving}
                 maxLength={[2000, 500, 1000][stepIndex]}
@@ -159,6 +164,12 @@ export function Onboarding({
                   setAnswers(current => ({ ...current, [step.field]: value }))
                 }}
               />
+              {stepIndex === 1 && (
+                <p className="onboarding-team-note" id="onboarding-team-note" role="note">
+                  Текст о составе команды помогает ИИ-тренеру учитывать ваши роли, но сам по себе не добавляет участников в проект.
+                  Пригласить коллег можно сразу после создания проекта в разделе «Команда проекта» → «Участники».
+                </p>
+              )}
               {stepIndex === 0 && (
                 <label className="onboarding-checkbox">
                   <input
@@ -186,14 +197,33 @@ export function Onboarding({
                 </p>
               )}
             </div>
-            {stepIndex === 2 && answers.needs_idea_help && (
+            {stepIndex === 2 && (
               <section className="onboarding-finish-card" aria-label="Следующий шаг после онбординга">
-                <span className="onboarding-finish-badge">Главный шаг на старте</span>
-                <h2>Разобрать идею с ИИ-тренером</h2>
-                <p>
-                  Мы откроем рабочую область с подсказкой для первого диалога и подбора продуктовой идеи.
-                  Раздел «Обзор проекта» также остаётся доступным напрямую в панели проекта.
-                </p>
+                {answers.needs_idea_help ? (
+                  <>
+                    <h2>Следующий шаг: разбор идеи с ИИ-тренером</h2>
+                    <p>
+                      Вы отметили, что нужна помощь с поиском идеи — поэтому сначала откроется диалог с ИИ-тренером,
+                      где можно сформулировать проблему и ценность продукта.
+                    </p>
+                    <p className="onboarding-finish-nav">
+                      Вернуться на «Обзор проекта» можно в любой момент через пункт «Обзор проекта» в левой панели навигации —
+                      там виден весь маршрут, команда и прогресс по этапам.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <h2>Следующий шаг: старт в ИИ-тренере</h2>
+                    <p>
+                      Сразу после настройки откроется ИИ-тренер с контекстом вашей идеи, команды и опыта —
+                      так проще проверить формулировку и перейти к первому этапу ИКР.
+                    </p>
+                    <p className="onboarding-finish-nav">
+                      Вернуться на «Обзор проекта» можно в любой момент через пункт «Обзор проекта» в левой панели навигации —
+                      оттуда открываются все этапы маршрута и участники.
+                    </p>
+                  </>
+                )}
               </section>
             )}
             <div className="onboarding-actions">

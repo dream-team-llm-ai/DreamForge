@@ -136,6 +136,11 @@ export interface OverviewPhaseOut {
   modules: OverviewModuleOut[]
 }
 
+export interface BacklogCycleTimeOut {
+  median_hours: number | null
+  sample_size: number
+}
+
 export interface ProjectOverviewOut {
   project_id: string
   title: string
@@ -144,6 +149,49 @@ export interface ProjectOverviewOut {
   current_stage: string | null
   project_status: ProjectStatus
   phases: OverviewPhaseOut[]
+  cycle_time?: BacklogCycleTimeOut
+}
+
+export type RecapActionKind = 'backlog' | 'retro_improvement'
+export type RecapTargetTool = 'backlog' | 'team_reviews'
+
+export interface RecapDecisionOut {
+  module: string
+  version: number
+  author_user_id: string
+  author_name: string | null
+  source: string
+  summary: string | null
+  rationale: string | null
+  cited_source_ids: string[]
+  created_at: string
+}
+
+export interface RecapActionItemOut {
+  kind: RecapActionKind
+  id: string
+  title: string
+  target_tool: RecapTargetTool
+  status: string
+  priority: string | null
+  due_date: string | null
+  review_id: string | null
+}
+
+export interface RecapFirstStepOut {
+  target_tool: RecapTargetTool
+  item_kind: RecapActionKind
+  item_id: string
+  item_title: string
+  label: string
+}
+
+export interface ProjectRecapOut {
+  project_id: string
+  has_personal_updates: boolean
+  recent_team_decisions: RecapDecisionOut[]
+  my_action_items: RecapActionItemOut[]
+  first_step: RecapFirstStepOut | null
 }
 
 // --- Members (5–7 человек) ---
@@ -377,6 +425,7 @@ export interface ArtifactOut<M extends ArtifactModule = ArtifactModule> {
   status: OverviewModuleStatus | (string & {})
   version: number
   data: ArtifactDataMap[M] | Record<string, never>
+  needs_review?: boolean
 }
 
 export type ArtifactVersionSource = 'manual' | 'ai_draft' | 'restore' | (string & {})
@@ -454,6 +503,7 @@ export interface BacklogItemCreate {
   estimate_hours?: number | null
   story_points?: number | null
   acceptance_criteria?: string[]
+  result_url?: string | null
 }
 
 export interface BacklogItemUpdate {
@@ -469,6 +519,7 @@ export interface BacklogItemUpdate {
   estimate_hours?: number | null
   story_points?: number | null
   acceptance_criteria?: string[]
+  result_url?: string | null
 }
 
 export interface BacklogReorderRequest {
@@ -491,6 +542,9 @@ export interface BacklogItemOut {
   estimate_hours: number | null
   story_points: number | null
   acceptance_criteria: string[]
+  result_url?: string | null
+  started_at?: string | null
+  completed_at?: string | null
   position: number
   version: number
   created_at: string
@@ -500,6 +554,7 @@ export interface BacklogItemOut {
 export interface BacklogListResponse {
   backlog_version: number
   items: BacklogItemOut[]
+  cycle_time?: BacklogCycleTimeOut
 }
 
 export interface AgentBriefOut {
@@ -509,6 +564,7 @@ export interface AgentBriefOut {
   brief_markdown: string
   acceptance_criteria: string[]
   context_summary: string
+  result_url?: string | null
 }
 
 export interface BacklogDraftItem {
@@ -648,11 +704,16 @@ export interface SprintDraftPatch {
 // --- Team Reviews (Daily / Demo / Retro) ---
 
 export type TeamReviewKind = 'daily' | 'demo' | 'retro'
+export type ImprovementStatus = 'open' | 'done'
 
 export interface ReviewImprovementItem {
   action: string
   owner_user_id?: string | null
   due_date?: string | null
+  status?: ImprovementStatus
+  outcome_note?: string | null
+  verified_in_review_id?: string | null
+  verified_at?: string | null
 }
 
 export interface TeamReviewItemsData {

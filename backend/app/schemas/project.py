@@ -9,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema, field_validat
 
 OverviewModuleStatus = Literal["not_started", "in_progress", "done"]
 ProjectStatus = Literal["not_started", "in_progress", "completed"]
+RecapActionKind = Literal["backlog", "retro_improvement"]
+RecapTargetTool = Literal["backlog", "team_reviews"]
 
 ARTIFACT_REVIEW_CHAIN: Final[tuple[str, ...]] = (
     "ikr",
@@ -246,6 +248,13 @@ class OverviewPhaseOut(BaseModel):
     modules: list[OverviewModuleOut]
 
 
+class BacklogCycleTimeOut(BaseModel):
+    """Серверная медиана времени выполнения задач бэклога in_progress -> done."""
+
+    median_hours: float | None = None
+    sample_size: int = Field(default=0, ge=0)
+
+
 class ProjectOverviewOut(BaseModel):
     """Вычисляемый обзор проекта с тремя фазами, статусом и рекомендованным шагом."""
 
@@ -256,6 +265,56 @@ class ProjectOverviewOut(BaseModel):
     current_stage: str | None = None
     project_status: ProjectStatus = "not_started"
     phases: list[OverviewPhaseOut]
+    cycle_time: BacklogCycleTimeOut = Field(
+        default_factory=lambda: BacklogCycleTimeOut(median_hours=None, sample_size=0)
+    )
+
+
+class RecapDecisionOut(BaseModel):
+    """Подтверждённое решение коллеги по артефакту для персонального recap."""
+
+    module: str
+    version: int
+    author_user_id: str
+    author_name: str | None = None
+    source: str
+    summary: str | None = None
+    rationale: str | None = None
+    cited_source_ids: list[str] = Field(default_factory=list)
+    created_at: datetime
+
+
+class RecapActionItemOut(BaseModel):
+    """Активная задача бэклога или открытое улучшение ретро для текущего участника."""
+
+    kind: RecapActionKind
+    id: str
+    title: str
+    target_tool: RecapTargetTool
+    status: str
+    priority: str | None = None
+    due_date: str | None = None
+    review_id: str | None = None
+
+
+class RecapFirstStepOut(BaseModel):
+    """Конкретный первый шаг для персонального блока «Что изменилось для меня»."""
+
+    target_tool: RecapTargetTool
+    item_kind: RecapActionKind
+    item_id: str
+    item_title: str
+    label: str
+
+
+class ProjectRecapOut(BaseModel):
+    """Персональная сводка «Что изменилось для меня» без истории визитов и LLM."""
+
+    project_id: str
+    has_personal_updates: bool
+    recent_team_decisions: list[RecapDecisionOut] = Field(default_factory=list)
+    my_action_items: list[RecapActionItemOut] = Field(default_factory=list)
+    first_step: RecapFirstStepOut | None = None
 
 
 def build_project_overview(
@@ -266,6 +325,7 @@ def build_project_overview(
     onboarding_json: Mapping[str, Any],
     snapshots: Sequence[ArtifactSnapshot],
     extra_statuses: Mapping[str, OverviewModuleStatus] | None = None,
+    cycle_time: BacklogCycleTimeOut | None = None,
 ) -> ProjectOverviewOut:
     """Собирает 3 фазы (2+3+2=7), needs_review, current_stage и project_status."""
     statuses: dict[str, OverviewModuleStatus] = {
@@ -394,4 +454,5 @@ def build_project_overview(
         current_stage=current_stage,
         project_status=project_status,
         phases=phases,
+        cycle_time=cycle_time or BacklogCycleTimeOut(median_hours=None, sample_size=0),
     )

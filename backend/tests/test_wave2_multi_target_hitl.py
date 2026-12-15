@@ -11,7 +11,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 from app.config import Settings
-from app.core.errors import ErrorResponse
+from app.core.errors import AppError, ErrorResponse
 from app.llm.base import (
     BeforePhysicalSendHook,
     ChatCompletionRequest,
@@ -19,6 +19,7 @@ from app.llm.base import (
     ChatTransport,
     OnCompletionsHttpHook,
 )
+from app.llm.parser import parse_and_validate_envelope
 from app.main import create_app
 from app.storage.database import begin_immediate
 from app.storage.models import (
@@ -982,3 +983,592 @@ def test_partial_update_openapi_schemas_exclude_null_for_non_null_fields(tmp_pat
     assert schemas["TeamReviewUpdate"]["properties"]["items"] == {
         "$ref": "#/components/schemas/TeamReviewItemsData"
     }
+
+
+async def test_team_review_draft_rejects_verified_in_review_id_in_parser_and_apply(
+    tmp_path: Path,
+) -> None:
+    """Проверяет запрет verified_in_review_id в ИИ-черновике и изоляцию при apply."""
+    raw_ai = json.dumps(
+        {
+            "mode": "team_review",
+            "reply": "Зафиксировал итоги ретро.",
+            "questions": [],
+            "quick_replies": [],
+            "cited_source_ids": [],
+            "evidence_quotes": [],
+            "draft": {
+                "artifact_type": "team_review",
+                "target_kind": "team_review",
+                "target_id": None,
+                "scope": "full",
+                "summary": "Ретро",
+                "patch": {
+                    "kind": "retro",
+                    "summary": "Итоги",
+                    "items": {
+                        "improvements": [
+                            {
+                                "action": "Проверить критерии",
+                                "status": "done",
+                                "verified_in_review_id": "foreign-review-1",
+                            }
+                        ]
+                    },
+                },
+            },
+        }
+    )
+    try:
+        parse_and_validate_envelope(raw_ai, "team_review", set(), {})
+    except AppError as exc:
+        assert exc.status_code == 502
+        assert exc.code == "LLM_INVALID_JSON"
+        assert exc.details["reason"] == "disallowed_verified_in_review_id"
+    else:
+        raise AssertionError("Ожидался отказ парсера для verified_in_review_id")
+
+    cfg = _make_settings(tmp_path)
+    app = create_app(settings=cfg)
+    async with app.router.lifespan_context(app):
+        asgi = ASGITransport(app=app)
+        async with AsyncClient(transport=asgi, base_url="http://test") as client:
+            token, _owner_id, pid, did = await _setup_owner_project_and_dialog(
+                client, email="draft-iso-owner@example.com", module_type=None
+            )
+            hdrs = {"Authorization": f"Bearer {token}"}
+
+            other_token, _other_id, other_pid, _other_did = await _setup_owner_project_and_dialog(
+                client, email="draft-iso-other@example.com", module_type=None
+            )
+            foreign_rev = await client.post(
+                f"/api/v1/projects/{other_pid}/team-reviews",
+                headers={"Authorization": f"Bearer {other_token}"},
+                json={"kind": "retro", "summary": "Чужое ретро"},
+            )
+            assert foreign_rev.status_code == 201, foreign_rev.text
+            foreign_review_id = foreign_rev.json()["id"]
+
+            await _insert_pending_draft(
+                app.state.session_factory,
+                draft_id="d-rev-foreign-ver",
+                project_id=pid,
+                dialog_id=did,
+                mode="team_review",
+                artifact_type="team_review",
+                target_kind="team_review",
+                target_id=None,
+                base_revisions={"team_review": 0},
+                patch={
+                    "kind": "retro",
+                    "summary": "Попытка ссылки на чужое ретро",
+                    "items": {
+                        "improvements": [
+                            {
+                                "action": "Обещание",
+                                "status": "done",
+                                "verified_in_review_id": foreign_review_id,
+                            }
+                        ]
+                    },
+                },
+            )
+            apply_resp = await client.post(
+                f"/api/v1/projects/{pid}/drafts/d-rev-foreign-ver/apply",
+                headers=hdrs,
+            )
+            assert apply_resp.status_code == 409
+            assert ErrorResponse.model_validate(apply_resp.json()).error.code == "DRAFT_STALE"
+
+
+async def test_team_review_apply_preserves_extended_improvement_fields_and_0_pii_context(
+    tmp_path: Path,
+) -> None:
+    """AI-патч team_review совместим с ReviewImprovementItem и не затирает поля."""
+    from app.agent.tools import ToolContext, create_step12_tool_registry
+    from app.llm.prompts import load_mode_prompt
+
+    # 1. Промпт запрещает копировать has_owner и подставлять user_id / verified_in_review_id.
+    prompt_text = load_mode_prompt("team_review")
+    assert "has_owner" in prompt_text
+    assert "verified_in_review_id" in prompt_text
+
+    # 2. Валидация daily/demo/retro с расширенными полями и 0 PII контекстом.
+    captured_contexts: list[str] = []
+
+    def _scripted_handler(request: ChatCompletionRequest, call_idx: int) -> ChatCompletionResponse:
+        user_ctx = request.messages[-1]["content"]
+        captured_contexts.append(user_ctx)
+        if call_idx == 1:
+            # Создаём daily без ошибок extra="forbid".
+            patch = {
+                "kind": "daily",
+                "summary": "Синк команды",
+                "items": {
+                    "completed": ["Сделали API"],
+                    "planned": ["Покрыть тестами"],
+                    "improvements": [
+                        {
+                            "action": "Проверять лимит токенов",
+                            "owner_user_id": None,
+                            "status": "open",
+                        }
+                    ],
+                },
+            }
+        else:
+            # Обновляем retro через AI без передачи owner_user_id / verified_in_review_id.
+            patch = {
+                "kind": "retro",
+                "summary": "Обновлённое ретро после проверки обещания",
+                "items": {
+                    "completed": ["Выпустили билд"],
+                    "improvements": [
+                        {
+                            "action": "Внедрить чеклист PR",
+                            "owner_user_id": None,
+                            "due_date": "2026-12-20",
+                        },
+                        {
+                            "action": "Добавить дымовую проверку перед продом",
+                            "owner_user_id": None,
+                            "status": "done",
+                            "outcome_note": "Прогон выполнен на стенде",
+                            "verified_at": "2026-12-14",
+                        },
+                    ],
+                },
+            }
+        return ChatCompletionResponse(
+            finish_reason="stop",
+            model_id="scripted-tr",
+            text=json.dumps(
+                {
+                    "mode": "team_review",
+                    "reply": "Подготовил черновик встречи команды.",
+                    "questions": [],
+                    "quick_replies": [],
+                    "cited_source_ids": [],
+                    "evidence_quotes": [],
+                    "draft": {
+                        "artifact_type": "team_review",
+                        "target_kind": "team_review",
+                        "target_id": None,
+                        "scope": "full",
+                        "summary": "Обновление встречи команды",
+                        "patch": patch,
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        )
+
+    transport = _ScriptedTransport(_scripted_handler)
+    app = create_app(settings=_make_settings(tmp_path), llm_provider=transport)
+    async with app.router.lifespan_context(app):
+        asgi = ASGITransport(app=app)
+        async with AsyncClient(transport=asgi, base_url="http://test") as client:
+            token, owner_id, pid, did = await _setup_owner_project_and_dialog(
+                client, email="tr-compat@example.com", module_type=None
+            )
+            hdrs = {"Authorization": f"Bearer {token}"}
+            member_id = await _add_member(client, hdrs, pid, "tr-member@example.com")
+
+            # Создаём две встречи: ретро 2 (verified_in_review_id) и ретро 1 с полями.
+            rev2_resp = await client.post(
+                f"/api/v1/projects/{pid}/team-reviews",
+                headers=hdrs,
+                json={"kind": "retro", "summary": "Ретро 2"},
+            )
+            assert rev2_resp.status_code == 201
+            rev2_id = rev2_resp.json()["id"]
+
+            rev1_resp = await client.post(
+                f"/api/v1/projects/{pid}/team-reviews",
+                headers=hdrs,
+                json={
+                    "kind": "retro",
+                    "summary": "Ретро 1",
+                    "items": {
+                        "improvements": [
+                            {
+                                "action": "  внедрить чеклист PR  ",
+                                "owner_user_id": member_id,
+                                "due_date": "2026-12-20",
+                                "status": "done",
+                                "outcome_note": "4 из 5 задач с критериями",
+                                "verified_in_review_id": rev2_id,
+                                "verified_at": "2026-12-13",
+                            }
+                        ]
+                    },
+                },
+            )
+            assert rev1_resp.status_code == 201, rev1_resp.text
+            rev1_id = rev1_resp.json()["id"]
+
+            # Проверка контекста get_sprint tool: отдает status/outcome_note/verified_at и 0 PII.
+            registry = create_step12_tool_registry()
+            sp_create = await client.post(
+                f"/api/v1/projects/{pid}/sprints",
+                headers=hdrs,
+                json={"title": "Спринт R", "capacity_unit": "hours", "capacity_limit": 8.0},
+            )
+            assert sp_create.status_code == 201
+            ctx = ToolContext(
+                session_factory=app.state.session_factory,
+                project_id=pid,
+                owner_id=owner_id,
+                turn_nonce="nonce-tr-0pii",
+            )
+            sp_tool_res = await registry.dispatch("get_sprint", {}, ctx)
+            assert sp_tool_res.status == "ok"
+            assert "4 из 5 задач с критериями" in sp_tool_res.content_json
+            assert "2026-12-13" in sp_tool_res.content_json
+            assert member_id not in sp_tool_res.content_json
+            assert "verified_in_review_id" not in sp_tool_res.content_json
+
+            # Ход 1: создание daily через ИИ-черновик и Apply.
+            t1 = await client.post(
+                f"/api/v1/projects/{pid}/dialogs/{did}/messages",
+                headers=hdrs,
+                json={
+                    "client_message_id": "cm-tr-daily",
+                    "content": "Зафиксируй итоги дейли",
+                    "mode": "team_review",
+                },
+            )
+            assert t1.status_code == 200, t1.text
+            d1_id = t1.json()["assistant_message"]["draft"]["id"]
+            ap1 = await client.post(f"/api/v1/projects/{pid}/drafts/{d1_id}/apply", headers=hdrs)
+            assert ap1.status_code == 200, ap1.text
+            assert ap1.json()["updated_data"]["kind"] == "daily"
+
+            # Ход 2: обновление rev1 через AI-черновик (с target_id=rev1_id) и Apply.
+            t2 = await client.post(
+                f"/api/v1/projects/{pid}/dialogs/{did}/messages",
+                headers=hdrs,
+                json={
+                    "client_message_id": "cm-tr-retro-upd",
+                    "content": "Обнови ретро 1",
+                    "mode": "team_review",
+                    "target_id": rev1_id,
+                },
+            )
+            assert t2.status_code == 200, t2.text
+            assert "4 из 5 задач с критериями" in captured_contexts[1]
+            assert member_id not in captured_contexts[1]
+            assert rev2_id not in captured_contexts[1]
+
+            d2_id = t2.json()["assistant_message"]["draft"]["id"]
+            ap2 = await client.post(f"/api/v1/projects/{pid}/drafts/{d2_id}/apply", headers=hdrs)
+            assert ap2.status_code == 200, ap2.text
+            improvements = ap2.json()["updated_data"]["items"]["improvements"]
+            assert len(improvements) == 2
+            assert improvements[0] == {
+                "action": "Внедрить чеклист PR",
+                "owner_user_id": member_id,
+                "due_date": "2026-12-20",
+                "status": "done",
+                "outcome_note": "4 из 5 задач с критериями",
+                "verified_in_review_id": rev2_id,
+                "verified_at": "2026-12-13",
+            }
+            assert improvements[1]["status"] == "done"
+            assert improvements[1]["outcome_note"] == "Прогон выполнен на стенде"
+            assert improvements[1]["verified_at"] == "2026-12-14"
+
+
+async def test_all_10_modes_end_to_end_draft_and_apply(tmp_path: Path) -> None:
+    """Все 10 режимов тренера: general без draft, остальные 9 с валидным draft и Apply 200."""
+    app = create_app(settings=_make_settings(tmp_path, llm_provider="mock"))
+    async with app.router.lifespan_context(app):
+        asgi = ASGITransport(app=app)
+        async with AsyncClient(transport=asgi, base_url="http://test") as client:
+            token, _owner_id, pid, did = await _setup_owner_project_and_dialog(
+                client, email="all-10-modes@example.com", module_type=None
+            )
+            hdrs = {"Authorization": f"Bearer {token}"}
+
+            mat = await client.post(
+                f"/api/v1/projects/{pid}/materials",
+                headers=hdrs,
+                json={
+                    "title": "Интервью студента",
+                    "kind": "interview",
+                    "status": "conducted",
+                    "content": (
+                        "Студент тратит 10 минут на сверку подписок в выписке и пропускает "
+                        "списание 299 рублей."
+                    ),
+                },
+            )
+            assert mat.status_code == 201
+            mat_code = mat.json()["code"]
+            assert mat_code == "R01"
+
+            bl = await client.post(
+                f"/api/v1/projects/{pid}/backlog",
+                headers=hdrs,
+                json={"title": "Парсер банковской выписки", "estimate_hours": 4.0},
+            )
+            assert bl.status_code == 201
+
+            # 1. general -> всегда draft: None
+            gen = await client.post(
+                f"/api/v1/projects/{pid}/dialogs/{did}/messages",
+                headers=hdrs,
+                json={
+                    "client_message_id": "cm-10m-general",
+                    "content": "С чего начать проект?",
+                    "mode": "general",
+                },
+            )
+            assert gen.status_code == 200, gen.text
+            assert gen.json()["assistant_message"]["draft"] is None
+
+            # 2–10. Остальные 9 режимов формируют валидный draft и применяются (Apply -> 200).
+            mode_requests: list[dict[str, Any]] = [
+                {
+                    "mode": "ikr",
+                    "active_field": "level_1_self_service",
+                    "content": "Сформулируй 1-й уровень ИКР",
+                },
+                {
+                    "mode": "research_plan",
+                    "active_field": "hypotheses",
+                    "content": f"Уточни гипотезу по материалу {mat_code}",
+                    "material_ids": [mat_code],
+                },
+                {
+                    "mode": "research_analysis",
+                    "content": f"Проанализируй материал {mat_code} и сформируй выводы",
+                    "material_ids": [mat_code],
+                },
+                {
+                    "mode": "smarter",
+                    "active_field": "measurable",
+                    "content": (
+                        "Доля студентов, нашедших лишние подписки за 2 минуты, не менее 85% "
+                        "на 15 выписках"
+                    ),
+                },
+                {
+                    "mode": "canvas",
+                    "active_field": "problem",
+                    "content": "Добавь проблему в блок problem",
+                },
+                {
+                    "mode": "story_map",
+                    "active_field": "roles",
+                    "content": "Добавь роль студента и задачу импорта выписки в Story Map",
+                },
+                {
+                    "mode": "backlog",
+                    "content": (
+                        "Добавь в бэклог задачу «Уведомление о продлении» с executor='agent'"
+                    ),
+                },
+                {
+                    "mode": "sprint",
+                    "content": "Спланируй спринт на 8 часов с резервом 2 часа (лимит 6 ч)",
+                },
+                {
+                    "mode": "team_review",
+                    "content": (
+                        "Зафиксируй итоги ретро (retro): выполнили парсер, блокер — долгий тест, "
+                        "улучшение — добавить чеклист PR до 2026-12-20."
+                    ),
+                },
+            ]
+            for idx, req_spec in enumerate(mode_requests, start=1):
+                turn_resp = await client.post(
+                    f"/api/v1/projects/{pid}/dialogs/{did}/messages",
+                    headers=hdrs,
+                    json={"client_message_id": f"cm-10m-{idx}", **req_spec},
+                )
+                assert turn_resp.status_code == 200, (req_spec["mode"], turn_resp.text)
+                draft = turn_resp.json()["assistant_message"]["draft"]
+                assert draft is not None, req_spec["mode"]
+                assert draft["artifact_type"] == req_spec["mode"]
+                apply_resp = await client.post(
+                    f"/api/v1/projects/{pid}/drafts/{draft['id']}/apply",
+                    headers=hdrs,
+                )
+                assert apply_resp.status_code == 200, (req_spec["mode"], apply_resp.text)
+                assert apply_resp.json()["draft_status"] == "applied"
+
+
+async def test_backlog_apply_preserves_result_url_and_cycle_timestamps_and_stale_details(
+    tmp_path: Path,
+) -> None:
+    """Apply бэклога сохраняет result_url/started_at/completed_at; 409 DRAFT_STALE имеет details."""
+    from datetime import UTC, datetime
+
+    from app.storage.database import begin_immediate
+    from app.storage.models import BacklogItem
+
+    app = create_app(settings=_make_settings(tmp_path))
+    async with app.router.lifespan_context(app):
+        asgi = ASGITransport(app=app)
+        async with AsyncClient(transport=asgi, base_url="http://test") as client:
+            token, _owner_id, pid, did = await _setup_owner_project_and_dialog(
+                client, email="draft-stale-details@example.com", module_type=None
+            )
+            hdrs = {"Authorization": f"Bearer {token}"}
+
+            # 1. Создаём задачу в in_progress с result_url.
+            created = await client.post(
+                f"/api/v1/projects/{pid}/backlog",
+                headers=hdrs,
+                json={
+                    "title": "Интеграция оплаты",
+                    "status": "in_progress",
+                    "result_url": "https://example.com/pr/7",
+                },
+            )
+            assert created.status_code == 201, created.text
+            item = created.json()
+            assert item["started_at"] is not None
+            old_started_at = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
+            async with begin_immediate(app.state.session_factory) as session:
+                row = await session.get(BacklogItem, item["id"])
+                assert row is not None
+                row.started_at = old_started_at
+
+            # 2. Черновик переводит существующую задачу в done и создаёт новую сразу в in_progress.
+            await _insert_pending_draft(
+                app.state.session_factory,
+                draft_id="d-bl-cycle-ok",
+                project_id=pid,
+                dialog_id=did,
+                mode="backlog",
+                artifact_type="backlog",
+                target_kind="backlog",
+                target_id=None,
+                base_revisions={"backlog_version": 1, "items": {item["id"]: 1}},
+                patch={
+                    "operation": "upsert_items",
+                    "base_item_versions": {item["id"]: 1},
+                    "items": [
+                        {
+                            "id": item["id"],
+                            "title": "Интеграция оплаты v2",
+                            "item_type": "story",
+                            "priority": "high",
+                            "status": "done",
+                        },
+                        {
+                            "id": None,
+                            "title": "Новая задача сразу в работе",
+                            "item_type": "task",
+                            "priority": "medium",
+                            "status": "in_progress",
+                        },
+                    ],
+                },
+            )
+            ap_bl = await client.post(
+                f"/api/v1/projects/{pid}/drafts/d-bl-cycle-ok/apply", headers=hdrs
+            )
+            assert ap_bl.status_code == 200, ap_bl.text
+            bl_items = {it["id"]: it for it in ap_bl.json()["updated_data"]["items"]}
+            updated_existing = bl_items[item["id"]]
+            assert updated_existing["result_url"] == "https://example.com/pr/7"
+            assert updated_existing["started_at"] == "2026-12-14T09:00:00Z"
+            assert updated_existing["completed_at"] is not None
+            new_id = ap_bl.json()["updated_data"]["created_ids"][0]
+            assert bl_items[new_id]["started_at"] is not None
+            assert bl_items[new_id]["completed_at"] is None
+
+            # 3. Детали 409 DRAFT_STALE для backlog, sprint, team_review и artifact.
+            await _insert_pending_draft(
+                app.state.session_factory,
+                draft_id="d-bl-stale-det",
+                project_id=pid,
+                dialog_id=did,
+                mode="backlog",
+                artifact_type="backlog",
+                target_kind="backlog",
+                target_id=None,
+                base_revisions={"backlog_version": 1, "items": {}},
+                patch={
+                    "operation": "upsert_items",
+                    "items": [{"title": "Устаревшая задача"}],
+                },
+            )
+            bl_stale = await client.post(
+                f"/api/v1/projects/{pid}/drafts/d-bl-stale-det/apply", headers=hdrs
+            )
+            assert bl_stale.status_code == 409
+            bl_err = ErrorResponse.model_validate(bl_stale.json()).error
+            assert bl_err.code == "DRAFT_STALE"
+            assert bl_err.details["base_revisions"] == {"backlog_version": 1, "items": {}}
+            assert bl_err.details["current_revisions"] == {"backlog_version": 2}
+
+            await _insert_pending_draft(
+                app.state.session_factory,
+                draft_id="d-sp-stale-det",
+                project_id=pid,
+                dialog_id=did,
+                mode="sprint",
+                artifact_type="sprint",
+                target_kind="sprint",
+                target_id="missing-sprint-id",
+                base_revisions={"sprint": 1, "backlog_version": 2},
+                patch={
+                    "sprint_title": "Устаревший спринт",
+                    "capacity_unit": "hours",
+                    "capacity_limit": 10.0,
+                },
+            )
+            sp_stale = await client.post(
+                f"/api/v1/projects/{pid}/drafts/d-sp-stale-det/apply", headers=hdrs
+            )
+            assert sp_stale.status_code == 409
+            sp_err = ErrorResponse.model_validate(sp_stale.json()).error
+            assert sp_err.code == "DRAFT_STALE"
+            assert sp_err.details["base_revisions"] == {"sprint": 1, "backlog_version": 2}
+            assert sp_err.details["current_revisions"] == {"backlog_version": 2, "sprint": None}
+
+            await _insert_pending_draft(
+                app.state.session_factory,
+                draft_id="d-tr-stale-det",
+                project_id=pid,
+                dialog_id=did,
+                mode="team_review",
+                artifact_type="team_review",
+                target_kind="team_review",
+                target_id="missing-review-id",
+                base_revisions={"team_review": 1},
+                patch={"kind": "retro", "summary": "Устаревшее ретро", "items": {}},
+            )
+            tr_stale = await client.post(
+                f"/api/v1/projects/{pid}/drafts/d-tr-stale-det/apply", headers=hdrs
+            )
+            assert tr_stale.status_code == 409
+            tr_err = ErrorResponse.model_validate(tr_stale.json()).error
+            assert tr_err.code == "DRAFT_STALE"
+            assert tr_err.details["base_revisions"] == {"team_review": 1}
+            assert tr_err.details["current_revisions"] == {"team_review": None}
+
+            await _insert_pending_draft(
+                app.state.session_factory,
+                draft_id="d-art-stale-det",
+                project_id=pid,
+                dialog_id=did,
+                mode="ikr",
+                artifact_type="ikr",
+                target_kind="artifact",
+                target_id=None,
+                base_revisions={"artifact": 3},
+                patch={"level_1_self_service": "Проверка"},
+            )
+            art_stale = await client.post(
+                f"/api/v1/projects/{pid}/drafts/d-art-stale-det/apply", headers=hdrs
+            )
+            assert art_stale.status_code == 409
+            art_err = ErrorResponse.model_validate(art_stale.json()).error
+            assert art_err.code == "DRAFT_STALE"
+            assert art_err.details["base_revisions"] == {"artifact": 3}
+            assert art_err.details["current_revisions"] == {"artifact": 0}

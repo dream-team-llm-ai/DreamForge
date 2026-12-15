@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, after } from 'node:test'
@@ -46,4 +47,37 @@ test('RussianDateInput рендерит доступный ДД.ММ.ГГГГ и
   assert.match(source, /event\.key !== 'Escape'/)
   assert.match(source, /aria-describedby=\{invalid \? errorId : undefined\}/)
   assert.ok(!/input\.focus\(\)/.test(source), 'Calendar trigger must not focus aria-hidden date input')
+})
+
+test('todayLocalIso и createTeamReviewDraft используют локальную дату при переходе полуночи UTC+05', async () => {
+  const transformed = await vite.transformRequest('/src/api/date.ts')
+  assert.ok(transformed?.code, 'date.ts module should exist')
+  const moduleUrl = `data:text/javascript;base64,${Buffer.from(transformed.code, 'utf8').toString('base64')}`
+  const localMidnightCheck = execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import { todayLocalIso } from ${JSON.stringify(moduleUrl)};`
+      + `const d = new Date('2026-12-14T01:00:00+05:00');`
+      + `if (d.toISOString().slice(0, 10) !== '2026-12-13') throw new Error('Expected UTC 2026-12-13');`
+      + `if (todayLocalIso(d) !== '2026-12-14') throw new Error('Got ' + todayLocalIso(d));`,
+    ],
+    { env: { ...process.env, TZ: 'Asia/Yekaterinburg' }, encoding: 'utf8' },
+  )
+  assert.equal(localMidnightCheck, '')
+
+  const { createTeamReviewDraft } = await vite.ssrLoadModule('/src/api/teamReviews.ts')
+  const draft = createTeamReviewDraft('daily', null, new Date(2026, 11, 14, 1, 0, 0))
+  assert.equal(draft.review_date, '2026-12-14')
+
+  const { TeamReviews } = await vite.ssrLoadModule('/src/workspace/TeamReviews.tsx')
+  const html = renderToStaticMarkup(createElement(TeamReviews, {
+    reviews: [draft],
+    sprints: [],
+    activeSprintId: null,
+    members: [],
+    onChange: async next => next,
+  }))
+  assert.match(html, /локальная дата браузера/)
 })

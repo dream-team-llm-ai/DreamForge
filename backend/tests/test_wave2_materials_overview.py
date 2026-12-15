@@ -584,6 +584,38 @@ async def test_sqlite_restart_persists_materials_wave2_artifacts_and_overview(
             assert art.json()["version"] == 1
             assert art.json()["data"]
 
+        # После обновления research_plan GET /artifacts/research_analysis ставит needs_review=True.
+        upd_plan = await client2.put(
+            f"/api/v1/projects/{project_id}/artifacts/research_plan",
+            headers=headers2,
+            json={
+                "expected_version": 0,
+                "data": {
+                    "goals": ["Обновить цели исследования"],
+                    "research_questions": ["Что мешает студентам?"],
+                    "hypotheses": [],
+                    "target_audience": {"segments": ["Студенты"]},
+                    "action_plan": [
+                        {
+                            "action": "Провести интервью",
+                            "deadline": "2026-12-16",
+                            "owner": "Анна",
+                            "method": "Интервью",
+                        }
+                    ],
+                    "expected_results": "Уточнённые выводы",
+                    "methods": ["Интервью"],
+                },
+            },
+        )
+        assert upd_plan.status_code == 200, upd_plan.text
+        analysis_art = await client2.get(
+            f"/api/v1/projects/{project_id}/artifacts/research_analysis",
+            headers=headers2,
+        )
+        assert analysis_art.status_code == 200, analysis_art.text
+        assert analysis_art.json()["needs_review"] is True
+
         overview = await client2.get(
             f"/api/v1/projects/{project_id}/overview",
             headers=headers2,

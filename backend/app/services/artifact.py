@@ -16,9 +16,31 @@ from app.schemas.artifact import (
     compute_artifact_status,
     validate_artifact_data,
 )
+from app.schemas.project import ArtifactSnapshot, compute_needs_review_map
 from app.services.membership import get_accessible_project
 from app.storage.database import begin_immediate
 from app.storage.models import AiDraft, Artifact, ArtifactVersion, Message, User, utc_now
+
+
+async def _compute_module_needs_review(
+    session: AsyncSession,
+    project_id: str,
+    module: ArtifactModule,
+) -> bool:
+    """Вычисляет серверный флаг needs_review для модуля по снимкам артефактов проекта."""
+    artifacts = (
+        await session.scalars(select(Artifact).where(Artifact.project_id == project_id))
+    ).all()
+    snapshots = [
+        ArtifactSnapshot(
+            module_type=item.module_type,
+            status=item.status,
+            version=item.current_version,
+            updated_at=item.updated_at,
+        )
+        for item in artifacts
+    ]
+    return bool(compute_needs_review_map(snapshots).get(module, False))
 
 
 async def get_artifact(
@@ -41,13 +63,16 @@ async def get_artifact(
             status="not_started",
             version=0,
             data={},
+            needs_review=False,
         )
+    needs_review = await _compute_module_needs_review(session, project_id, module)
     return ArtifactOut(
         id=artifact.id,
         module_type=module,
         status=artifact.status,
         version=artifact.current_version,
         data=copy.deepcopy(artifact.data_json),
+        needs_review=needs_review,
     )
 
 
@@ -139,23 +164,28 @@ async def put_artifact(
             draft_id=None,
         )
 
+        await session.flush()
+        needs_review = await _compute_module_needs_review(session, project_id, module)
         return ArtifactOut(
             id=artifact.id,
             module_type=module,
             status=artifact.status,
             version=artifact.current_version,
             data=validated_data,
+            needs_review=needs_review,
         )
 
 
-def _clean_optional_text(value: Any) -> str | None:
+def clean_optional_text(value: Any) -> str | None:
+    """Обрезает строковое значение и возвращает None для пустых или нестроковых входов."""
     if not isinstance(value, str):
         return None
     cleaned = value.strip()
     return cleaned or None
 
 
-def _extract_cited_source_ids(draft_cited: Any, message_meta: Any) -> list[str]:
+def extract_cited_source_ids(draft_cited: Any, message_meta: Any) -> list[str]:
+    """Собирает уникальные коды источников материала из applied-черновика и meta сообщения."""
     candidates: list[Any] = []
     if isinstance(draft_cited, list):
         candidates.extend(draft_cited)
@@ -175,6 +205,10 @@ def _extract_cited_source_ids(draft_cited: Any, message_meta: Any) -> list[str]:
     return result
 
 
+_clean_optional_text = clean_optional_text
+_extract_cited_source_ids = extract_cited_source_ids
+
+
 def _version_info(
     row: ArtifactVersion,
     author_user_id: str | None,
@@ -186,12 +220,12 @@ def _version_info(
     return ArtifactVersionInfo(
         version=row.version_number,
         author_user_id=author_user_id,
-        author_name=_clean_optional_text(author_name),
+        author_name=clean_optional_text(author_name),
         source=row.source,
         created_at=row.created_at,
-        rationale=_clean_optional_text(row.rationale),
-        summary=_clean_optional_text(draft_summary),
-        cited_source_ids=_extract_cited_source_ids(draft_cited, message_meta),
+        rationale=clean_optional_text(row.rationale),
+        summary=clean_optional_text(draft_summary),
+        cited_source_ids=extract_cited_source_ids(draft_cited, message_meta),
     )
 
 
@@ -312,10 +346,13 @@ async def restore_version(
             created_by=user_id,
             rationale=f"Восстановлена версия {version}",
         )
+        await session.flush()
+        needs_review = await _compute_module_needs_review(session, project_id, module)
         return ArtifactOut(
             id=artifact.id,
             module_type=module,
             status=artifact.status,
             version=artifact.current_version,
             data=data,
+            needs_review=needs_review,
         )
