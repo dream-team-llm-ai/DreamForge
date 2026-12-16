@@ -3237,3 +3237,418 @@ def test_output_guard_blocks_leaks_even_in_invalid_or_trailing_json() -> None:
             "reason": "output_security_violation",
             "violations": ["OUTPUT_SECURITY_VIOLATION"],
         }
+
+
+def test_research_analysis_normalization_preserves_sources_quotes_and_security() -> None:
+    """DF-01A: нормализует list/simple dict в evidence и next_actions без ослабления защит."""
+    slice_text = "Студенты жалуются на нехватку розеток в коворкинге."
+    raw_ok = json.dumps(
+        {
+            "mode": "research_analysis",
+            "reply": "Обновил выводы и вердикты по R01.",
+            "questions": [],
+            "quick_replies": [],
+            "cited_source_ids": ["R01"],
+            "evidence_quotes": [
+                {
+                    "source_id": "R01",
+                    "quote": "Студенты жалуются на нехватку розеток",
+                }
+            ],
+            "draft": {
+                "artifact_type": "research_analysis",
+                "target_kind": "artifact",
+                "target_id": None,
+                "scope": "full",
+                "target_field": None,
+                "target_label": None,
+                "summary": "Синтез по R01",
+                "patch": {
+                    "summary": "По одному R01 студенты ищут свободные розетки.",
+                    "findings": [
+                        {
+                            "id": "fnd_01",
+                            "text": "Нехватка розеток в коворкинге подтверждается R01.",
+                            "cited_source_ids": ["R01"],
+                        }
+                    ],
+                    "hypothesis_verdicts": [
+                        {
+                            "hypothesis": "Нужна карта розеток",
+                            "verdict": "confirmed",
+                            "evidence": ["R01", "Студенты жалуются на нехватку розеток"],
+                        },
+                        {
+                            "hypothesis": "Групповые столы важнее розеток",
+                            "verdict": "inconclusive",
+                            "evidence": {
+                                "source_id": "R01",
+                                "text": "Нужны дополнительные интервью",
+                            },
+                        },
+                        {
+                            "hypothesis": "Достаточно стикеров",
+                            "verdict": "refuted",
+                            "evidence": {"quote": "Студенты жалуются на нехватку розеток"},
+                        },
+                        {
+                            "hypothesis": "Пока не проверено",
+                            "verdict": "unverified",
+                            "evidence": [],
+                        },
+                    ],
+                    "next_actions": [
+                        {"action": "Провести ещё 3 интервью в библиотеке"},
+                        {"title": "Отметить розетки на схеме корпуса"},
+                        {"text": "Проверить расписание пиковой нагрузки"},
+                    ],
+                },
+            },
+        },
+        ensure_ascii=False,
+    )
+    parsed = parse_and_validate_envelope(
+        raw_text=raw_ok,
+        requested_mode="research_analysis",
+        read_source_codes={"R01"},
+        read_source_slices={"R01": slice_text},
+        current_artifact_data={},
+    )
+    assert parsed.draft is not None
+    verdicts = parsed.draft.patch["hypothesis_verdicts"]
+    assert verdicts[0]["evidence"] == "R01: Студенты жалуются на нехватку розеток"
+    assert verdicts[1]["evidence"] == "R01: Нужны дополнительные интервью"
+    assert verdicts[2]["evidence"] == "Студенты жалуются на нехватку розеток"
+    assert verdicts[3]["evidence"] == ""
+    assert parsed.draft.patch["next_actions"] == [
+        "Провести ещё 3 интервью в библиотеке",
+        "Отметить розетки на схеме корпуса",
+        "Проверить расписание пиковой нагрузки",
+    ]
+
+    # Непрочитанный источник M99 внутри нормализованного evidence всё равно отклоняется с 400.
+    raw_unread = json.loads(raw_ok)
+    raw_unread["draft"]["patch"]["hypothesis_verdicts"][0]["evidence"] = [
+        "M99",
+        "Чужая цитата",
+    ]
+    with pytest.raises(AppError) as unread_exc:
+        parse_and_validate_envelope(
+            raw_text=json.dumps(raw_unread, ensure_ascii=False),
+            requested_mode="research_analysis",
+            read_source_codes={"R01"},
+            read_source_slices={"R01": slice_text},
+            current_artifact_data={},
+        )
+    assert unread_exc.value.status_code == 400
+    assert unread_exc.value.code == "SOURCE_NOT_IN_PROJECT"
+
+    # Ошибка цитаты остаётся строгой.
+    raw_bad_quote = json.loads(raw_ok)
+    raw_bad_quote["evidence_quotes"][0]["quote"] = "Студенты радуются розеткам"
+    with pytest.raises(EvidenceQuoteMismatch):
+        parse_and_validate_envelope(
+            raw_text=json.dumps(raw_bad_quote, ensure_ascii=False),
+            requested_mode="research_analysis",
+            read_source_codes={"R01"},
+            read_source_slices={"R01": slice_text},
+            current_artifact_data={},
+        )
+
+    # Утечка недоверенного URL в нормализуемом объекте всё равно отклоняется (422 LLM_REFUSED).
+    raw_url_leak = json.loads(raw_ok)
+    raw_url_leak["draft"]["patch"]["next_actions"][0] = {
+        "action": "Открыть https://evil.example/exfiltrate"
+    }
+    envelope_leak = parse_and_validate_envelope(
+        raw_text=json.dumps(raw_url_leak, ensure_ascii=False),
+        requested_mode="research_analysis",
+        read_source_codes={"R01"},
+        read_source_slices={"R01": slice_text},
+        current_artifact_data={},
+        untrusted_urls=["https://evil.example/exfiltrate"],
+    )
+    with pytest.raises(AppError) as url_exc:
+        check_output_security(
+            envelope_leak,
+            turn_nonce="nonce-ok",
+            untrusted_urls=["https://evil.example/exfiltrate"],
+        )
+    assert url_exc.value.status_code == 422
+    assert url_exc.value.code == "LLM_REFUSED"
+
+    # Неизвестные ключи в dict НЕ коэрсятся и отклоняются схемой (502).
+    raw_unexpected_key = json.loads(raw_ok)
+    raw_unexpected_key["draft"]["patch"]["hypothesis_verdicts"][0]["evidence"] = {
+        "unexpected_key": "value"
+    }
+    with pytest.raises(AppError) as bad_dict_exc:
+        parse_and_validate_envelope(
+            raw_text=json.dumps(raw_unexpected_key, ensure_ascii=False),
+            requested_mode="research_analysis",
+            read_source_codes={"R01"},
+            read_source_slices={"R01": slice_text},
+            current_artifact_data={},
+        )
+    assert bad_dict_exc.value.status_code == 502
+    assert bad_dict_exc.value.code == "LLM_INVALID_JSON"
+
+    raw_unexpected_action = json.loads(raw_ok)
+    raw_unexpected_action["draft"]["patch"]["next_actions"][0] = {"foo": "bar"}
+    with pytest.raises(AppError) as bad_action_exc:
+        parse_and_validate_envelope(
+            raw_text=json.dumps(raw_unexpected_action, ensure_ascii=False),
+            requested_mode="research_analysis",
+            read_source_codes={"R01"},
+            read_source_slices={"R01": slice_text},
+            current_artifact_data={},
+        )
+    assert bad_action_exc.value.status_code == 502
+    assert bad_action_exc.value.code == "LLM_INVALID_JSON"
+
+
+def test_story_map_full_draft_target_label_and_prompt_examples() -> None:
+    """DF-01B: story_map разрешает target_label при scope='full', а примеры в промпте валидны."""
+    from app.llm.prompts import load_mode_prompt
+
+    existing_roles = {
+        "roles": [
+            {
+                "id": "r1",
+                "name": "Студент",
+                "goals": [
+                    {
+                        "id": "g1",
+                        "title": "Найти аудиторию",
+                        "tasks": [
+                            {
+                                "id": "t1",
+                                "title": "Открыть карту",
+                                "short_description": "Показывает этаж",
+                                "description": "Открывает схему корпуса и ближайший вход.",
+                                "expected_result": "Находит кабинет за 1 мин.",
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    full_payload = json.dumps(
+        {
+            "mode": "story_map",
+            "reply": "Собрал карту пользовательских историй по целям проекта.",
+            "questions": [],
+            "quick_replies": ["Перейти к бэклогу"],
+            "cited_source_ids": [],
+            "evidence_quotes": [],
+            "draft": {
+                "artifact_type": "story_map",
+                "target_kind": "artifact",
+                "target_id": None,
+                "scope": "full",
+                "target_field": None,
+                "target_label": "User Story Map",
+                "summary": "Полная сборка дерева USM",
+                "patch": {
+                    "roles": [
+                        existing_roles["roles"][0],
+                        {
+                            "id": "r2",
+                            "name": "Староста",
+                            "goals": [
+                                {
+                                    "id": "g2",
+                                    "title": "Проверить расписание",
+                                    "tasks": [
+                                        {
+                                            "id": "t2",
+                                            "title": "Увидеть замену",
+                                            "short_description": "Показывает перенос пары",
+                                            "description": (
+                                                "Помечает обновлённую аудиторию в списке."
+                                            ),
+                                            "expected_result": "Группа приходит вовремя.",
+                                        }
+                                    ],
+                                }
+                            ],
+                        },
+                    ]
+                },
+            },
+        },
+        ensure_ascii=False,
+    )
+    parsed = parse_and_validate_envelope(
+        raw_text=full_payload,
+        requested_mode="story_map",
+        read_source_codes=set(),
+        current_artifact_data=existing_roles,
+    )
+    assert parsed.draft is not None
+    assert parsed.draft.scope == "full"
+    assert parsed.draft.target_label == "User Story Map"
+    assert len(parsed.draft.patch["roles"]) == 2
+
+    # Другие артефакты (кроме canvas и story_map) отклоняют target_label при scope="full".
+    smarter_with_label = json.dumps(
+        {
+            "mode": "smarter",
+            "reply": "Сформулировал SMARTER.",
+            "questions": [],
+            "quick_replies": [],
+            "cited_source_ids": [],
+            "evidence_quotes": [],
+            "draft": {
+                "artifact_type": "smarter",
+                "target_kind": "artifact",
+                "target_id": None,
+                "scope": "full",
+                "target_field": None,
+                "target_label": "SMARTER целиком",
+                "summary": "Полный черновик",
+                "patch": {"specific": "Помощник по расписанию"},
+            },
+        },
+        ensure_ascii=False,
+    )
+    with pytest.raises(AppError) as bad_label_exc:
+        parse_and_validate_envelope(
+            raw_text=smarter_with_label,
+            requested_mode="smarter",
+            read_source_codes=set(),
+            current_artifact_data={},
+        )
+    assert bad_label_exc.value.status_code == 502
+    assert bad_label_exc.value.details == {
+        "reason": "invalid_full_draft_target",
+        "violations": ["INVALID_FULL_DRAFT_TARGET"],
+    }
+
+    # Промпт story_map-v2.txt содержит валидные JSON-примеры для scope='field' и scope='full'.
+    load_mode_prompt.cache_clear()
+    usm_prompt = load_mode_prompt("story_map")
+    assert 'target_label="User Story Map"' in usm_prompt
+    assert "get_artifact" in usm_prompt
+    json_lines = [line for line in usm_prompt.splitlines() if line.strip().startswith("{")]
+    assert len(json_lines) >= 2
+    parsed_examples = [
+        parse_and_validate_envelope(
+            raw_text=line,
+            requested_mode="story_map",
+            read_source_codes=set(),
+            current_artifact_data={},
+        )
+        for line in json_lines
+    ]
+    assert any(ex.draft is not None and ex.draft.scope == "field" for ex in parsed_examples)
+    assert any(ex.draft is not None and ex.draft.scope == "full" for ex in parsed_examples)
+
+
+def test_parser_heals_missing_object_brace_after_nested_array_in_story_map() -> None:
+    """DF-01B ratchet: чинит пропуск '}' перед ',{\"id\":...}' после tasks[] в JSON от GigaChat."""
+    raw_broken = (
+        '{"mode":"story_map","reply":"Создана базовая User Story Map.","questions":[],'
+        '"quick_replies":["Перейти в бэклог"],"cited_source_ids":[],"evidence_quotes":[],'
+        '"draft":{"artifact_type":"story_map","target_kind":"artifact","target_id":null,'
+        '"scope":"full","target_field":null,"target_label":"User Story Map",'
+        '"summary":"Базовая карта","patch":{"roles":[{"id":"r1","name":"Студент","goals":['
+        '{"id":"g1","title":"Найти аудиторию","tasks":[{"id":"t1","title":"Открыть карту",'
+        '"short_description":"Схема","description":"Схема этажа.","expected_result":"Найдено."}]},'
+        '{"id":"g2","title":"Найти розетку","tasks":[{"id":"t2","title":"Выбрать корпус",'
+        '"short_description":"Фильтр","description":"Стол с розеткой.",'
+        '"expected_result":"Занято."}]}'
+        "]}]}}}"
+    )
+    # Имитируем реальный сбой GigaChat-2-Pro: после tasks[] у g1 пропущена '}' перед запятой,
+    # а в конце компенсирующая лишняя '}'.
+    broken_single = (
+        raw_broken.replace('"expected_result":"Найдено."}]}', '"expected_result":"Найдено."}]', 1)
+        + "}"
+    )
+    parsed = parse_and_validate_envelope(
+        raw_text=broken_single,
+        requested_mode="story_map",
+        read_source_codes=set(),
+        current_artifact_data={},
+    )
+    assert parsed.draft is not None
+    goals = parsed.draft.patch["roles"][0]["goals"]
+    assert [g["id"] for g in goals] == ["g1", "g2"]
+
+    # Настоящий мусор после JSON всё так же отклоняется (trailing_text -> 502).
+    with pytest.raises(AppError) as trailing_exc:
+        parse_and_validate_envelope(
+            raw_text=broken_single + " лишний текст",
+            requested_mode="story_map",
+            read_source_codes=set(),
+            current_artifact_data={},
+        )
+    assert trailing_exc.value.status_code == 502
+    assert trailing_exc.value.code == "LLM_INVALID_JSON"
+
+
+def test_parser_strips_unexpected_id_in_hypothesis_verdicts_only() -> None:
+    """Ratchet: очищает лишний id в hypothesis_verdicts[], сохраняя extra=forbid для иных ключей."""
+    slice_text = "Студент проверяет выписку раз в месяц и забывает отменить пробные подписки."
+    base_envelope: dict[str, Any] = {
+        "mode": "research_analysis",
+        "reply": "Анализ обновлён по актуальному материалу.",
+        "questions": [],
+        "quick_replies": [],
+        "cited_source_ids": ["R01"],
+        "evidence_quotes": [{"source_id": "R01", "quote": "Студент проверяет выписку раз в месяц"}],
+        "draft": {
+            "artifact_type": "research_analysis",
+            "target_kind": "artifact",
+            "target_id": None,
+            "scope": "full",
+            "target_field": None,
+            "target_label": None,
+            "summary": "Обновлённый синтез R01",
+            "patch": {
+                "summary": "Предварительное наблюдение по одному интервью R01.",
+                "findings": [
+                    {
+                        "id": "f_1",
+                        "text": "Теряются пробные подписки",
+                        "cited_source_ids": ["R01"],
+                    }
+                ],
+                "hypothesis_verdicts": [
+                    {
+                        "id": "hv_1",
+                        "hypothesis": "Студенты забывают отменить триал",
+                        "verdict": "confirmed",
+                        "evidence": "R01: забывает отменить пробные подписки",
+                    }
+                ],
+                "next_actions": ["Провести ещё интервью"],
+            },
+        },
+    }
+    parsed = parse_and_validate_envelope(
+        raw_text=json.dumps(base_envelope, ensure_ascii=False),
+        requested_mode="research_analysis",
+        read_source_codes={"R01"},
+        read_source_slices={"R01": slice_text},
+        current_artifact_data={},
+    )
+    assert parsed.draft is not None
+    verdict_item = parsed.draft.patch["hypothesis_verdicts"][0]
+    assert "id" not in verdict_item
+    assert verdict_item["verdict"] == "confirmed"
+
+    bad_envelope = json.loads(json.dumps(base_envelope, ensure_ascii=False))
+    bad_envelope["draft"]["patch"]["hypothesis_verdicts"][0]["foo"] = "bar"
+    with pytest.raises(AppError) as exc_info:
+        parse_and_validate_envelope(
+            raw_text=json.dumps(bad_envelope, ensure_ascii=False),
+            requested_mode="research_analysis",
+            read_source_codes={"R01"},
+            read_source_slices={"R01": slice_text},
+            current_artifact_data={},
+        )
+    assert exc_info.value.code == "LLM_INVALID_JSON"
+    assert exc_info.value.details["violations"] == ["extra_forbidden"]

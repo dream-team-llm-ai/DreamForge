@@ -148,9 +148,9 @@ test('Доступность таблиц, изображений, форм да
   const { ProjectExportView } = await vite.ssrLoadModule('/src/ProjectExport.tsx')
   const exportHtml = renderToStaticMarkup(createElement(ProjectExportView, {
     project: { id: 'p1', title: 'Демо', description: '' },
-    exportData: { sections: [], backlog: [['Задача 1', 'К выполнению', 'Готово']] },
+    exportData: { sections: [], backlog: [['Задача 1', 'К выполнению', 'Готово', 'https://example.com/pr/1']] },
   }))
-  assert.equal((exportHtml.match(/<th scope="col">/g) ?? []).length, 3)
+  assert.equal((exportHtml.match(/<th scope="col">/g) ?? []).length, 4)
 
   const { AppHeader, BackLink } = await vite.ssrLoadModule('/src/ui.tsx')
   const headerHtml = renderToStaticMarkup(createElement(AppHeader, { surface: 'page' }))

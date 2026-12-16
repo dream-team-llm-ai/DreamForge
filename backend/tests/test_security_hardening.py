@@ -956,6 +956,18 @@ async def test_api_cache_control_no_store_and_caddyfile_hardening(
     assert "(security_headers)" in caddyfile
     assert "object-src 'none'" in caddyfile
     assert "Permissions-Policy" in caddyfile
+    assert 'Cross-Origin-Opener-Policy "same-origin"' in caddyfile
+    assert 'Cross-Origin-Resource-Policy "same-origin"' in caddyfile
+    assert 'Cross-Origin-Resource-Policy "cross-origin"' in caddyfile
     assert caddyfile.count("import security_headers") >= 3
+    assert (
+        caddyfile.count(
+            'header @https Strict-Transport-Security "max-age=31536000; includeSubDomains"'
+        )
+        >= 3
+    )
     assert 'header Cache-Control "no-store"' in caddyfile
     assert 'header ?Cache-Control "no-store"' not in caddyfile
+    assert 'header X-Robots-Tag "noindex, nofollow"' in caddyfile
+    assert "redir /index.html / 301" in caddyfile
+    assert "handle /index.html" not in caddyfile

@@ -409,3 +409,36 @@ test('resolveRebuildStyleOverride временно переключает сти
   assert.deepEqual(resolveRebuildStyleOverride({ artifact_type: 'canvas', scope: 'full' }, 'coach'), {})
   assert.deepEqual(resolveRebuildStyleOverride({ artifact_type: 'smarter', scope: 'field' }, 'autonomous'), {})
 })
+
+test('DF-01 & DF-03: canTriggerTrainerRetry, retryLastSend и немедленный flush при смене trainerStyle', async () => {
+  const { canTriggerTrainerRetry } = hookMod
+  const { shouldFlushWorkspaceImmediately } = await load('workspace/hooks/useWorkspaceLayout.ts')
+
+  assert.equal(canTriggerTrainerRetry(undefined, '', false), false)
+  assert.equal(canTriggerTrainerRetry(undefined, '   ', false), false)
+  assert.equal(canTriggerTrainerRetry(undefined, 'Текст запроса', false), true)
+  assert.equal(canTriggerTrainerRetry(undefined, '', true), true)
+  assert.equal(canTriggerTrainerRetry('d1', 'Текст запроса', true), false)
+  assert.equal(canTriggerTrainerRetry('d1', '', true), false)
+
+  assert.equal(shouldFlushWorkspaceImmediately('coach', 'coach'), false)
+  assert.equal(shouldFlushWorkspaceImmediately('coach', 'autonomous'), true)
+  assert.equal(shouldFlushWorkspaceImmediately('autonomous', 'consultant'), true)
+
+  const read = rel => readFileSync(new URL('../src/' + rel, import.meta.url), 'utf8')
+  const hookSrc = read('workspace/hooks/useWorkspaceTrainer.ts')
+  const panelSrc = read('workspace/TrainerPanel.tsx')
+  const contextSrc = read('workspace/WorkspaceContext.tsx')
+  const layoutSrc = read('workspace/hooks/useWorkspaceLayout.ts')
+
+  assert.match(hookSrc, /lastFailedSendRef\.current\s*=\s*failedParams/)
+  assert.match(hookSrc, /canRetrySend:\s*Boolean\(lastFailedSend && lastFailedSend\.mode === trainerMode\)/)
+  assert.match(hookSrc, /retryLastSend/)
+  assert.match(panelSrc, /canTriggerTrainerRetry\(pendingDialog, draft, state\.canRetrySend\)/)
+  assert.match(panelSrc, /actions\.retryLastSend\(\)/)
+  assert.match(contextSrc, /canRetrySend:\s*trainer\.canRetrySend/)
+  assert.match(contextSrc, /retryLastSend:\s*trainer\.retryLastSend/)
+  assert.match(layoutSrc, /prevTrainerStyleRef\s*=\s*useRef\(trainerStyle\)/)
+  assert.match(layoutSrc, /shouldFlushWorkspaceImmediately\(prevTrainerStyleRef\.current, trainerStyle\)/)
+  assert.match(layoutSrc, /if \(flushNow\) \{\s*void flush\(\)\.catch\(\(\) => undefined\)/)
+})

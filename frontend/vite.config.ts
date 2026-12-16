@@ -27,6 +27,8 @@ export function resolveSiteUrl(
 export function rewriteSeoHtml(html: string, siteUrl: string): string {
   if (!siteUrl) return html
   return html
+    .replace('rel="canonical" href="/login"', `rel="canonical" href="${siteUrl}/login"`)
+    .replace('property="og:url" content="/login"', `property="og:url" content="${siteUrl}/login"`)
     .replaceAll('content="/og-cover.png"', `content="${siteUrl}/og-cover.png"`)
     .replace('"@type": "WebApplication",', `"@type": "WebApplication",\n        "url": "${siteUrl}/",`)
 }

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import type { ArtifactModule, ProjectOverviewOut } from '../api/types'
 import { moduleKeyToToolId } from '../api/projects'
 import './workspaceTabFocus.css'
 import { Backlog } from './Backlog'
@@ -18,6 +19,10 @@ import { TrainerPanel } from './TrainerPanel'
 import { useWorkspaceContext } from './WorkspaceContext'
 import { isTheoryTab, tabCount, tabLimit, theorySection, theoryTab, type Panel, type ToolId } from './panels'
 import { groups, pickerToolIds, tools } from './tools'
+
+function findOverviewModule(overview: ProjectOverviewOut, module: ArtifactModule) {
+  return overview.phases.flatMap(phase => phase.modules).find(mod => mod.key === module)
+}
 
 function WorkspacePanelContent({ panel }: { panel: Panel }) {
   const { state, actions } = useWorkspaceContext()
@@ -98,7 +103,8 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
           />
         </>
       )
-    case 'smarter':
+    case 'smarter': {
+      const smarterModule = findOverviewModule(state.overview, 'smarter')
       return (
         <>
           <ConflictBar controller={state.smarterEditor} />
@@ -107,6 +113,9 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             onChange={state.smarterEditor.change}
             error={state.smarterEditor.error}
             onFieldFocus={field => actions.setActiveField('smarter', field)}
+            needsReview={Boolean(smarterModule?.needs_review)}
+            reviewTrigger={smarterModule?.review_trigger ?? null}
+            onConfirmReviewed={() => actions.confirmArtifactReviewed('smarter')}
             decisionTrail={
               <ArtifactDecisionTrail
                 projectId={state.project.id}
@@ -119,6 +128,7 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
           />
         </>
       )
+    }
     case 'research': {
       const researchModule = state.researchTab === 'analysis' ? 'research_analysis' : 'research_plan'
       const researchVersion = state.researchTab === 'analysis'
@@ -179,9 +189,7 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
       )
     }
     case 'canvas': {
-      const canvasModule = state.overview.phases
-        .flatMap(phase => phase.modules)
-        .find(mod => mod.key === 'canvas')
+      const canvasModule = findOverviewModule(state.overview, 'canvas')
       return (
         <>
           <ConflictBar controller={state.canvasEditor} />
@@ -192,7 +200,7 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             onFieldFocus={field => actions.setActiveField('canvas', field)}
             needsReview={Boolean(canvasModule?.needs_review)}
             reviewTrigger={canvasModule?.review_trigger ?? null}
-            onConfirmReviewed={actions.confirmCanvasReviewed}
+            onConfirmReviewed={() => actions.confirmArtifactReviewed('canvas')}
             onAssembleWithAi={() => { void actions.assembleCanvasWithAi() }}
             aiBusy={Boolean(state.pendingDialog) || state.assemblingCanvas}
             decisionTrail={
@@ -208,7 +216,8 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
         </>
       )
     }
-    case 'stories':
+    case 'stories': {
+      const storyMapModule = findOverviewModule(state.overview, 'story_map')
       return (
         <>
           <ConflictBar controller={state.storyMapEditor} />
@@ -217,6 +226,9 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             onChange={state.storyMapEditor.change}
             error={state.storyMapEditor.error}
             onFieldFocus={field => actions.setActiveField('story_map', field)}
+            needsReview={Boolean(storyMapModule?.needs_review)}
+            reviewTrigger={storyMapModule?.review_trigger ?? null}
+            onConfirmReviewed={() => actions.confirmArtifactReviewed('story_map')}
             decisionTrail={
               <ArtifactDecisionTrail
                 projectId={state.project.id}
@@ -229,6 +241,7 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
           />
         </>
       )
+    }
     case 'backlog':
       return (
         <Backlog

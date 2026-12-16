@@ -5,30 +5,23 @@
 ![DB](https://img.shields.io/badge/DB-SQLite_WAL_%E2%86%92_PostgreSQL-4479A1?style=flat-square)
 ![LLM](https://img.shields.io/badge/LLM-GigaChat_%E2%86%92_Cloud.ru-6366F1?style=flat-square)
 
-**DreamForge** — AI-native PDLC-тренер и рабочее пространство для студенческих продуктовых команд (**УНЦ ИИ 5, УрФУ, ИРИТ-РТФ**). Сервис обучает студентов **агентной разработке** и сопровождает команды `5–7` человек по всем 10 требованиям кейса: от идеи (ИКР) и исследования потребностей пользователей до SMARTER-целей, Lean Canvas, User Story Map, бэклога (`AgentBrief`), спринтов с ИИ-агентами и встреч Daily / Demo / Retro.
+**DreamForge** — AI-native PDLC-тренер и рабочее пространство для студенческих продуктовых команд (**УНЦ ИИ 5, УрФУ, ИРИТ-РТФ**). Сервис обучает агентной разработке и сопровождает команды `5–7` человек по всем 10 требованиям кейса: ИКР, исследования, SMARTER, Lean Canvas, User Story Map, бэклог (`AgentBrief`), спринты с ИИ-агентами и встречи Daily / Demo / Retro.
 
-Ключевой принцип — **ИИ как наставник + Human-in-the-Loop (HITL)**: агент опирается на материалы проекта с цитированием источников (`slice`), задаёт наводящие вопросы (`teach`) и предлагает черновики с подтверждением **«✓ Применить»** и проверкой актуальности версии (`409 DRAFT_STALE`).
-
----
+Принцип — **ИИ как наставник + Human-in-the-Loop (HITL)**: агент опирается на материалы с дословным цитированием (`slice`), задаёт наводящие вопросы (`teach`) и предлагает черновики с подтверждением **«✓ Применить»** (`409 DRAFT_STALE`).
 
 ## Возможности и маршрут PDLC
 
-- Настройки аккаунта открываются через аватар. Доступны имя, логин, почта, пароль, аватар и удаление аккаунта. Подтверждение почты и восстановление пароля по коду работают через Resend API после настройки отправителя.
-- Участники могут открыть личный демопроект, искать по доступным проектам и сохранить сводку в PDF. Обзор показывает готовность разделов, историю и восстановление артефактов. Черновики материалов и сообщений тренеру сохраняются отдельно от опубликованных данных.
-- Владелец управляет приглашениями по ссылке. Администратор видит статистику проектов и GigaChat, публикует объявления для центра уведомлений и управляет блокировками. Доступ в админ-панель выдаётся по UUID через `ADMIN_USER_IDS`.
-- FAQ, правовые документы и страницы ошибок доступны без входа. Базовые правовые документы (`pilot-2026-12`) приняты для учебного хакатонного пилота. Порядок запуска и отката описан в [инструкции по деплою](deploy/README.md).
+- Аккаунты (`ADMIN_USER_IDS`, Resend для подтверждения почты и сброса пароля), приглашения команды по ссылке, демопроект, поиск и экспорт в PDF (`pilot-2026-12`); деплой и откат — [deploy/README.md](deploy/README.md).
 
-| Этап | Модули и инструменты | Назначение в продукте |
+| Этап | Модули и инструменты | Ключевое в продукте |
 |---|---|---|
-| **Старт, команды и обзор** | Регистрация/вход · Проект · Команды `5–7` · Онбординг · Обзор `7` модулей | `project_members <= 7`, контекст проекта, `needs_review` и «Рекомендованный шаг» |
-| **Исследование** | ИКР · План исследования (`6` секций) · Проведение и синтез (`M01`/`R02`) | 3 уровня и воронка ИКР, `materials` (`planned\|conducted`), `research_analysis` с цитатами |
-| **Проектирование** | SMARTER (`7` критериев) · Lean Canvas (`9` блоков) · User Story Map | Цель SMARTER, Canvas (`92:422`), USM (`roles → goals → tasks`, `92:632`) |
-| **Агентная разработка** | Бэклог (`AgentBrief`) · Спринты (с ИИ-агентами) · Daily / Demo / Retro | `human\|agent` и `AgentBrief`, ёмкость спринтов (`hours\|sp`), `team_reviews` |
-| **Сквозные инструменты** | ИИ-тренер (`10` режимов) · Теория · Workspace `320:3` | Разделяемые панели (`project_workspace`), `first-message` и шаги `5` инструментов (`0 PII`) |
+| **Старт и обзор** | Аккаунты · Команды `5–7` · Онбординг · Обзор | `project_members <= 7`, `needs_review`, персональный `recap` |
+| **Исследование** | ИКР · План (`6` секций) · Проведение и синтез | Эвристика ИКР 6.2, `materials`, `research_analysis` с цитатами |
+| **Проектирование** | SMARTER · Lean Canvas (`9` блоков) · USM | 4-ступенчатая лестница, сборка Canvas с ИИ, `ImpactMap` |
+| **Разработка** | Бэклог (`AgentBrief`) · Спринты · Daily/Demo/Retro | `result_url` + медиана `cycle_time`, ёмкость, проверка обещаний Retro |
+| **Сквозные** | ИИ-тренер (`10` режимов, `3` стиля) · Поиск · Теория | Workspace `320:3` (`Ctrl+K`), экспорт решения `.md`, `5` read-tools (`0 PII`) |
 
----
-
-## Архитектура и технологический стек
+## Архитектура и стек
 
 ```mermaid
 flowchart LR
@@ -37,31 +30,26 @@ flowchart LR
     API --> LLM["LLM Gateway (Mock / GigaChat / Cloud.ru)"]
 ```
 
-| Слой | Технологии и решения |
+| Слой | Технологии |
 |---|---|
-| **Frontend** | `React 19`, `TypeScript 5.9` (`strict`), `Vite 7`, `@fontsource/inter`, split-панели с DnD |
+| **Frontend** | `React 19`, `TypeScript 5.9` (`strict`), `Vite 7`, `@fontsource/inter`, [DESIGN.md](DESIGN.md) |
 | **Backend** | `Python 3.12+`, `FastAPI`, `Pydantic v2`, `SQLAlchemy (async)`, `SQLite WAL` + `Alembic`, `JWT` + `Argon2` |
-| **ИИ-контур** | `JSON-first`, `AgentRunner` (`httpx`), `5` read-tools (`0 PII`), `validate_draft`, промпты `backend/data/prompts/`, `GigaChat` / `mock` / усл. `Cloud.ru` |
-| **Качество и деплой** | `ruff`, `mypy --strict`, `pytest`, `Hurl`, GitHub Actions, Docker + Caddy (`deploy/`) |
+| **ИИ-контур** | `AgentRunner`, `5` read-tools (`0 PII`), `GigaChat-2-Pro` / `mock`, [contracts/backend-ai.md](contracts/backend-ai.md) |
+| **Качество** | `ruff`, `mypy --strict`, `pytest`, `Hurl`, Docker + Caddy (`deploy/`) |
 
----
+## Статус к защите (19 декабря)
 
-## Статус и дорожная карта к защите (19 декабря)
+Контракт — `73` операции `/api/v1` на `55` путях ([contracts/openapi.json](contracts/openapi.json)), миграции `0001–0010` (`21` таблица SQLite WAL).
 
-Контракт содержит 73 операции `/api/v1` на 55 путях ([contracts/openapi.json](contracts/openapi.json)). Миграции до `0010_backlog_result_and_cycle_time` (`21` таблица SQLite WAL) включают модерацию, коды почты, приглашения, объявления, ревизию материалов, ссылку на результат задачи (`result_url`) и честный расчёт медианы цикла `in_progress → done`. Для живых запросов закреплён `GigaChat-2-Pro`.
-
-- **Готово в `main`:** все `10/10` требований кейса, `AgentRunner` + `5` read-tools (`0 PII`), единый SSOT промптов [backend/data/prompts/](backend/data/prompts/), базовый пакет `pytest` + `mock evals 10/10 PASS`, live-проверки `GigaChat-2-Pro`, интегрированный Vite SPA (`17` экранов Figma `0:1` + `6` разделов `320:3` + аккаунты, админка, почтовые коды, приглашения, поиск, экспорт, FAQ и правовые документы `pilot-2026-12`), GitHub Actions CI и конфиги `deploy/`.
-- **Подготовлено в `dev/fullstack` к защите (`268` `pytest`, `127` frontend-тестов):** сфокусированный `security-audit` (`0` Critical/High, `5` Medium закрыто), дизайн-система [DESIGN.md](DESIGN.md) (`360–1920px`, 60fps, WCAG AA), технический SEO под РФ (`robots.txt`, `sitemap.xml`, `og-cover.png`, `JSON-LD`), 4-ступенчатая лестница `SMARTER`, «Подтверждённый вклад» (`DecisionTrail`), `review_trigger` и «Карта последствий», «Задание для агента» (`result_url` + медиана `cycle_time`), проверка обещаний Retro, персональный `recap`, живой поиск внутри проекта, экспорт карточки решения `.md` с упражнением «Передай решение», унифицированный `409 DRAFT_STALE` с пересборкой, мягкая проверка ИКР 6.2 и воспроизводимый [паспорт качества ИИ-тренера](docs/product/trainer-quality-passport.md) (`run_quality_passport.py`).
-- **Далее (`14–18.12`) → Защита (`19.12`):** выкладка актуального `main` на VPS (Docker + Caddy + HTTPS), live-проверки на стенде, пилоты (`>= 3` команд по `5–7` чел.) и репетиция восстановления БД `18.12`.
-- **Post-MVP (`> 19.12`):** `PostgreSQL + asyncpg + pgvector`, `--workers > 1`, потоковый `SSE`, бинарные файлы, `FTS5` / `search_materials`, отдельные таблицы трасс, `project_memory` и автозапуск внешних агентов.
-
----
+- **Готово (`283` `pytest`, `141` frontend-тест):** `10/10` требований кейса, `17` экранов `0:1` + `6` разделов `320:3`, дизайн-система [DESIGN.md](DESIGN.md) (60fps, WCAG AA), технический SEO под РФ, 3 стиля работы ИИ-тренера (`Авто` / `Тренер` / `Консультант`), автосборка `Lean Canvas`, живой поиск внутри проекта (`Ctrl+K`), `DecisionTrail` + экспорт карточки решения `.md`, `ImpactMap`, `recap`, `result_url` + `cycle_time`, проверка обещаний Retro и [паспорт качества ИИ-тренера](docs/product/trainer-quality-passport.md).
+- **Далее (`14–18.12`) → Защита (`19.12`):** релиз в `main`, обновление VPS и учебные пилоты.
+- **Post-MVP (`> 19.12`):** `PostgreSQL + asyncpg + pgvector`, `--workers > 1`, `SSE`, `FTS5`, `project_memory`.
 
 ## Локальный запуск
 
 ### Backend
 1. Создай `backend/.env` из [backend/.env.example](backend/.env.example) (`JWT_SECRET >= 32` байт, `LLM_PROVIDER=mock`, `LLM_ENV=dev`).
-2. Установи зависимости и запусти из `backend/`:
+2. Запусти из `backend/`:
    ```powershell
    python -m venv backend\.venv
    .\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
@@ -78,8 +66,6 @@ cd frontend
 npm ci
 npm run dev
 ```
-
----
 
 ## Команда
 

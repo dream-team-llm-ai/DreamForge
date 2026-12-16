@@ -400,9 +400,9 @@ async def get_project_recap(
                 )
             )
 
-    has_personal_updates = bool(recent_team_decisions and my_action_items)
+    has_personal_updates = bool(recent_team_decisions or my_action_items)
     first_step: RecapFirstStepOut | None = None
-    if has_personal_updates:
+    if my_action_items:
         first_item = my_action_items[0]
         step_label = (
             "Открыть задачу в бэклоге"

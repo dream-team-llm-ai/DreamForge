@@ -46,7 +46,7 @@
 .theory-article p { text-wrap: pretty; }
 .theory-article :is(ol, ul) { display: grid; gap: 12px; padding-left: 18px; }
 
-@media (min-width: 769px) {
+@media (min-width: 901px) {
   @container (max-width: 550px) {
     .theory-nav { flex-basis: min(38%, 152px); padding: 16px 8px; }
     .theory-nav:not([open]) { flex: 0 0 auto; width: auto; padding: 8px 12px; }
@@ -55,7 +55,7 @@
   }
 }
 
-@media (max-width: 768px) {
+@media (max-width: 900px) {
   .theory { flex-direction: column; }
   .theory-nav {
     flex: 0 0 auto;
