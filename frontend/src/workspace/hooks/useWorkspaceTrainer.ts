@@ -35,7 +35,7 @@ function isArtifactModule(value: DraftArtifactType): value is ArtifactModule {
   return ARTIFACT_MODULES.has(value)
 }
 import type { StageId } from '../panels'
-import { PATCH_FIELD_LABELS, type PromptId } from '../Trainer'
+import { detectTrainerModeConflict, PATCH_FIELD_LABELS, type PromptId } from '../Trainer'
 import { dialogModuleToScope, type DialogSelection } from '../workspaceStorage'
 
 export interface StaleDraftInfo {
@@ -322,6 +322,12 @@ export function useWorkspaceTrainer(params: {
   const [activeDialogs, setActiveDialogs] = useState<DialogSelection>(initialActiveDialogs)
   const [draft, setDraft] = useState(params.initialDraft ?? '')
   const [draftMode, setDraftMode] = useState(params.initialDraftMode ?? trainerMode)
+  useEffect(() => {
+    if (draft.trim() && draftMode !== trainerMode && detectTrainerModeConflict(draft, draftMode) === trainerMode) {
+      setDraftMode(trainerMode)
+    }
+  }, [draft, draftMode, trainerMode])
+
   const changeDraft = useCallback((value: string) => {
     setDraft(value)
     setDraftMode(trainerMode)
