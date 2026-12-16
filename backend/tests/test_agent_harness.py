@@ -7960,3 +7960,92 @@ async def test_repair_messages_compressed_before_material_slices_and_capped(tmp_
         assert len(observed_repair_prev[0]) <= 1215
     finally:
         await engine.dispose()
+
+
+def test_repair_message_includes_sanitized_loc_with_error_type() -> None:
+    """DF-01A: repair-подсказка при schema_validation_error показывает loc и тип ошибки."""
+    from app.agent.runner import _build_safe_repair_message
+    from app.agent.tools import ToolContext
+    from app.core.errors import AppError
+
+    err = AppError(
+        code="LLM_INVALID_JSON",
+        message="Ошибка схемы",
+        status_code=502,
+        details={
+            "reason": "schema_validation_error",
+            "violations": ["string_type", "extra_forbidden"],
+            "errors": [
+                {"type": "string_type", "loc": ["hypothesis_verdicts", 0, "evidence"]},
+                {"type": "string_type", "loc": ["next_actions", 0]},
+                {"type": "extra_forbidden", "loc": ["roles", 0, "goals", 0, "<key>"]},
+            ],
+        },
+    )
+    dummy_ctx = ToolContext(
+        session_factory=None,  # type: ignore[arg-type]
+        project_id="p1",
+        owner_id="u1",
+        turn_nonce="nonce-test",
+    )
+    msg = _build_safe_repair_message(err, dummy_ctx, active_field=None, repair_attempt=1)
+    assert "hypothesis_verdicts.0.evidence (string_type)" in msg
+    assert "next_actions.0 (string_type)" in msg
+    assert "roles.0.goals.0.<key> (extra_forbidden)" in msg
+    assert "простыми строками" in msg
+    assert "Удали лишние ключи" in msg
+
+
+def test_draft_violation_catches_rebuild_phrase_without_draft() -> None:
+    """Фраза кнопки «Пересобрать по последней версии» требует draft при прочитанном M01."""
+    from app.agent.runner import _draft_violation
+    from app.agent.tools import ToolContext
+    from app.llm.base import LLMRequest, MaterialCatalogItem
+    from app.schemas.dialog import AIEnvelope
+
+    dummy_ctx = ToolContext(
+        session_factory=None,  # type: ignore[arg-type]
+        project_id="p1",
+        owner_id="u1",
+        turn_nonce="nonce-test",
+        read_source_codes={"M01"},
+        read_source_slices={"M01": "Студент ищет розетку в коворкинге."},
+    )
+    req = LLMRequest(
+        project_id="p1",
+        dialog_id="d1",
+        mode="research_analysis",
+        style="coach",
+        user_message=(
+            "Пересобери черновик для раздела «Анализ» с учётом последней сохранённой версии."
+        ),
+        requested_material_ids=["M01"],
+        available_materials=[
+            MaterialCatalogItem(
+                code="M01",
+                title="Интервью",
+                kind="interview",
+                status="conducted",
+                chars=120,
+            )
+        ],
+    )
+    env = AIEnvelope(
+        mode="research_analysis",
+        reply="Собрал наблюдение по M01.",
+        questions=[],
+        quick_replies=[],
+        cited_source_ids=[],
+        evidence_quotes=[],
+        draft=None,
+    )
+    assert (
+        _draft_violation(
+            env,
+            req,
+            dummy_ctx,
+            skip_required=False,
+            materials_tool_called=True,
+        )
+        == "DRAFT_REQUIRED"
+    )

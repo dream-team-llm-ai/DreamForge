@@ -23,7 +23,7 @@ const {
   resolveVisibleTrailEntry,
 } = await vite.ssrLoadModule('/src/workspace/DecisionTrail.tsx')
 const { Ikr, checkIkrImplementationBias } = await vite.ssrLoadModule('/src/workspace/Ikr.tsx')
-const { Smarter } = await vite.ssrLoadModule('/src/workspace/Smarter.tsx')
+const { Smarter, getSmarterReviewBanner } = await vite.ssrLoadModule('/src/workspace/Smarter.tsx')
 const { Research } = await vite.ssrLoadModule('/src/workspace/Research.tsx')
 const { Canvas } = await vite.ssrLoadModule('/src/workspace/Canvas.tsx')
 const { StoryMap } = await vite.ssrLoadModule('/src/workspace/StoryMap.tsx')
@@ -482,6 +482,25 @@ test('Идея 6.2: checkIkrImplementationBias и Ikr показывают сп�
   })
   assert.ok(botBias)
 
+  for (const biasedText of [
+    'Сделать приложение для студентов',
+    'Сделать сайт для клиентов',
+    'Сделать удобное приложение для студентов',
+  ]) {
+    assert.ok(
+      checkIkrImplementationBias({ levels: [biasedText, '', ''], funnel: [] }),
+      `Ожидалась мягкая подсказка 6.2 для: ${biasedText}`,
+    )
+  }
+
+  assert.equal(
+    checkIkrImplementationBias({
+      levels: ['Приложение помогает студенту находить аудиторию за 2 минуты без очередей', '', ''],
+      funnel: [],
+    }),
+    null,
+  )
+
   assert.equal(
     checkIkrImplementationBias({
       levels: ['Пользователь сразу видит расход без ручного ввода', '', ''],
@@ -530,4 +549,60 @@ test('Идея 6.2: checkIkrImplementationBias и Ikr показывают сп�
   assert.ok(hintRule, 'ожидается правило .ikr-soft-hint')
   assert.doesNotMatch(hintRule[0], /border-left/)
   assert.doesNotMatch(hintRule[0], /box-shadow/)
+})
+
+test('DF-04: Smarter отображает баннер пересмотра и confirmArtifactReviewed подключён симметрично', () => {
+  assert.equal(getSmarterReviewBanner(false, 'ikr'), null)
+  const ikrTriggerBanner = getSmarterReviewBanner(true, 'ikr')
+  assert.equal(ikrTriggerBanner?.triggerTitle, 'ИКР')
+  assert.match(ikrTriggerBanner?.reason ?? '', /Раздел «ИКР» обновился позже SMARTER/)
+  const selfTriggerBanner = getSmarterReviewBanner(true, 'smarter')
+  assert.equal(selfTriggerBanner?.triggerTitle, null)
+
+  const baseCriteria = {
+    specific: 'Конкретная цель',
+    measurable: '',
+    achievable: '',
+    relevant: '',
+    time_bound: '',
+    evaluate: '',
+    reevaluate: '',
+  }
+  const reviewHtml = renderToStaticMarkup(
+    createElement(Smarter, {
+      value: { criteria: baseCriteria, expanded: null },
+      onChange: () => {},
+      error: '',
+      needsReview: true,
+      reviewTrigger: 'ikr',
+      onConfirmReviewed: async () => {},
+    }),
+  )
+  assert.match(reviewHtml, /class="smarter-review-banner"/)
+  assert.match(reviewHtml, /Нужно пересмотреть критерии/)
+  assert.match(reviewHtml, /Раздел «ИКР» обновился позже SMARTER/)
+  assert.match(reviewHtml, /Проверено — сохранить актуальность/)
+
+  const cleanHtml = renderToStaticMarkup(
+    createElement(Smarter, {
+      value: { criteria: baseCriteria, expanded: null },
+      onChange: () => {},
+      error: '',
+      needsReview: false,
+    }),
+  )
+  assert.doesNotMatch(cleanHtml, /smarter-review-banner/)
+
+  const smarterCss = readFileSync(join(root, 'src/workspace/smarter.css'), 'utf8')
+  assert.match(smarterCss, /\.smarter-review-banner\s*\{/)
+  assert.match(smarterCss, /@media \(pointer: coarse\)[\s\S]*\.smarter-review-confirm-btn/)
+  assert.match(smarterCss, /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.smarter-review-confirm-btn/)
+
+  const contextSrc = readFileSync(join(root, 'src/workspace/WorkspaceContext.tsx'), 'utf8')
+  const panelSrc = readFileSync(join(root, 'src/workspace/WorkspacePanel.tsx'), 'utf8')
+  assert.match(contextSrc, /confirmArtifactReviewed:\s*\(module:\s*ArtifactModule\)\s*=>\s*Promise<void>/)
+  assert.doesNotMatch(contextSrc, /confirmCanvasReviewed/)
+  assert.match(panelSrc, /actions\.confirmArtifactReviewed\('smarter'\)/)
+  assert.match(panelSrc, /actions\.confirmArtifactReviewed\('canvas'\)/)
+  assert.match(panelSrc, /actions\.confirmArtifactReviewed\('story_map'\)/)
 })

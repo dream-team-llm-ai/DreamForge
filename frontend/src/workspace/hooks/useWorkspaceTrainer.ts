@@ -142,6 +142,32 @@ export function resolveRebuildStyleOverride(
   }
 }
 
+export interface SendOverride {
+  mode?: TrainerMode
+  activeField?: string | null
+  targetId?: string | null
+  style?: TrainerStyle
+  statusNotice?: string
+}
+
+interface FailedSendParams {
+  text: string
+  topic?: PromptId
+  quickReplySourceIds?: string[]
+  useOriginalSources: boolean
+  override?: SendOverride
+  mode: TrainerMode
+}
+
+/** Проверяет, доступна ли кнопка повтора отправки сообщения ИИ-тренеру. */
+export function canTriggerTrainerRetry(
+  pendingDialog: string | undefined,
+  draft: string,
+  canRetrySend: boolean,
+): boolean {
+  return !pendingDialog && (Boolean(draft.trim()) || canRetrySend)
+}
+
 type EnqueueFn = <T>(key: string, save: () => Promise<T>) => Promise<T>
 
 export function trainerTurnPayload(
@@ -323,6 +349,8 @@ export function useWorkspaceTrainer(params: {
   const [pendingDialog, setPendingDialog] = useState<string>()
   const [chatError, setChatError] = useState('')
   const [sendError, setSendError] = useState<{ mode: TrainerMode; details: string }>()
+  const [lastFailedSend, setLastFailedSend] = useState<FailedSendParams | null>(null)
+  const lastFailedSendRef = useRef<FailedSendParams | null>(null)
   const [chatStatusNotice, setChatStatusNotice] = useState('')
 
   useEffect(() => {
@@ -399,6 +427,8 @@ export function useWorkspaceTrainer(params: {
       }
       pendingNewDialogIdRef.current.delete(dialogScope)
       lastFailedDraftRef.current = ''
+      lastFailedSendRef.current = null
+      setLastFailedSend(null)
       setActiveDialogs(current => ({ ...current, [dialogScope]: id ?? null }))
       setDraft('')
       setMaterialIds([])
@@ -421,16 +451,10 @@ export function useWorkspaceTrainer(params: {
   const send = useCallback(
     async (
       text: string,
-      _topic?: PromptId,
+      topic?: PromptId,
       quickReplySourceIds?: string[],
       useOriginalSources = false,
-      override?: {
-        mode?: TrainerMode
-        activeField?: string | null
-        targetId?: string | null
-        style?: TrainerStyle
-        statusNotice?: string
-      },
+      override?: SendOverride,
     ) => {
       const content = text.trim()
       const effectiveMode = override?.mode ?? trainerMode
@@ -605,9 +629,21 @@ export function useWorkspaceTrainer(params: {
           return { ...previous, [resolvedScope]: detail.id }
         })
         if (matchingTurn.run_status === 'failed') {
+          const failedParams: FailedSendParams = {
+            text,
+            topic,
+            quickReplySourceIds,
+            useOriginalSources,
+            override,
+            mode: effectiveMode,
+          }
+          lastFailedSendRef.current = failedParams
+          setLastFailedSend(failedParams)
           setSendError({ mode: effectiveMode, details: 'Предыдущий ход завершился ошибкой.' })
           return
         }
+        lastFailedSendRef.current = null
+        setLastFailedSend(null)
         if (!override) {
           setDraft(previous =>
             previous === text || (lastFailedDraftRef.current && previous.trim() === lastFailedDraftRef.current)
@@ -625,6 +661,16 @@ export function useWorkspaceTrainer(params: {
       } catch (error) {
         if (controller.signal.aborted || seq !== sendSeqRef.current) return
         if (!override) lastFailedDraftRef.current = content
+        const failedParams: FailedSendParams = {
+          text,
+          topic,
+          quickReplySourceIds,
+          useOriginalSources,
+          override,
+          mode: effectiveMode,
+        }
+        lastFailedSendRef.current = failedParams
+        setLastFailedSend(failedParams)
         if (isFirst && error instanceof ApiError && error.status >= 400 && error.status < 600) {
           resetFailedFirst = true
         }
@@ -850,6 +896,18 @@ export function useWorkspaceTrainer(params: {
     [send, trainerStyle],
   )
 
+  const retryLastSend = useCallback(async () => {
+    const saved = lastFailedSendRef.current
+    if (!saved || saved.mode !== trainerMode) return
+    await send(
+      saved.text,
+      saved.topic,
+      saved.quickReplySourceIds,
+      saved.useOriginalSources,
+      saved.override,
+    )
+  }, [send, trainerMode])
+
   return {
     dialogs,
     persistedDialogIds: persistedDialogIdsRef.current,
@@ -868,9 +926,11 @@ export function useWorkspaceTrainer(params: {
     pendingDialog,
     chatError,
     sendError: sendError?.mode === trainerMode ? sendError.details : undefined,
+    canRetrySend: Boolean(lastFailedSend && lastFailedSend.mode === trainerMode),
     chatStatusNotice,
     selectDialog,
     send,
+    retryLastSend,
     applyDraft,
     dismissDraft,
     rebuildDraft,

@@ -1,5 +1,6 @@
-import { useRef, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useRef, type KeyboardEvent } from 'react'
 import { LegalLinks, LegalReturnActions, resolvePilotOperator, type PilotOperator } from './Legal'
+import { syncFaqJsonLd } from './seo'
 import { BackLink, SupportPageLayout, type HeaderAccountProps } from './ui'
 
 type FaqItem = {
@@ -18,7 +19,7 @@ export function nextFaqSummaryIndex(currentIndex: number, total: number, key: st
   return null
 }
 
-function buildFaqItems(operator: PilotOperator): readonly FaqItem[] {
+export function buildFaqItems(operator: PilotOperator): readonly FaqItem[] {
   return [
     {
       id: 'faq-team',
@@ -61,9 +62,14 @@ function buildFaqItems(operator: PilotOperator): readonly FaqItem[] {
 
 export function Help(props: HeaderAccountProps & { operator?: PilotOperator } = {}) {
   const { profile, operator, ...headerProps } = props
-  const activeOperator = operator ?? resolvePilotOperator()
-  const items = buildFaqItems(activeOperator)
+  const { name: operatorName, contact: operatorContact } = operator ?? resolvePilotOperator()
+  const items = useMemo(
+    () => buildFaqItems({ name: operatorName, contact: operatorContact }),
+    [operatorName, operatorContact],
+  )
   const summaryRefs = useRef<Array<HTMLElement | null>>([])
+
+  useEffect(() => syncFaqJsonLd(items), [items])
 
   function handleSummaryKeyDown(index: number, event: KeyboardEvent<HTMLElement>) {
     const nextIndex = nextFaqSummaryIndex(index, items.length, event.key)

@@ -5,7 +5,8 @@ import {
   canAddStoryMapNodes,
   countStoryMapNodes,
 } from '../api/artifacts'
-import { pythonJsonByteLength } from '../api/client'
+import { errorMessage, pythonJsonByteLength } from '../api/client'
+import { OVERVIEW_MODULE_TITLES, type ProjectOverviewModuleKey } from '../api/projects'
 import type { StoryMapData, UsmGoal, UsmRole, UsmTask } from '../api/types'
 import { Icon, IconButton } from './Icon'
 import './artifact.css'
@@ -32,12 +33,53 @@ function firstTaskInRole(role: UsmRole | null): UsmTask | null {
   return null
 }
 
-export function StoryMap({ value: data, onChange, error, onFieldFocus, decisionTrail }: {
+export interface StoryMapReviewBanner {
+  triggerTitle: string | null
+  reason: string
+}
+
+/** Возвращает данные спокойного баннера пересмотра User Story Map. */
+export function getStoryMapReviewBanner(
+  needsReview: boolean,
+  reviewTrigger?: string | null,
+): StoryMapReviewBanner | null {
+  if (!needsReview) return null
+
+  const triggerKey =
+    typeof reviewTrigger === 'string' &&
+    reviewTrigger !== 'story_map' &&
+    Object.hasOwn(OVERVIEW_MODULE_TITLES, reviewTrigger)
+      ? (reviewTrigger as ProjectOverviewModuleKey)
+      : null
+  const triggerTitle = triggerKey ? OVERVIEW_MODULE_TITLES[triggerKey] : null
+  const reason = triggerTitle
+    ? `Раздел «${triggerTitle}» обновился позже User Story Map — проверьте роли, цели и задачи.`
+    : 'Обновился предыдущий этап — проверьте актуальность User Story Map и подтвердите решение.'
+
+  return {
+    triggerTitle,
+    reason,
+  }
+}
+
+export function StoryMap({
+  value: data,
+  onChange,
+  error,
+  onFieldFocus,
+  decisionTrail,
+  needsReview = false,
+  reviewTrigger = null,
+  onConfirmReviewed,
+}: {
   value: StoryMapData
   onFieldFocus?: (field: string) => void
   onChange: (next: StoryMapData) => void
   error?: string
   decisionTrail?: ReactNode
+  needsReview?: boolean
+  reviewTrigger?: string | null
+  onConfirmReviewed?: () => Promise<void> | void
 }) {
   const value: StoryMapData = Array.isArray(data.roles) ? data : { roles: [] }
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(value.roles[0]?.id ?? null)
@@ -46,9 +88,12 @@ export function StoryMap({ value: data, onChange, error, onFieldFocus, decisionT
   )
   const [confirmDeleteRoleId, setConfirmDeleteRoleId] = useState<string | null>(null)
   const [limitError, setLimitError] = useState('')
+  const [confirming, setConfirming] = useState(false)
+  const [confirmError, setConfirmError] = useState('')
   const [focusTarget, setFocusTarget] = useState<'role' | 'task' | null>(null)
   const roleInputRef = useRef<HTMLInputElement | null>(null)
   const taskTitleRef = useRef<HTMLInputElement | null>(null)
+  const reviewBanner = getStoryMapReviewBanner(needsReview, reviewTrigger)
 
   const totalNodes = countStoryMapNodes(value)
   const canAdd = canAddStoryMapNodes(value, 1)
@@ -67,6 +112,23 @@ export function StoryMap({ value: data, onChange, error, onFieldFocus, decisionT
       setFocusTarget(null)
     }
   }, [focusTarget, activeRole?.id, activeTask?.id])
+
+  useEffect(() => {
+    if (!needsReview) setConfirmError('')
+  }, [needsReview])
+
+  async function handleConfirmReviewed() {
+    if (!onConfirmReviewed || confirming) return
+    setConfirming(true)
+    setConfirmError('')
+    try {
+      await onConfirmReviewed()
+    } catch (err) {
+      setConfirmError(errorMessage(err, 'Не удалось сохранить подтверждение актуальности User Story Map.'))
+    } finally {
+      setConfirming(false)
+    }
+  }
 
   function commitMap(next: StoryMapData): boolean {
     if (pythonJsonByteLength(next) > MAX_ARTIFACT_JSON_BYTES) {
@@ -238,6 +300,31 @@ export function StoryMap({ value: data, onChange, error, onFieldFocus, decisionT
           </button>}
         </div>
       </header>
+
+      {reviewBanner && (
+        <aside className="story-map-review-banner" aria-label="Требуется пересмотр User Story Map">
+          <div className="story-map-review-copy">
+            <strong>Нужно пересмотреть карту</strong>
+            <p>{reviewBanner.reason}</p>
+          </div>
+          {onConfirmReviewed && (
+            <button
+              type="button"
+              className="story-map-review-confirm-btn"
+              disabled={confirming}
+              aria-busy={confirming}
+              onClick={() => void handleConfirmReviewed()}
+            >
+              {confirming ? 'Сохраняем…' : 'Проверено — сохранить актуальность'}
+            </button>
+          )}
+          {confirmError && (
+            <p className="field-error story-map-review-error" role="alert">
+              {confirmError}
+            </p>
+          )}
+        </aside>
+      )}
 
       {decisionTrail}
 

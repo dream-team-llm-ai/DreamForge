@@ -82,6 +82,7 @@ function WorkspaceErrorView({
 }
 
 export const MIN_SPLIT_PANE_PX = 340
+export const WORKSPACE_SEARCH_HIGHLIGHT_MS = 2600
 
 export function shouldCollapseSplitPanels(panelWidth: number, split: number): boolean {
   if (panelWidth <= 0) return false
@@ -227,7 +228,7 @@ function WorkspaceShell() {
           highlightedElRef.current = null
         }
         highlightTimerRef.current = null
-      }, 1200)
+      }, WORKSPACE_SEARCH_HIGHLIGHT_MS)
       actions.clearSearchAnchor()
     }
 
@@ -269,8 +270,10 @@ function WorkspaceShell() {
     () => () => {
       if (highlightTimerRef.current !== null) {
         window.clearTimeout(highlightTimerRef.current)
+        highlightTimerRef.current = null
       }
       highlightedElRef.current?.classList.remove('workspace-search-highlight')
+      highlightedElRef.current = null
     },
     [],
   )

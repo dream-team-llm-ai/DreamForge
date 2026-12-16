@@ -22,6 +22,7 @@ const {
   mergeAndGroupSearchOptions,
   splitHighlightSegments,
 } = await vite.ssrLoadModule('/src/workspace/workspaceSearchModel.ts')
+const { WORKSPACE_SEARCH_HIGHLIGHT_MS } = await vite.ssrLoadModule('/src/workspace/Workspace.tsx')
 const { WorkspaceSearchBox } = await vite.ssrLoadModule('/src/workspace/WorkspaceSearch.tsx')
 const { AppHeader } = await vite.ssrLoadModule('/src/ui.tsx')
 const { Ikr } = await vite.ssrLoadModule('/src/workspace/Ikr.tsx')
@@ -250,11 +251,16 @@ test('Экраны артефактов рендерят стабильные я
   assert.match(sprintsHtml, /id="search-item-sprint-1"/)
 })
 
-test('workspaceSearch CSS уважает prefers-reduced-motion, а TSX не использует dangerouslySetInnerHTML', () => {
+test('workspaceSearch и workspace CSS уважают prefers-reduced-motion, а TSX не использует dangerouslySetInnerHTML', () => {
+  assert.equal(WORKSPACE_SEARCH_HIGHLIGHT_MS, 2600)
   const tsx = readFileSync(join(root, 'src/workspace/WorkspaceSearch.tsx'), 'utf8')
-  const css = readFileSync(join(root, 'src/workspace/workspaceSearch.css'), 'utf8')
+  const searchCss = readFileSync(join(root, 'src/workspace/workspaceSearch.css'), 'utf8')
+  const workspaceCss = readFileSync(join(root, 'src/workspace/workspace.css'), 'utf8')
   assert.equal(tsx.includes('dangerouslySetInnerHTML'), false)
-  assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/)
-  assert.match(css, /@media\s*\(max-width:\s*768px\)/)
-  assert.match(css, /\.workspace-search-highlight\s*\{/)
+  assert.match(searchCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)/)
+  assert.match(searchCss, /@media\s*\(max-width:\s*768px\)/)
+  assert.match(searchCss, /\.workspace-search-highlight\s*\{/)
+  assert.match(workspaceCss, /\.workspace-search-highlight\s*\{[\s\S]*outline:\s*2px solid var\(--accent\)/)
+  assert.match(workspaceCss, /@keyframes workspace-search-ring/)
+  assert.match(workspaceCss, /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.workspace-search-highlight::after\s*\{\s*animation:\s*none;/)
 })

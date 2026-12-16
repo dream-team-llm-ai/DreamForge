@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getArtifact, materialsApi } from './api/artifacts'
-import { BACKLOG_STATUS_LABELS, backlogApi } from './api/backlog'
+import { BACKLOG_STATUS_LABELS, backlogApi, safeExternalHttpUrl } from './api/backlog'
 import { errorMessage } from './api/client'
 import { projectApi } from './api/projects'
 import { sprintsApi } from './api/sprints'
@@ -29,7 +29,7 @@ export type ExportSection = {
 }
 export type ExportData = {
   sections: ExportSection[]
-  backlog: Array<[string, string, string]>
+  backlog: Array<[string, string, string, string | null]>
   backlogNeedsReview?: boolean
   backlogReviewStatusUnknown?: boolean
   savedCount: number
@@ -37,6 +37,15 @@ export type ExportData = {
   reviewStatusUnavailable?: boolean
 }
 const reviewLabels: Record<TeamReviewKind, string> = { daily: 'Дейли', demo: 'Демо', retro: 'Ретроспектива' }
+
+/** Безопасно форматирует ячейку «Результат» для таблицы экспорта (ссылка только для http/https). */
+export function formatExportResultCell(raw?: string | null): { href: string | null; label: string } {
+  const trimmed = typeof raw === 'string' ? raw.trim() : ''
+  if (!trimmed) return { href: null, label: '—' }
+  const safeHref = safeExternalHttpUrl(trimmed)
+  if (safeHref) return { href: safeHref, label: safeHref }
+  return { href: null, label: trimmed }
+}
 
 /** Форматирует ISO-дату (YYYY-MM-DD или timestamp) в DD.MM.YYYY, возвращая пустую строку при некорректном значении. */
 export function formatDateRu(iso: string | null | undefined): string {
@@ -136,10 +145,11 @@ export function buildExportData({
     },
   ]
 
-  const backlogRows: Array<[string, string, string]> = backlogItems.map(item => [
+  const backlogRows: Array<[string, string, string, string | null]> = backlogItems.map(item => [
     item.title ?? '',
     BACKLOG_STATUS_LABELS[item.status] ?? item.status ?? '',
     (item.acceptance_criteria ?? []).join('\n'),
+    item.result_url ?? null,
   ])
   const backlogNeedsReview = reviewByKey.get('backlog') ?? false
   const backlogReviewStatusUnknown = overviewUnavailable
@@ -267,10 +277,38 @@ export function ProjectExportView({
                 </span>
               </div>
               <table className="export-table">
-                <thead><tr><th scope="col">Задача</th><th scope="col">Статус</th><th scope="col">Критерии приёмки</th></tr></thead>
-                <tbody>{exportData.backlog.map(([title, status, criteria], index) => (
-                  <tr key={index}><td>{title}</td><td>{status}</td><td>{criteria}</td></tr>
-                ))}</tbody>
+                <thead>
+                  <tr>
+                    <th scope="col">Задача</th>
+                    <th scope="col">Статус</th>
+                    <th scope="col">Критерии приёмки</th>
+                    <th scope="col">Результат</th>
+                  </tr>
+                </thead>
+                <tbody>{exportData.backlog.map(([title, status, criteria, resultUrl], index) => {
+                  const resultCell = formatExportResultCell(resultUrl)
+                  return (
+                    <tr key={index}>
+                      <td>{title}</td>
+                      <td>{status}</td>
+                      <td>{criteria}</td>
+                      <td>
+                        {resultCell.href ? (
+                          <a
+                            className="export-result-link"
+                            href={resultCell.href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            {resultCell.label}
+                          </a>
+                        ) : (
+                          <span>{resultCell.label}</span>
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}</tbody>
               </table>
             </section>
           )}

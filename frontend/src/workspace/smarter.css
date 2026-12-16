@@ -17,6 +17,72 @@
   font-weight: 500;
 }
 .smarter-eval-badge[data-eval="team-check"] { border-color: #c7d2fe; background: #eef2ff; color: var(--accent-hover); }
+.smarter-review-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid #fde68a;
+  border-radius: 8px;
+  background: #fffbeb;
+  color: #78350f;
+}
+.smarter-review-copy {
+  display: grid;
+  flex: 1 1 240px;
+  gap: 2px;
+  min-width: 0;
+}
+.smarter-review-copy strong {
+  color: #78350f;
+  font-size: 12.5px;
+  line-height: 17px;
+  font-weight: 600;
+}
+.smarter-review-copy p {
+  margin: 0;
+  color: #92400e;
+  font-size: 12px;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+.smarter-review-confirm-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  max-width: 100%;
+  padding: 5px 12px;
+  border: 1px solid #d97706;
+  border-radius: 6px;
+  background: var(--surface);
+  color: #92400e;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  text-align: center;
+  white-space: normal;
+  cursor: pointer;
+  transition: transform var(--dur-press, 140ms) var(--ease-out), background-color var(--dur-fast, 160ms) ease;
+}
+.smarter-review-confirm-btn:hover:enabled {
+  background: #fef3c7;
+  color: #78350f;
+}
+.smarter-review-confirm-btn:active:enabled {
+  transform: scale(0.98);
+}
+.smarter-review-confirm-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.smarter-review-error {
+  flex-basis: 100%;
+  margin: 0;
+}
 .smarter-assessment { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 18px; }
 .smarter-progress { display: flex; flex: none; gap: 5px; }
 .smarter-progress span { height: 4px; flex: 1; border-radius: 2px; background: var(--border); transition: background-color var(--dur-fast) ease; }
@@ -217,6 +283,7 @@
 
 @media (pointer: coarse) {
   .smarter-summary > summary,
+  .smarter-review-confirm-btn,
   .trainer-proposal .primary-button,
   .trainer-copy { min-height: 44px; }
 }
@@ -227,6 +294,7 @@
   .smarter-criterion,
   .smarter-letter,
   .smarter-chevron,
+  .smarter-review-confirm-btn,
   .trainer-proposal,
   .trainer-copy,
   .trainer-copy-status { transition: none; }

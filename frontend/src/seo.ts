@@ -196,6 +196,67 @@ function removeMeta(doc: Document, attrName: 'name' | 'property', attrValue: str
   doc.head.querySelector(`meta[${attrName}="${attrValue}"]`)?.remove()
 }
 
+export const FAQ_JSONLD_SCRIPT_ID = 'dreamforge-faq-jsonld'
+
+export type FaqJsonLdItem = {
+  question: string
+  answer: string
+}
+
+/** Сериализует JSON-LD с безопасным экранированием HTML-тегов и разделителей строк JS. */
+export function serializeJsonLd(payload: unknown): string {
+  return (JSON.stringify(payload) ?? 'null')
+    .replaceAll('<', '\\u003c')
+    .replaceAll('\u2028', '\\u2028')
+    .replaceAll('\u2029', '\\u2029')
+}
+
+/** Строит объект структурированных данных schema.org FAQPage по видимым вопросам /faq. */
+export function buildFaqPageJsonLd(items: readonly FaqJsonLdItem[]) {
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'FAQPage',
+    mainEntity: items.map(item => ({
+      '@type': 'Question',
+      name: item.question,
+      acceptedAnswer: {
+        '@type': 'Answer',
+        text: item.answer,
+      },
+    })),
+  }
+}
+
+/** Синхронизирует JSON-LD FAQPage в DOM и удаляет тег при уходе со страницы или при null. */
+export function syncFaqJsonLd(
+  items: readonly FaqJsonLdItem[] | null,
+  doc?: Document,
+): () => void {
+  const targetDoc = doc ?? (typeof document !== 'undefined' ? document : undefined)
+  if (!targetDoc) return () => {}
+
+  const selector = `script#${FAQ_JSONLD_SCRIPT_ID}`
+  const removeTag = () => {
+    targetDoc.head.querySelector(selector)?.remove()
+  }
+
+  if (!items || items.length === 0) {
+    removeTag()
+    return removeTag
+  }
+
+  const existing = targetDoc.head.querySelector(selector)
+  const script = existing ?? targetDoc.createElement('script')
+  script.setAttribute('type', 'application/ld+json')
+  if (!existing) {
+    script.setAttribute('id', FAQ_JSONLD_SCRIPT_ID)
+    targetDoc.head.appendChild(script)
+  }
+  script.textContent = serializeJsonLd(buildFaqPageJsonLd(items))
+
+  return removeTag
+}
+
 /** Синхронизирует title, description, robots, OpenGraph/Twitter и canonical в DOM при навигации. */
 export function applyDocumentSeo(meta: RouteSeoMeta, doc?: Document, origin?: string): void {
   const targetDoc = doc ?? (typeof document !== 'undefined' ? document : undefined)

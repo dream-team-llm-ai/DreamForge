@@ -190,3 +190,129 @@ async def test_workspace_search_finds_sprints_reviews_and_artifact_field_keys(
     assert rev_hits[0]["id"] == review_id
     assert rev_hits[0]["title"].startswith("Ретро · 2026-12-14")
     assert "телемост" in (rev_hits[0]["snippet"] or "")
+
+
+async def test_workspace_search_russian_word_forms_yo_normalization_and_exact_priority(
+    client: AsyncClient,
+) -> None:
+    """DF-05: ищет русские словоформы и ё/е, даёт приоритет точному совпадению без утечек."""
+    owner_h, _ = await _register(client, 4)
+    outsider_h, _ = await _register(client, 5)
+    project_id = await _create_project(client, owner_h, "Навигатор розеток")
+    foreign_id = await _create_project(client, outsider_h, "Чужой проект с розетками")
+    base = f"/api/v1/projects/{project_id}"
+
+    # Материал и артефакт со словоформами "розетками" и "розетка".
+    mat_resp = await client.post(
+        f"{base}/materials",
+        headers=owner_h,
+        json={
+            "title": "Наблюдение в коворкинге",
+            "kind": "note",
+            "content": "Розетка у окна всегда занята, а отчёт по корпусу готов.",
+        },
+    )
+    assert mat_resp.status_code == 201
+
+    art_resp = await client.put(
+        f"{base}/artifacts/canvas",
+        headers=owner_h,
+        json={
+            "expected_version": 0,
+            "data": {
+                "problem": [{"id": "c_p1", "text": "Карта корпусов с розетками отсутствует"}],
+                "solution": [{"id": "c_s1", "text": "Отчеты по свободным местам"}],
+            },
+        },
+    )
+    assert art_resp.status_code == 200
+
+    # Две задачи: первая (старее) содержит точное «розеток», вторая (новее) — «розетками».
+    exact_task = await client.post(
+        f"{base}/backlog",
+        headers=owner_h,
+        json={"title": "Схема свободных розеток на 3 этаже", "epic": "Навигация"},
+    )
+    assert exact_task.status_code == 201
+    inflected_task = await client.post(
+        f"{base}/backlog",
+        headers=owner_h,
+        json={"title": "Карта корпусов с розетками", "epic": "Навигация"},
+    )
+    assert inflected_task.status_code == 201
+
+    # Посторонний тоже создаёт задачу с точным словом — она не должна утечь в результаты owner.
+    foreign_task = await client.post(
+        f"/api/v1/projects/{foreign_id}/backlog",
+        headers=outsider_h,
+        json={"title": "Чужой поиск розеток"},
+    )
+    assert foreign_task.status_code == 201
+
+    hits_resp = await client.get(
+        "/api/v1/search",
+        headers=owner_h,
+        params={"q": "розеток", "project_id": project_id},
+    )
+    assert hits_resp.status_code == 200
+    hits = hits_resp.json()
+    kinds = {hit["kind"] for hit in hits}
+    assert {"material", "artifact", "task"}.issubset(kinds)
+    assert all(hit["project_id"] == project_id for hit in hits)
+
+    task_hits = [hit for hit in hits if hit["kind"] == "task"]
+    assert [hit["id"] for hit in task_hits] == [
+        exact_task.json()["id"],
+        inflected_task.json()["id"],
+    ]
+    assert all(hit["snippet"] is not None for hit in hits)
+
+    art_hit = next(hit for hit in hits if hit["kind"] == "artifact")
+    assert art_hit["field_key"] == "problem"
+    assert "розетками" in (art_hit["snippet"] or "").lower()
+
+    # ё <-> е нормализация работает в обе стороны.
+    yo_to_e = await client.get(
+        "/api/v1/search",
+        headers=owner_h,
+        params={"q": "отчёт", "project_id": project_id},
+    )
+    assert yo_to_e.status_code == 200
+    assert {hit["kind"] for hit in yo_to_e.json()} >= {"material", "artifact"}
+
+    e_to_yo = await client.get(
+        "/api/v1/search",
+        headers=owner_h,
+        params={"q": "отчет", "project_id": project_id},
+    )
+    assert e_to_yo.status_code == 200
+    assert {hit["kind"] for hit in e_to_yo.json()} >= {"material", "artifact"}
+
+    # Многословный запрос со словоформами ("студенческих групп" -> "студенческой группы").
+    multi_art = await client.put(
+        f"{base}/artifacts/smarter",
+        headers=owner_h,
+        json={
+            "expected_version": 0,
+            "data": {"specific": "Помощник для студенческой группы при поиске аудитории"},
+        },
+    )
+    assert multi_art.status_code == 200
+    multi_hits = await client.get(
+        "/api/v1/search",
+        headers=owner_h,
+        params={"q": "студенческих групп", "project_id": project_id},
+    )
+    assert multi_hits.status_code == 200
+    assert any(
+        hit["kind"] == "artifact" and hit["title"] == "smarter" and hit["field_key"] == "specific"
+        for hit in multi_hits.json()
+    )
+
+    assert (
+        await client.get(
+            "/api/v1/search",
+            headers=owner_h,
+            params={"q": "розеток", "project_id": foreign_id},
+        )
+    ).status_code == 404

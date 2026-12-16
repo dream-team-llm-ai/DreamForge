@@ -278,19 +278,19 @@ async def test_project_recap_three_members_isolation_and_no_draft_leaks(
         "label": "Открыть задачу в бэклоге",
     }
 
-    # В без открытых задач карточку не видит (has_personal_updates=False).
+    # DF-07: В без открытых задач видит свежие решения коллег (has_personal_updates=True).
     recap_c_resp = await client.get(
         f"/api/v1/projects/{project_id}/recap",
         headers=_auth(token_c),
     )
     assert recap_c_resp.status_code == 200, recap_c_resp.text
     recap_c = recap_c_resp.json()
-    assert recap_c["has_personal_updates"] is False
+    assert recap_c["has_personal_updates"] is True
     assert len(recap_c["recent_team_decisions"]) == 2
     assert recap_c["my_action_items"] == []
     assert recap_c["first_step"] is None
 
-    # А не видит свои собственные решения в recent_team_decisions.
+    # А не видит свои собственные решения в recent_team_decisions; без личных задач recap скрыт.
     recap_a_resp = await client.get(
         f"/api/v1/projects/{project_id}/recap",
         headers=_auth(token_a),
@@ -300,6 +300,32 @@ async def test_project_recap_three_members_isolation_and_no_draft_leaks(
     assert recap_a["has_personal_updates"] is False
     assert recap_a["recent_team_decisions"] == []
     assert recap_a["first_step"] is None
+
+    # Если у А есть активная задача при 0 решений коллег — recap включён и даёт first_step.
+    a_task = await client.post(
+        f"/api/v1/projects/{project_id}/backlog",
+        headers=_auth(token_a),
+        json={
+            "title": "Личная задача А",
+            "priority": "high",
+            "status": "todo",
+            "assignee_user_id": id_a,
+        },
+    )
+    assert a_task.status_code == 201, a_task.text
+    a_task_id = str(a_task.json()["id"])
+    recap_a_with_task = (
+        await client.get(f"/api/v1/projects/{project_id}/recap", headers=_auth(token_a))
+    ).json()
+    assert recap_a_with_task["has_personal_updates"] is True
+    assert recap_a_with_task["recent_team_decisions"] == []
+    assert recap_a_with_task["first_step"] == {
+        "target_tool": "backlog",
+        "item_kind": "backlog",
+        "item_id": a_task_id,
+        "item_title": "Личная задача А",
+        "label": "Открыть задачу в бэклоге",
+    }
 
     # Посторонний Д получает 404 NOT_FOUND.
     recap_d_resp = await client.get(
