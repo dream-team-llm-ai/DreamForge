@@ -424,6 +424,46 @@ def _extract_confirmed_ikr(project_artifacts: list[Artifact]) -> dict[str, Any] 
     return None
 
 
+_SMARTER_CONTEXT_FIELDS: tuple[str, ...] = (
+    "specific",
+    "measurable",
+    "achievable",
+    "relevant",
+    "time_bound",
+    "evaluate",
+    "reevaluate",
+    "final_statement",
+)
+
+
+def _extract_confirmed_smarter(project_artifacts: list[Artifact]) -> dict[str, Any] | None:
+    """Возвращает компактный 0-PII снимок сохранённого SMARTER без мутации ORM или None."""
+    for art in project_artifacts:
+        if art.module_type != "smarter":
+            continue
+        raw_ver: Any = art.current_version
+        if (
+            not isinstance(raw_ver, int)
+            or isinstance(raw_ver, bool)
+            or raw_ver <= 0
+            or art.status not in {"in_progress", "done"}
+        ):
+            return None
+        raw_data: Any = art.data_json
+        raw = raw_data if isinstance(raw_data, dict) else {}
+        snapshot: dict[str, Any] = {"version": int(raw_ver)}
+        has_text = False
+        for field_name in _SMARTER_CONTEXT_FIELDS:
+            raw_val = raw.get(field_name)
+            if isinstance(raw_val, str):
+                cleaned = raw_val.strip()
+                if cleaned:
+                    snapshot[field_name] = cleaned
+                    has_text = True
+        return snapshot if has_text else None
+    return None
+
+
 async def _validate_project_materials(
     session: AsyncSession,
     project_id: str,
@@ -1368,8 +1408,11 @@ async def _execute_locked_turn(
                 )
                 confirmed_ikr = (
                     _extract_confirmed_ikr(project_artifacts)
-                    if norm_mode == "research_plan"
+                    if norm_mode in {"research_plan", "smarter"}
                     else None
+                )
+                confirmed_smarter = (
+                    _extract_confirmed_smarter(project_artifacts) if norm_mode == "canvas" else None
                 )
                 (
                     resolved_target_id,
@@ -1491,6 +1534,7 @@ async def _execute_locked_turn(
                     current_artifact_version=current_artifact_version,
                     related_artifacts_summary=related_artifacts_summary,
                     confirmed_ikr=confirmed_ikr,
+                    confirmed_smarter=confirmed_smarter,
                     history=history,
                     project_title=project.title,
                     project_description=project.description,

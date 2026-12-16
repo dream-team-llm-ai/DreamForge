@@ -557,7 +557,15 @@
   }
 
   .account-settings-tabs {
-    padding-inline: 16px;
+    flex-wrap: wrap;
+    overflow-x: visible;
+    gap: 2px 4px;
+    padding: 8px 12px 0;
+  }
+
+  .account-settings-tab {
+    padding: 8px 8px 10px;
+    font-size: 12.5px;
   }
 
   .account-avatar-editor {

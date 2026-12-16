@@ -135,6 +135,10 @@ export function ProjectOverview({
       onOpenTrainer()
       return
     }
+    if (stepCopy.moduleKey && onOpenModule) {
+      onOpenModule(stepCopy.moduleKey)
+      return
+    }
     onOpen(stepCopy.toolId)
   }
 
@@ -199,7 +203,7 @@ export function ProjectOverview({
       <section className="overview-recommendation" aria-labelledby="overview-next-step">
         <span className="overview-step-icon" aria-hidden="true"><Icon name="overview-recommendation" /></span>
         <div className="overview-step-copy">
-          <p>Рекомендованный шаг</p>
+          <p>{stepCopy.isReviewWarning ? 'Требуется пересмотр' : 'Рекомендованный шаг'}</p>
           <h2 id="overview-next-step">{stepCopy.title}</h2>
           <p>{stepCopy.hint}</p>
         </div>
