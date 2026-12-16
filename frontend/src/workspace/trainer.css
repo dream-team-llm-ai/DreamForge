@@ -664,8 +664,32 @@
   .trainer-composer { min-height: 42px; padding: 6px 10px; gap: 6px; }
 }
 
+.trainer-context-conflict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-bottom: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--workspace-text);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.trainer-context-conflict .trainer-context-conflict-btn {
+  max-width: 100%;
+  color: var(--accent);
+  text-align: start;
+  white-space: normal;
+}
+
 @media (pointer: coarse) {
   .trainer-dismiss, .trainer-material-select, .trainer-overview-btn, .trainer-rebuild-btn, .trainer-style-option { min-height: 44px; height: auto; }
+  .trainer-context-conflict .trainer-context-conflict-btn { min-height: 44px; }
 }
 
 @media (max-width: 760px) and (pointer: coarse) {

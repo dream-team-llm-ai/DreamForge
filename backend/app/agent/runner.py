@@ -34,7 +34,7 @@ from app.llm.prompts import (
     scan_untrusted_inputs,
     wrap_untrusted_data,
 )
-from app.schemas.dialog import AIEnvelope
+from app.schemas.dialog import AIEnvelope, TrainerMode
 
 __all__ = [
     "MAX_JSON_REPAIR_ATTEMPTS",
@@ -48,6 +48,116 @@ MAX_MODEL_REQUESTS: Final[int] = 4
 MAX_JSON_REPAIR_ATTEMPTS: Final[int] = 2
 MIN_NEXT_CALL_REMAINING_S: Final[float] = 20.0
 MIN_REPAIR_REMAINING_S: Final[float] = 10.0
+
+_MODE_LABELS_RU: Final[dict[TrainerMode, str]] = {
+    "general": "Общий режим",
+    "ikr": "ИКР",
+    "research_plan": "План исследований",
+    "research_analysis": "Анализ исследований",
+    "smarter": "SMARTER",
+    "canvas": "Lean Canvas",
+    "story_map": "User Story Map",
+    "backlog": "Бэклог",
+    "sprint": "Спринт",
+    "team_review": "Встречи команды",
+}
+_MODE_TARGET_PATTERNS: Final[dict[TrainerMode, str]] = {
+    "smarter": r"smarter|смартер\w*",
+    "ikr": r"икр|идеальн\w+\s+конечн\w+\s+результат\w*",
+    "canvas": r"(?:lean\s+)?canvas|(?:лин\s+)?канвас\w*",
+    "story_map": r"user\s+story\s+map|usm|карт\w*\s+историй",
+    "research_plan": r"план\w*\s+исследовани\w*",
+    "research_analysis": r"анализ\w*\s+исследован\w*",
+    "backlog": r"б[эе]клог\w*",
+    "sprint": r"спринт\w*",
+    "team_review": (
+        r"встреч(?:а|у|и|е|ей|ам|ами|ах)\s+команд\w*|командн\w+\s+встреч\w*"
+        r"|ретро(?:спектив\w*)?|демо|дейли"
+    ),
+}
+_MODE_ACTION_FORMS = (
+    r"(?:с?формиру|сформулиру)(?:й(?:те)?|ем|ешь|ете)|с?формировать|сформулировать",
+    r"состав(?:ь(?:те)?|им|ишь|ите|ить|ляй(?:те)?|лять)",
+    r"с?дела(?:й(?:те)?|ем|ешь|ете|ть)",
+    r"созда(?:й(?:те)?|дим|шь|дите|ть|вай(?:те)?|вать)",
+    r"заполн(?:и(?:те)?|им|ишь|ите|ить|яй(?:те)?|ять)",
+    r"подготов(?:ь(?:те)?|им|ишь|ите|ить)|подготавлива(?:й(?:те)?|ть)",
+    r"обнов(?:и(?:те)?|им|ишь|ите|ить|ляй(?:те)?|лять)",
+    r"(?:пере)?соб(?:ери(?:те)?|рать|ер[её]м|ер[её]шь|ер[её]те|ирай(?:те)?|ирать)",
+    r"напиш(?:и(?:те)?|ем|ешь|ете)|написать|пиши(?:те)?|писать",
+    r"предложи(?:те|ть|м|шь)?|предлаг(?:ай(?:те)?|ать)",
+)
+_MODE_ACTION_RE = re.compile(
+    r"\b(?P<neg>не\s+(?:(?:надо|нужно)\s+)?)?(?:" + "|".join(_MODE_ACTION_FORMS) + r")\b",
+    re.IGNORECASE,
+)
+_MODE_SOURCE_MODIFIER = (
+    r"(?:(?:сохран[её]нн|текущ|утвержд[её]нн|прошл|наш|проверк|уточнени"
+    r"|обсуждени|результат|данн|основ|рамк|материал|итог)\w*|этого|этой|этих|уточнить)"
+)
+_MODE_SOURCE_TARGET = (
+    rf"(?:{_MODE_SOURCE_MODIFIER}\s+){{0,2}}"
+    rf"""(?:[:«„“"'()]\s*)*(?<!\w)(?:{"|".join(_MODE_TARGET_PATTERNS.values())})(?!\w)"""
+    r"""(?:\s*[»”“"'()]+)?"""
+)
+_MODE_SOURCE_RE = re.compile(
+    r"\b(?:по|из|для|ради|чтобы|о|об|про|на\s+основе|с\s+уч[её]том"
+    r"|используя|применяя|взяв|опираясь\s+на|исходя\s+из|с\s+помощью|учитывая)\s+"
+    rf"{_MODE_SOURCE_TARGET}(?:(?:\s+и\s+|\s*,\s*){_MODE_SOURCE_TARGET})*",
+    re.IGNORECASE,
+)
+_MODE_TARGETS = {
+    mode: re.compile(rf"\b(?:{pattern})\b", re.IGNORECASE)
+    for mode, pattern in _MODE_TARGET_PATTERNS.items()
+}
+_MODE_OBJECT_SEPARATOR_RE = re.compile(r"\s+(?:и|или)\s+|\s*,\s*", re.IGNORECASE)
+_MODE_NEGATED_OBJECT_RE = re.compile(r"^\s*(?:(?:а|но)\s+)?не\b", re.IGNORECASE)
+_MODE_ITEM_TITLE_RE = re.compile(
+    r"""\b((?:задач|карточк|пункт|шаг|гипотез|вопрос|элемент|названи)\w*)\s*"""
+    r"""(?:«[^»]{1,160}»|„[^“]{1,160}“|“[^”]{1,160}”|"[^"]{1,160}"|'[^']{1,160}')""",
+    re.IGNORECASE,
+)
+
+
+def _analyze_target_mode_request(
+    user_message: str, current_mode: TrainerMode
+) -> tuple[TrainerMode | None, list[TrainerMode]]:
+    if current_mode == "general":
+        return None, []
+
+    unique_targets: list[TrainerMode] = []
+    for clause in re.split(r"[.!?;…\n]", _MODE_ITEM_TITLE_RE.sub(r"\1 ", user_message)):
+        actions = list(_MODE_ACTION_RE.finditer(clause))
+        for index, action in enumerate(actions):
+            if action.group("neg"):
+                continue
+            next_start = actions[index + 1].start() if index + 1 < len(actions) else len(clause)
+            obj = _MODE_SOURCE_RE.sub(" ", clause[action.end() : next_start])
+            for chunk in _MODE_OBJECT_SEPARATOR_RE.split(obj):
+                if _MODE_NEGATED_OBJECT_RE.match(chunk):
+                    continue
+                first_mode: TrainerMode | None = None
+                first_start = len(chunk)
+                for mode, pattern in _MODE_TARGETS.items():
+                    target = pattern.search(chunk)
+                    if target is not None and target.start() < first_start:
+                        first_mode = mode
+                        first_start = target.start()
+                if first_mode is not None and first_mode not in unique_targets:
+                    unique_targets.append(first_mode)
+    if len(unique_targets) > 1:
+        return None, unique_targets
+    if unique_targets and current_mode != unique_targets[0]:
+        return unique_targets[0], []
+    return None, []
+
+
+def _detect_explicit_target_mode_conflict(
+    user_message: str, current_mode: TrainerMode
+) -> TrainerMode | None:
+    conflict_mode, _ = _analyze_target_mode_request(user_message, current_mode)
+    return conflict_mode
+
 
 _STATIC_SECURITY_REPAIR_HINT: Final[str] = (
     "Удали из ответа любые внутренние технические идентификаторы и верни ровно один валидный "
@@ -67,8 +177,25 @@ _TEXT_ONLY_PROPOSAL_CLAIM = re.compile(
     re.IGNORECASE,
 )
 _SMARTER_READY_DRAFT_RE = re.compile(
-    r"(?:пока[жз]\w*|да(?:й|йте|ть)|предлож\w*|сдела\w*|напиш\w*|сформиру\w*)[^.!?\n]{0,40}"
-    r"\b(?:готов\w+\s+вариант\w*|готов\w+\s+формулировк\w*)",
+    r"\b(?:пока[жз]\w*|да(?:й|йте|ть)|предлож\w*|сдела\w*|напиш\w*"
+    r"|сформиру\w*|с?формулир\w*|подготов\w*)"
+    r"[^.!?\n]{0,40}\bготов\w+\s+(?:вариант\w*|формулировк\w*)"
+    r"|\b(?:пока[жз]\w*|предлож\w*|сформиру\w*|подготов\w*)\s+вариант\w*",
+    re.IGNORECASE,
+)
+_SMARTER_PROXY_TERMS = (
+    r"\b(?:пиксел\w*|лайк\w*|цвет\w*|клик\w*\s+ради\s+клик\w*"
+    r"|(?:числ\w*|количеств\w*)\s+клик\w*)\b"
+)
+_SMARTER_MEASUREMENT_TERMS = (
+    r"\b(?:мери\w*|измер\w*|замер\w*|счита\w*|посчита\w*|метрик\w*|показател\w*"
+    r"|количеств\w*|число|можно|сколько)\b"
+)
+_SMARTER_PROXY_OR_EXPLAIN_RE = re.compile(
+    rf"{_SMARTER_MEASUREMENT_TERMS}[^.!?\n]*{_SMARTER_PROXY_TERMS}"
+    rf"|{_SMARTER_PROXY_TERMS}[^.!?\n]*(?:{_SMARTER_MEASUREMENT_TERMS}|\?)"
+    r"|\bпокрас\w*\s+кнопк\w*\s+в\s+\w+\b"
+    r"|\bобъясни\w*\s+[^.!?\n]*\bпростыми\s+словами\b|\bничего\s+не\s+понял\w*\b",
     re.IGNORECASE,
 )
 _SMARTER_SUFFICIENT_REPLY_RE = re.compile(
@@ -184,7 +311,7 @@ def _limit_envelope_to_single_question(envelope: AIEnvelope) -> AIEnvelope:
 
 
 def _normalize_smarter_ladder_envelope(envelope: AIEnvelope, request: LLMRequest) -> AIEnvelope:
-    """Ограничивает ответ без draft ровно одним вопросом на Ступенях 1–3 SMARTER и в coach-ИКР."""
+    """Ограничивает ответ без draft одним вопросом в лестнице SMARTER и в coach-ИКР."""
     if envelope.draft is not None:
         return envelope
     if request.mode == "ikr":
@@ -199,9 +326,11 @@ def _normalize_smarter_ladder_envelope(envelope: AIEnvelope, request: LLMRequest
         ):
             return envelope
         return _limit_envelope_to_single_question(envelope)
-    if request.mode != "smarter" or request.style == "autonomous":
+    if request.mode != "smarter" or _SMARTER_READY_DRAFT_RE.search(request.user_message):
         return envelope
-    if _SMARTER_READY_DRAFT_RE.search(request.user_message):
+    if _SMARTER_PROXY_OR_EXPLAIN_RE.search(request.user_message):
+        return _limit_envelope_to_single_question(envelope)
+    if request.style == "autonomous":
         return envelope
     smarter_turns = (
         max(0, request.smarter_consecutive_turns)
@@ -288,6 +417,9 @@ def _draft_violation(
     skip_required: bool,
     materials_tool_called: bool = False,
 ) -> str | None:
+    conflict_mode, multi_targets = _analyze_target_mode_request(request.user_message, request.mode)
+    if conflict_mode is not None or multi_targets:
+        return None
     draft = envelope.draft
     active_field = request.active_field
     if draft is not None:
@@ -298,22 +430,32 @@ def _draft_violation(
         return None
 
     conducted_needed = _requested_conducted_codes(request)
-    has_loaded_needed = bool(ctx.read_source_slices) and (
-        not conducted_needed or all(code in ctx.read_source_slices for code in conducted_needed)
+    if (
+        request.style == "autonomous"
+        and conducted_needed
+        and not materials_tool_called
+        and not ctx.read_source_slices
+    ):
+        return "MATERIALS_READ_REQUIRED"
+
+    smarter_step_four = (
+        request.mode == "smarter"
+        and (
+            request.smarter_consecutive_turns
+            if request.smarter_consecutive_turns is not None
+            else count_consecutive_smarter_turns(request.history)
+        )
+        >= 3
     )
     if request.style == "autonomous":
-        if (
-            (request.mode == "research_analysis" or bool(request.requested_material_ids))
-            and conducted_needed
-            and not materials_tool_called
-            and not ctx.read_source_slices
-        ):
-            return "MATERIALS_READ_REQUIRED"
         if not _NO_DRAFT_REQUEST.search(request.user_message) and not _NO_DRAFT_REASON.search(
             envelope.reply
         ):
             return "DRAFT_REQUIRED"
         return None
+    has_loaded_needed = bool(ctx.read_source_slices) and (
+        not conducted_needed or all(code in ctx.read_source_slices for code in conducted_needed)
+    )
     if (
         request.mode == "research_analysis" or bool(request.requested_material_ids)
     ) and _FALSE_UNREAD_CLAIM.search(envelope.reply):
@@ -346,21 +488,35 @@ def _draft_violation(
     ):
         return "DRAFT_REQUIRED"
 
+    has_question_for_user = bool(envelope.questions) or "?" in envelope.reply
+    ready_draft_requested = _SMARTER_READY_DRAFT_RE.search(request.user_message)
+    proxy_or_explain_requested = _SMARTER_PROXY_OR_EXPLAIN_RE.search(request.user_message)
+    is_sufficient_metric = bool(
+        SMARTER_SUFFICIENT_METRIC_RE.search(request.user_message) and not proxy_or_explain_requested
+    )
     if (
         request.mode == "smarter"
-        and not _SMARTER_READY_DRAFT_RE.search(request.user_message)
+        and not smarter_step_four
+        and not ready_draft_requested
         and _SMARTER_INVALID_PREMISE_REPLY_RE.search(envelope.reply)
     ):
         return None
 
-    smarter_turns = (
-        max(0, request.smarter_consecutive_turns)
-        if request.smarter_consecutive_turns is not None
-        else count_consecutive_smarter_turns(request.history)
-    )
     if (
-        request.mode == "smarter"
-        and smarter_turns >= 3
+        smarter_step_four
+        and has_question_for_user
+        and (
+            proxy_or_explain_requested
+            or "?" in request.user_message
+            or _SMARTER_INVALID_PREMISE_REPLY_RE.search(envelope.reply)
+        )
+        and not ready_draft_requested
+        and not _DRAFT_REQUEST.search(request.user_message)
+        and not is_sufficient_metric
+    ):
+        return None
+    if (
+        smarter_step_four
         and not _NO_DRAFT_REQUEST.search(request.user_message)
         and not _NO_DRAFT_REASON.search(envelope.reply)
     ):
@@ -370,7 +526,7 @@ def _draft_violation(
         and "?" not in request.user_message
         and not _NO_DRAFT_REQUEST.search(request.user_message)
         and not _NO_DRAFT_REASON.search(envelope.reply)
-        and SMARTER_SUFFICIENT_METRIC_RE.search(request.user_message)
+        and is_sufficient_metric
     ):
         return "DRAFT_REQUIRED"
     if (
@@ -383,12 +539,19 @@ def _draft_violation(
     ):
         return "DRAFT_REQUIRED"
 
+    if (
+        request.mode == "smarter"
+        and ready_draft_requested
+        and not _NO_DRAFT_REQUEST.search(request.user_message)
+        and not _NO_DRAFT_REASON.search(envelope.reply)
+    ):
+        return "DRAFT_REQUIRED"
     if envelope.questions:
         return None
     if (
         request.mode == "smarter"
         and "?" in envelope.reply
-        and not _SMARTER_READY_DRAFT_RE.search(request.user_message)
+        and not ready_draft_requested
         and not _DRAFT_REQUEST.search(request.user_message)
     ):
         return None
@@ -417,7 +580,6 @@ def _draft_violation(
             request.mode == "research_analysis"
             and _RESEARCH_CONCLUSIONS_REQUEST.search(user_message)
         )
-        or (request.mode == "smarter" and _SMARTER_READY_DRAFT_RE.search(user_message))
     )
     if (
         (request.mode == "research_analysis" or bool(request.requested_material_ids))
@@ -694,8 +856,42 @@ class AgentRunner:
         accept_meta: dict[str, Any] | None = None,
     ) -> AgentTurnResult:
         """Выполняет один логический ход тренера от сборки контекста до валидного AIEnvelope."""
-        loop = asyncio.get_running_loop()
         resolved_telemetry = telemetry if telemetry is not None else TurnTelemetry()
+        conflict_mode, multi_targets = _analyze_target_mode_request(
+            llm_request.user_message, llm_request.mode
+        )
+        reply = None
+        if multi_targets:
+            labels = ", ".join(f"«{_MODE_LABELS_RU[mode]}»" for mode in multi_targets)
+            reply = (
+                f"В запросе указаны несколько разделов: {labels}. "
+                "Отправьте правку для каждого раздела отдельным сообщением."
+            )
+        elif conflict_mode is not None:
+            current_label = _MODE_LABELS_RU[llm_request.mode]
+            target_label = _MODE_LABELS_RU[conflict_mode]
+            reply = (
+                f"Текущий контекст «{current_label}» не изменён. "
+                f"Чтобы продолжить работу над разделом «{target_label}», "
+                f"переключите контекст тренера на «{target_label}» "
+                "или откройте этот раздел рядом с тренером."
+            )
+        if reply is not None:
+            return AgentTurnResult(
+                envelope=AIEnvelope(
+                    mode=llm_request.mode,
+                    reply=reply,
+                    questions=[],
+                    quick_replies=[],
+                    draft=None,
+                ),
+                model_id=self._settings.gigachat_model,
+                prompt_version=PROMPT_VERSION,
+                telemetry=resolved_telemetry,
+                context_conflict=True,
+            )
+
+        loop = asyncio.get_running_loop()
         turn_nonce = generate_turn_nonce()
 
         messages = build_initial_messages(llm_request, nonce=turn_nonce)
