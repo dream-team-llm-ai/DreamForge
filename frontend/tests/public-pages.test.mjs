@@ -179,7 +179,8 @@ test('index.html содержит корректные метаданные, Ope
   assert.match(html, /<link rel="icon" href="\/favicon\.ico" sizes="32x32" \/>/)
   assert.match(html, /<link rel="apple-touch-icon" href="\/apple-touch-icon\.png" \/>/)
   assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest" \/>/)
-  assert.ok(!/<link[^>]+rel="canonical"/i.test(html), 'index.html не должен задавать статический canonical / для всех маршрутов')
+  assert.match(html, /<link rel="canonical" href="\/login" \/>/)
+  assert.match(html, /<meta property="og:url" content="\/login" \/>/)
 
   const ldMatch = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)
   assert.ok(ldMatch, 'Отсутствует JSON-LD')
@@ -307,6 +308,7 @@ test('public/ статические SEO-файлы, иконки и og-cover.pn
 
   const sitemap = readFileSync(join(publicDir, 'sitemap.xml'), 'utf8')
   assert.match(sitemap, /http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9/)
+  assert.ok(!/<lastmod>/i.test(sitemap), 'sitemap.xml не должен содержать фиктивные <lastmod>')
   const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => m[1])
   assert.deepEqual(locs, ['/login', '/register', '/faq', '/terms', '/privacy', '/consent', '/cookies'])
   assert.deepEqual(findExternalHttpUrls(sitemap), [])
@@ -391,9 +393,15 @@ test('deploy/Caddyfile отдаёт все SEO-файлы без ослабле�
   assert.equal(resolveSiteUrl({ DREAMFORGE_DOMAIN: 'dreamforge.example' }), 'https://dreamforge.example')
   assert.equal(resolveSiteUrl({ VITE_SITE_URL: 'https://df.urfu.ru/' }), 'https://df.urfu.ru')
 
-  const rewrittenHtml = rewriteSeoHtml(readFileSync(join(root, 'index.html'), 'utf8'), 'https://df.urfu.ru')
+  const rawIndexHtml = readFileSync(join(root, 'index.html'), 'utf8')
+  const rewrittenHtml = rewriteSeoHtml(rawIndexHtml, 'https://df.urfu.ru')
+  assert.match(rewrittenHtml, /<link rel="canonical" href="https:\/\/df\.urfu\.ru\/login" \/>/)
+  assert.match(rewrittenHtml, /<meta property="og:url" content="https:\/\/df\.urfu\.ru\/login" \/>/)
   assert.match(rewrittenHtml, /<meta property="og:image" content="https:\/\/df\.urfu\.ru\/og-cover\.png" \/>/)
   assert.match(rewrittenHtml, /<meta name="twitter:image" content="https:\/\/df\.urfu\.ru\/og-cover\.png" \/>/)
+  const unchangedHtml = rewriteSeoHtml(rawIndexHtml, '')
+  assert.match(unchangedHtml, /<link rel="canonical" href="\/login" \/>/)
+  assert.match(unchangedHtml, /<meta property="og:url" content="\/login" \/>/)
   const rewrittenLdMatch = rewrittenHtml.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)
   assert.ok(rewrittenLdMatch)
   assert.equal(JSON.parse(rewrittenLdMatch[1]).url, 'https://df.urfu.ru/')
@@ -595,4 +603,94 @@ test('AdminPanelView показывает предпросмотр адреса�
   )
   assert.match(loadingHtml, /class="admin-announcement-preview"/)
   assert.match(loadingHtml, /Список аккаунтов загружается/)
+})
+
+test('seo.ts и Help.tsx формируют безопасный JSON-LD FAQPage строго по 6 видимым вопросам и очищают тег при уходе', async () => {
+  const [{ FAQ_JSONLD_SCRIPT_ID, buildFaqPageJsonLd, serializeJsonLd, syncFaqJsonLd }, { buildFaqItems }, { resolvePilotOperator }] =
+    await Promise.all([
+      vite.ssrLoadModule('/src/seo.ts'),
+      vite.ssrLoadModule('/src/Help.tsx'),
+      vite.ssrLoadModule('/src/Legal.tsx'),
+    ])
+
+  const faqItems = buildFaqItems(resolvePilotOperator({}))
+  assert.equal(faqItems.length, 6)
+
+  const jsonLd = buildFaqPageJsonLd(faqItems)
+  assert.equal(jsonLd['@context'], 'https://schema.org')
+  assert.equal(jsonLd['@type'], 'FAQPage')
+  assert.equal(jsonLd.mainEntity.length, 6)
+  assert.deepEqual(
+    jsonLd.mainEntity.map(entry => ({
+      type: entry['@type'],
+      question: entry.name,
+      answerType: entry.acceptedAnswer['@type'],
+      answer: entry.acceptedAnswer.text,
+    })),
+    faqItems.map(item => ({
+      type: 'Question',
+      question: item.question,
+      answerType: 'Answer',
+      answer: item.answer,
+    })),
+  )
+
+  const unsafePayload = { text: '</script><script>alert(1)</script>\u2028\u2029' }
+  const serialized = serializeJsonLd(unsafePayload)
+  assert.ok(!serialized.includes('<'))
+  assert.ok(serialized.includes('\\u003c'))
+  assert.ok(serialized.includes('\\u2028'))
+  assert.ok(serialized.includes('\\u2029'))
+  assert.deepEqual(JSON.parse(serialized), unsafePayload)
+
+  const headChildren = []
+  const makeNode = tagName => {
+    const attrs = new Map()
+    return {
+      tagName,
+      textContent: '',
+      setAttribute(name, value) { attrs.set(name, String(value)) },
+      getAttribute(name) { return attrs.get(name) ?? null },
+      remove() {
+        const idx = headChildren.indexOf(this)
+        if (idx >= 0) headChildren.splice(idx, 1)
+      },
+    }
+  }
+  const mockDoc = {
+    head: {
+      appendChild(node) { headChildren.push(node) },
+      querySelector(selector) {
+        const scriptMatch = /^script#([A-Za-z0-9_-]+)$/.exec(selector)
+        if (scriptMatch) {
+          return headChildren.find(n => n.tagName === 'script' && n.getAttribute('id') === scriptMatch[1]) ?? null
+        }
+        return null
+      },
+    },
+    createElement(tag) { return makeNode(tag) },
+  }
+
+  const cleanupFirst = syncFaqJsonLd(faqItems, mockDoc)
+  assert.equal(headChildren.length, 1)
+  const scriptNode = mockDoc.head.querySelector(`script#${FAQ_JSONLD_SCRIPT_ID}`)
+  assert.ok(scriptNode)
+  assert.equal(scriptNode.getAttribute('type'), 'application/ld+json')
+  assert.equal(scriptNode.getAttribute('id'), FAQ_JSONLD_SCRIPT_ID)
+  const parsed = JSON.parse(scriptNode.textContent)
+  assert.equal(parsed['@type'], 'FAQPage')
+  assert.equal(parsed.mainEntity.length, 6)
+  assert.deepEqual(parsed.mainEntity.map(q => q.name), faqItems.map(i => i.question))
+
+  const cleanupSecond = syncFaqJsonLd(faqItems, mockDoc)
+  assert.equal(headChildren.length, 1, 'Повторный вызов syncFaqJsonLd не должен создавать дублей')
+  cleanupSecond()
+  assert.equal(headChildren.length, 0)
+  assert.equal(mockDoc.head.querySelector(`script#${FAQ_JSONLD_SCRIPT_ID}`), null)
+
+  cleanupFirst()
+  syncFaqJsonLd(faqItems, mockDoc)
+  assert.equal(headChildren.length, 1)
+  syncFaqJsonLd(null, mockDoc)
+  assert.equal(headChildren.length, 0)
 })

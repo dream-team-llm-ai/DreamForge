@@ -1,4 +1,5 @@
 import { useRef } from 'react'
+import { canTriggerTrainerRetry } from './hooks/useWorkspaceTrainer'
 import { IconButton } from './Icon'
 import { Trainer } from './Trainer'
 import { useWorkspaceContext } from './WorkspaceContext'
@@ -190,8 +191,20 @@ export function TrainerPanel() {
             ? `Не удалось подготовить вывод${materialIds.length ? ' по ' + materialIds.join(', ') : ''}.`
             : 'ИИ-тренер не завершил ответ.'}</p>
           <div className="project-action-row">
-            <button type="button" className="text-button" disabled={!draft.trim() || Boolean(pendingDialog)}
-              onClick={() => void actions.send(draft)}>{trainerMode === 'research_analysis' ? 'Повторить анализ' : 'Повторить'}</button>
+            <button
+              type="button"
+              className="text-button"
+              disabled={!canTriggerTrainerRetry(pendingDialog, draft, state.canRetrySend)}
+              onClick={() => {
+                if (draft.trim()) {
+                  void actions.send(draft)
+                  return
+                }
+                void actions.retryLastSend()
+              }}
+            >
+              {trainerMode === 'research_analysis' ? 'Повторить анализ' : 'Повторить'}
+            </button>
             {trainerMode === 'research_analysis' && <button type="button" className="text-button" onClick={openManualFinding}>Ввести вывод вручную</button>}
           </div>
           <details><summary>Подробности</summary>{state.sendError}</details>

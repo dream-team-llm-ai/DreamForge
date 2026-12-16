@@ -154,6 +154,7 @@ export interface WorkspaceState {
   assemblingCanvas: boolean
   chatError: string
   sendError?: string
+  canRetrySend: boolean
   chatStatusNotice: string
 }
 
@@ -196,7 +197,7 @@ export interface WorkspaceActions {
   clearFocusedReview: () => void
   navigateToSearchTarget: (target: WorkspaceSearchTarget) => void
   clearSearchAnchor: () => void
-  confirmCanvasReviewed: () => Promise<void>
+  confirmArtifactReviewed: (module: ArtifactModule) => Promise<void>
   setMaterialEditor: MaterialEditorDispatch
   saveMaterial: (id: string | null, payload: MaterialCreate & MaterialUpdate) => Promise<MaterialOut | undefined>
   setBacklogFilters: (next: BacklogFilters) => void
@@ -217,6 +218,7 @@ export interface WorkspaceActions {
   setDraft: (value: string) => void
   setMaterialIds: (ids: string[]) => void
   send: (text: string, topic?: PromptId, quickReplySourceIds?: string[]) => Promise<void> | void
+  retryLastSend: () => Promise<void>
   applyDraft: (dialogId: string, draft: DraftOut, rationale?: string) => Promise<void>
   dismissDraft: (dialogId: string, draft: DraftOut) => Promise<void>
   rebuildDraft: (draft: DraftOut) => Promise<void>
@@ -476,10 +478,29 @@ export function WorkspaceProvider({
       planning.setSprintsTab,
     ],
   )
-  const confirmCanvasReviewed = useCallback(async () => {
-    await artifacts.canvasEditor.confirmCurrent?.()
-    await refreshOverview()
-  }, [artifacts.canvasEditor, refreshOverview])
+  const confirmArtifactReviewed = useCallback(
+    async (module: ArtifactModule) => {
+      const editorsByModule: Record<ArtifactModule, { confirmCurrent?: () => Promise<void> }> = {
+        ikr: artifacts.ikrEditor,
+        smarter: artifacts.smarterEditor,
+        research_plan: artifacts.researchEditor,
+        research_analysis: artifacts.analysisEditor,
+        canvas: artifacts.canvasEditor,
+        story_map: artifacts.storyMapEditor,
+      }
+      await editorsByModule[module].confirmCurrent?.()
+      await refreshOverview()
+    },
+    [
+      artifacts.analysisEditor,
+      artifacts.canvasEditor,
+      artifacts.ikrEditor,
+      artifacts.researchEditor,
+      artifacts.smarterEditor,
+      artifacts.storyMapEditor,
+      refreshOverview,
+    ],
+  )
 
   const trainer = useWorkspaceTrainer({
     projectId,
@@ -774,6 +795,7 @@ export function WorkspaceProvider({
         assemblingCanvas,
         chatError: trainer.chatError,
         sendError: trainer.sendError,
+        canRetrySend: trainer.canRetrySend,
         chatStatusNotice: trainer.chatStatusNotice,
       },
       actions: {
@@ -822,7 +844,7 @@ export function WorkspaceProvider({
         clearFocusedReview,
         navigateToSearchTarget,
         clearSearchAnchor,
-        confirmCanvasReviewed,
+        confirmArtifactReviewed,
         setMaterialEditor,
         saveMaterial: artifacts.saveMaterial,
         setBacklogFilters: planning.setBacklogFilters,
@@ -843,6 +865,7 @@ export function WorkspaceProvider({
         setDraft: trainer.setDraft,
         setMaterialIds: trainer.setMaterialIds,
         send: trainer.send,
+        retryLastSend: trainer.retryLastSend,
         applyDraft: trainer.applyDraft,
         dismissDraft: trainer.dismissDraft,
         rebuildDraft: trainer.rebuildDraft,
@@ -883,7 +906,7 @@ export function WorkspaceProvider({
       clearFocusedReview,
       navigateToSearchTarget,
       clearSearchAnchor,
-      confirmCanvasReviewed,
+      confirmArtifactReviewed,
       artifacts.researchEditor,
       artifacts.researchTab,
       artifacts.reloadArtifact,

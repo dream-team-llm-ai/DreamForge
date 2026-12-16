@@ -90,13 +90,13 @@ _NO_DRAFT_REASON = re.compile(
 _DRAFT_REQUEST = re.compile(r"\b(?:черновик[аи]?|draft)\b", re.IGNORECASE)
 _DRAFT_ACTION = re.compile(
     r"\b(?:подготов\w*|состав\w*|сдела\w*|созда\w*|предлож\w*|добав\w*"
-    r"|сформиру\w*|дай(?:те)?|верни(?:те)?|нужен|хочу|можно|prepare|create|generate)\b",
+    r"|сформиру\w*|пересобер\w*|пересобра\w*|дай(?:те)?|верни(?:те)?|нужен|хочу|можно|prepare|create|generate)\b",
     re.IGNORECASE,
 )
 _FIELD_ACTION = re.compile(r"\b(?:сформулиру\w*|уточни\w*|formulate|refine)\b", re.IGNORECASE)
 _RESEARCH_CONCLUSIONS_REQUEST = re.compile(
     r"\b(?:проанализиру[а-яё]*|разбер[а-яё]*"
-    r"|(?:сформиру[а-яё]*|подготов[а-яё]*|состав[а-яё]*|сдела[а-яё]*|провед[а-яё]*|собери(?:те)?|обнов[а-яё]*)"
+    r"|(?:сформиру[а-яё]*|подготов[а-яё]*|состав[а-яё]*|сдела[а-яё]*|провед[а-яё]*|собери(?:те)?|обнов[а-яё]*|пересобер[а-яё]*)"
     r"\s+(?:(?:основные|краткие|итоговые|полный|повторный|новый)\s+)?(?:вывод[а-яё]*|итог[а-яё]*|анализ[а-яё]*))\b",
     re.IGNORECASE,
 )
@@ -531,18 +531,32 @@ def _build_safe_repair_message(
             if safe_codes:
                 summary_parts.append("Коды нарушений: " + ", ".join(safe_codes))
         clean_locs: list[str] = []
+        loc_with_types: list[str] = []
+        has_string_type_err = isinstance(violations, list) and "string_type" in violations
+        has_extra_forbidden_err = isinstance(violations, list) and "extra_forbidden" in violations
         if isinstance(errors, list) and errors:
-            locs = [
-                ".".join(str(seg) for seg in item.get("loc", ()))
-                for item in errors[:5]
-                if isinstance(item, dict)
-            ]
-            clean_locs = [loc for loc in locs if loc]
-            if clean_locs:
-                summary_parts.append("Поля схемы: " + ", ".join(clean_locs))
+            for item in errors[:5]:
+                if not isinstance(item, dict):
+                    continue
+                loc_str = ".".join(str(seg) for seg in item.get("loc", ()))
+                if not loc_str:
+                    continue
+                clean_locs.append(loc_str)
+                raw_type = str(item.get("type", "")).strip()
+                if raw_type == "string_type":
+                    has_string_type_err = True
+                elif raw_type == "extra_forbidden":
+                    has_extra_forbidden_err = True
+                if re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", raw_type):
+                    loc_with_types.append(f"{loc_str} ({raw_type})")
+                else:
+                    loc_with_types.append(loc_str)
+            if loc_with_types:
+                summary_parts.append("Поля схемы: " + ", ".join(loc_with_types))
         details_text = f" ({'; '.join(summary_parts)})" if summary_parts else ""
         reply_hint = ""
         draft_hint = ""
+        type_hint = ""
         if error.details.get("reason") == "invalid_json":
             reply_hint = (
                 'Экранируй кавычки внутри строк (\\" или используй «ёлочки») '
@@ -558,10 +572,21 @@ def _build_safe_repair_message(
                     'Если возвращаешь "draft", обязательно заполни все обязательные поля, '
                     'включая непустой объект "patch"; если изменений нет, верни "draft": null. '
                 )
+            if has_string_type_err:
+                type_hint += (
+                    "Поля с ошибкой string_type должны быть простыми строками "
+                    "(не массивами и не объектами). "
+                )
+            if has_extra_forbidden_err:
+                type_hint += (
+                    "Удали лишние ключи из объектов с ошибкой extra_forbidden, "
+                    "оставив только разрешённые поля схемы. "
+                )
         return _append_final_repair_hint(
             f"Предыдущий ответ нарушил формат JSON-конверта или проверку цитат{details_text}. "
             f"{reply_hint}"
             f"{draft_hint}"
+            f"{type_hint}"
             "Верни строго один валидный JSON-объект AIEnvelope с дословными цитатами "
             "из уже прочитанных фрагментов и без лишнего текста.",
             repair_attempt,

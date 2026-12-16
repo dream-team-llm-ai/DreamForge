@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { groups, tools } from './tools'
 import { stageIds, type StageId } from './panels'
 import { IconButton } from './Icon'
@@ -7,7 +7,7 @@ import './theory.css'
 
 /** Определяет, должно ли оглавление теории быть раскрыто по умолчанию для заданной ширины окна. */
 export function shouldDefaultTheoryNavOpen(viewportWidth: number): boolean {
-  return viewportWidth > 768
+  return viewportWidth > 900
 }
 
 const sections = documentText.trim().split(/^# /m).filter(Boolean).map((text, index) => {
@@ -39,12 +39,56 @@ export function Theory({ section, scrollTop, onPosition, onOpenTab }: {
   onPosition: (section: StageId, scrollTop: number) => void
   onOpenTab: (section: StageId) => void
 }) {
+  const containerRef = useRef<HTMLDivElement>(null)
   const article = useRef<HTMLDivElement>(null)
   const anchors = useRef<Partial<Record<StageId, HTMLElement>>>({})
   const reported = useRef<StageId | undefined>(undefined)
+  const wasCompactRef = useRef<boolean | null>(null)
   const [navOpen, setNavOpen] = useState<boolean>(() => (
     typeof window !== 'undefined' ? shouldDefaultTheoryNavOpen(window.innerWidth) : true
   ))
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const media = typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 900px)')
+      : null
+    const containerEl = containerRef.current
+
+    function syncCompact(observedWidth?: number) {
+      const viewportCompact = media ? media.matches : !shouldDefaultTheoryNavOpen(window.innerWidth)
+      const rawWidth = observedWidth ?? containerEl?.getBoundingClientRect().width ?? 0
+      const containerCompact = rawWidth > 0 && rawWidth <= 550
+      const nextCompact = viewportCompact || containerCompact
+
+      if (wasCompactRef.current === null) {
+        wasCompactRef.current = nextCompact
+        if (nextCompact) setNavOpen(false)
+        return
+      }
+      if (nextCompact !== wasCompactRef.current) {
+        wasCompactRef.current = nextCompact
+        setNavOpen(!nextCompact)
+      }
+    }
+
+    syncCompact()
+    const onMediaChange = () => syncCompact()
+    media?.addEventListener('change', onMediaChange)
+
+    let observer: ResizeObserver | null = null
+    if (containerEl && typeof ResizeObserver === 'function') {
+      observer = new ResizeObserver((entries) => {
+        syncCompact(entries[0]?.contentRect.width)
+      })
+      observer.observe(containerEl)
+    }
+
+    return () => {
+      media?.removeEventListener('change', onMediaChange)
+      observer?.disconnect()
+    }
+  }, [])
 
   function scrollTo(target: StageId) {
     const scroll = article.current
@@ -75,7 +119,7 @@ export function Theory({ section, scrollTop, onPosition, onOpenTab }: {
   }
 
   return (
-    <div className="theory">
+    <div className="theory" ref={containerRef}>
       <details
         className="theory-nav"
         open={navOpen}
@@ -102,7 +146,7 @@ export function Theory({ section, scrollTop, onPosition, onOpenTab }: {
                     reported.current = id
                     scrollTo(id)
                     onPosition(id, article.current?.scrollTop ?? 0)
-                    if (typeof window !== 'undefined' && !shouldDefaultTheoryNavOpen(window.innerWidth)) {
+                    if (wasCompactRef.current || (typeof window !== 'undefined' && !shouldDefaultTheoryNavOpen(window.innerWidth))) {
                       setNavOpen(false)
                     }
                   }}>{tools[id].label}</button>

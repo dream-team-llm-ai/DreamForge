@@ -1,7 +1,38 @@
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { smarterCriteria, type SmarterDraft } from '../api/artifacts'
+import { errorMessage } from '../api/client'
+import { OVERVIEW_MODULE_TITLES, type ProjectOverviewModuleKey } from '../api/projects'
 import { Icon } from './Icon'
 import './smarter.css'
+
+export interface SmarterReviewBanner {
+  triggerTitle: string | null
+  reason: string
+}
+
+/** Возвращает данные спокойного баннера пересмотра SMARTER. */
+export function getSmarterReviewBanner(
+  needsReview: boolean,
+  reviewTrigger?: string | null,
+): SmarterReviewBanner | null {
+  if (!needsReview) return null
+
+  const triggerKey =
+    typeof reviewTrigger === 'string' &&
+    reviewTrigger !== 'smarter' &&
+    Object.hasOwn(OVERVIEW_MODULE_TITLES, reviewTrigger)
+      ? (reviewTrigger as ProjectOverviewModuleKey)
+      : null
+  const triggerTitle = triggerKey ? OVERVIEW_MODULE_TITLES[triggerKey] : null
+  const reason = triggerTitle
+    ? `Раздел «${triggerTitle}» обновился позже SMARTER — сверьте формулировки критериев цели.`
+    : 'Обновился предыдущий этап — проверьте актуальность критериев SMARTER и подтвердите решение.'
+
+  return {
+    triggerTitle,
+    reason,
+  }
+}
 
 /** Определяет состояние заполнения критерия SMARTER по тексту. */
 export function criterionState(text?: string | null): 'empty' | 'incomplete' | 'filled' {
@@ -17,13 +48,45 @@ const stateLabels: Record<'empty' | 'incomplete' | 'filled', string> = {
   filled: 'Заполнен',
 }
 
-export function Smarter({ value, onChange, error, onFieldFocus, decisionTrail }: {
+export function Smarter({
+  value,
+  onChange,
+  error,
+  onFieldFocus,
+  decisionTrail,
+  needsReview = false,
+  reviewTrigger = null,
+  onConfirmReviewed,
+}: {
   value: SmarterDraft
   onFieldFocus?: (field: string) => void
   onChange: (value: SmarterDraft) => void
   error: string
   decisionTrail?: ReactNode
+  needsReview?: boolean
+  reviewTrigger?: string | null
+  onConfirmReviewed?: () => Promise<void> | void
 }) {
+  const [confirming, setConfirming] = useState(false)
+  const [confirmError, setConfirmError] = useState('')
+  const reviewBanner = getSmarterReviewBanner(needsReview, reviewTrigger)
+
+  useEffect(() => {
+    if (!needsReview) setConfirmError('')
+  }, [needsReview])
+
+  async function handleConfirmReviewed() {
+    if (!onConfirmReviewed || confirming) return
+    setConfirming(true)
+    setConfirmError('')
+    try {
+      await onConfirmReviewed()
+    } catch (err) {
+      setConfirmError(errorMessage(err, 'Не удалось сохранить подтверждение актуальности SMARTER.'))
+    } finally {
+      setConfirming(false)
+    }
+  }
   const states = smarterCriteria.map(({ id }) => criterionState(value.criteria[id]))
   const completed = states.filter(state => state !== 'empty').length
   const incompleteCount = states.filter(state => state === 'incomplete').length
@@ -55,6 +118,30 @@ export function Smarter({ value, onChange, error, onFieldFocus, decisionTrail }:
           return <span key={id} data-state={state} data-completed={state !== 'empty'} />
         })}
       </div>
+      {reviewBanner && (
+        <aside className="smarter-review-banner" aria-label="Требуется пересмотр SMARTER">
+          <div className="smarter-review-copy">
+            <strong>Нужно пересмотреть критерии</strong>
+            <p>{reviewBanner.reason}</p>
+          </div>
+          {onConfirmReviewed && (
+            <button
+              type="button"
+              className="smarter-review-confirm-btn"
+              disabled={confirming}
+              aria-busy={confirming}
+              onClick={() => void handleConfirmReviewed()}
+            >
+              {confirming ? 'Сохраняем…' : 'Проверено — сохранить актуальность'}
+            </button>
+          )}
+          {confirmError && (
+            <p className="field-error smarter-review-error" role="alert">
+              {confirmError}
+            </p>
+          )}
+        </aside>
+      )}
       {decisionTrail}
       <details className="smarter-summary">
         <summary>

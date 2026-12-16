@@ -334,3 +334,70 @@ test('ProjectOverview: обрезает длинную причину, скры�
   assert.ok(recapBlockMatch, 'Ожидался CSS-блок .overview-recap')
   assert.doesNotMatch(recapBlockMatch[0], /border-left\s*:/)
 })
+
+test('DF-07: карточка recap рендерится только с решением или только с задачей, без обязательного first_step', () => {
+  const decisionOnlyHtml = renderOverview({
+    project_id: 'proj-recap',
+    has_personal_updates: true,
+    recent_team_decisions: [
+      {
+        module: 'research_analysis',
+        version: 2,
+        author_user_id: 'u-a',
+        author_name: 'Анна Петрова',
+        source: 'ai_draft',
+        summary: 'Подтвердили сегмент',
+        rationale: null,
+        cited_source_ids: ['M01'],
+        created_at: '2026-12-14T11:00:00Z',
+      },
+    ],
+    my_action_items: [],
+    first_step: null,
+  })
+  assert.match(decisionOnlyHtml, /overview-recap/)
+  assert.match(decisionOnlyHtml, /overview-recap-line/)
+  assert.match(decisionOnlyHtml, /Анализ исследования v2/)
+  assert.doesNotMatch(decisionOnlyHtml, /overview-recap-task/)
+  assert.doesNotMatch(decisionOnlyHtml, /overview-recap-cta/)
+
+  const actionOnlyHtml = renderOverview({
+    project_id: 'proj-recap',
+    has_personal_updates: true,
+    recent_team_decisions: [],
+    my_action_items: [
+      {
+        kind: 'backlog',
+        id: 'task-1',
+        title: 'Собрать экран уведомлений о списании',
+        target_tool: 'backlog',
+        status: 'todo',
+        priority: 'high',
+        due_date: null,
+        review_id: null,
+      },
+    ],
+    first_step: {
+      target_tool: 'backlog',
+      item_kind: 'backlog',
+      item_id: 'task-1',
+      item_title: 'Собрать экран уведомлений о списании',
+      label: 'Открыть задачу в бэклоге',
+    },
+  })
+  assert.match(actionOnlyHtml, /overview-recap/)
+  assert.doesNotMatch(actionOnlyHtml, /overview-recap-line/)
+  assert.match(actionOnlyHtml, /overview-recap-task/)
+  assert.match(actionOnlyHtml, /Ваша задача:/)
+  assert.match(actionOnlyHtml, /overview-recap-cta/)
+  assert.match(actionOnlyHtml, /Открыть задачу в бэклоге/)
+
+  const nothingToShowHtml = renderOverview({
+    project_id: 'proj-recap',
+    has_personal_updates: true,
+    recent_team_decisions: [],
+    my_action_items: [],
+    first_step: null,
+  })
+  assert.doesNotMatch(nothingToShowHtml, /overview-recap/)
+})
