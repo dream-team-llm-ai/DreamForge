@@ -144,6 +144,7 @@ _HOURS_LIMIT_RE = re.compile(
 )
 _SMARTER_READY_VARIANT_RE = re.compile(
     r"(?:пока[жз]\w*|да(?:й|йте|ть)|предлож\w*|сдела\w*|напиш\w*|сформиру\w*)[^.!?\n]{0,40}\b(?:готов\w+\s+вариант\w*|готов\w+\s+формулировк\w*)"
+    r"|\b(?:пока[жз]\w*|предлож\w*|сформиру\w*|подготов\w*)\s+вариант\w*"
     r"|^\s*предлож[а-яё]*\s+(?:[smartef]|specific|measurable|achievable|relevant|time_bound|evaluate|reevaluate|конкретност\w*|измеримост\w*|достижимост\w*|значимост\w*|срок\w*|оценк\w*|пересмотр\w*)[.!?]*\s*$"
     r"|^\s*(?:[smartef]|specific|measurable|achievable|relevant|time_bound|evaluate|reevaluate)[.!?]*\s*$",
     flags=re.IGNORECASE,

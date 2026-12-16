@@ -358,10 +358,12 @@ def _compute_smarter_ladder_turns(
     recent_pairs: Sequence[tuple[Any, ...]],
     active_field: str | None,
 ) -> int:
-    """Считает подряд идущие ходы SMARTER без черновика для текущего active_field."""
+    """Считает ходы SMARTER без черновика для текущего поля, пропуская конфликты."""
     turns = 0
     for pair in recent_pairs:
         _u_content, u_mode, u_meta, _a_content, a_mode, a_meta = pair[:6]
+        if isinstance(a_meta, dict) and a_meta.get("context_conflict") is True:
+            continue
         if u_mode != "smarter" or a_mode != "smarter":
             break
         if _assistant_turn_has_draft(a_meta):
@@ -1796,6 +1798,8 @@ async def _execute_locked_turn(
                 },
                 reply_to_id=user_msg_id,
             )
+            if turn_result.context_conflict:
+                assistant_msg.meta_json["context_conflict"] = True
             session.add(assistant_msg)
             await session.flush()
 
