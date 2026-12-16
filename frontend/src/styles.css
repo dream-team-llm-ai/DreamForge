@@ -201,7 +201,14 @@ a { text-underline-offset: 3px; text-decoration-thickness: 1.5px; }
 .primary-button:active:not(:disabled) { transform: scale(0.97); }
 .primary-button:disabled { opacity: 0.65; cursor: wait; }
 .registration-login, .registration-notice { margin-top: 20px; color: #475569; text-align: center; }
-.text-button { padding: 0; border: 0; background: transparent; color: var(--accent); }
+.registration-login {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 6px;
+}
+.text-button { padding: 0; border: 0; background: transparent; color: var(--accent); text-decoration: none; }
 .registration-login a { text-decoration: none; }
 .text-button:hover { text-decoration: underline; }
 
@@ -427,7 +434,7 @@ a { text-underline-offset: 3px; text-decoration-thickness: 1.5px; }
 .support-results { padding-inline-start: 1.4rem; }
 .support-results li { padding-block: 8px; }
 .faq-card details {
-  max-width: 66ch;
+  width: 100%;
   border-bottom: 1px solid var(--border);
 }
 .faq-card details:first-of-type { border-top: 1px solid var(--border); }
@@ -720,7 +727,7 @@ a { text-underline-offset: 3px; text-decoration-thickness: 1.5px; }
 
 @media (pointer: coarse) {
   .header-action, .header-nav-link, .field-action, .project-back, .onboarding-checkbox,
-  .onboarding-actions .primary-button, .projects-item, .registration-form > .text-button { min-height: 44px; }
+  .onboarding-actions .primary-button, .projects-item { min-height: 44px; }
   .field-action { top: 50%; bottom: auto; margin-top: -22px; width: 44px; }
   .has-action input { min-height: 50px; padding-right: 52px; }
 }
@@ -754,11 +761,25 @@ a.projects-item,
   gap: inherit;
 }
 
+.registration-form > .text-button,
+.registration-login .text-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 6px;
+}
 .registration-form > .text-button {
   justify-self: center;
-  padding: 4px 6px;
   font-size: 13.5px;
   font-weight: 500;
+}
+.registration-form > .text-button:focus-visible,
+.registration-login .text-button:focus-visible,
+.legal-links a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .registration-notice[role="alert"] {
   margin-top: 16px;
@@ -815,7 +836,8 @@ a.projects-item,
   white-space: nowrap;
   color: #475569;
   text-decoration: none;
-  padding: 4px 8px;
+  padding: 6px 10px;
+  min-height: 36px;
   border-radius: 6px;
   transition: color var(--dur-fast) ease, background-color var(--dur-fast) ease;
 }
@@ -902,12 +924,6 @@ a.projects-item,
   line-height: 19px;
 }
 .legal-return { display: flex; flex-wrap: wrap; gap: 10px 12px; margin-top: 20px; }
-.reset-help-group { display: grid; gap: 6px; margin-top: 8px; }
-.reset-help { margin-top: 8px; color: #475569; font-size: 13.5px; line-height: 20px; }
-.reset-help-group .reset-help { margin-top: 0; }
-.reset-help--contact { font-size: 12.5px; line-height: 18px; color: #475569; }
-.reset-help a { color: var(--accent); font-weight: 500; text-decoration: none; }
-.reset-help a:hover { text-decoration: underline; }
 .field-hint { margin: -8px 0 2px; color: #475569; font-size: 12.5px; line-height: 18px; }
 .legal-choice {
   display: flex;
@@ -990,26 +1006,21 @@ a.projects-item,
   .legal-links {
     display: grid;
     justify-items: start;
-    gap: 4px;
+    gap: 6px;
   }
   .registration-content .legal-links {
     justify-items: center;
   }
-  .legal-links-row {
+  .legal-links-row,
+  .registration-content .legal-links-row {
     display: flex;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 4px 8px;
+    gap: 6px 10px;
     max-width: 100%;
   }
   .legal-links a {
-    padding: 4px 6px;
-  }
-}
-@media (max-width: 319px) {
-  .legal-links-row,
-  .registration-content .legal-links-row {
-    flex-wrap: wrap;
+    padding: 6px 10px;
   }
 }
 @media (pointer: coarse) {
@@ -1018,10 +1029,15 @@ a.projects-item,
   .support-secondary-link,
   .support-secondary-btn,
   .legal-toc-list a,
+  .registration-form > .text-button,
+  .registration-login .text-button,
   .legal-links a { min-height: 44px; }
   .legal-links a { min-width: 44px; }
 }
 @media (max-width: 767px) {
+  .registration-form > .text-button,
+  .registration-login .text-button { min-height: 44px; }
+  .legal-links a { min-height: 44px; min-width: 44px; }
   .registration + .cookie-notice {
     position: static;
     margin: 0 auto max(20px, env(safe-area-inset-bottom));

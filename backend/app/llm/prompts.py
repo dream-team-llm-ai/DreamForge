@@ -189,6 +189,7 @@ def scan_untrusted_inputs(
     onboarding: Mapping[str, Any] | None = None,
     current_artifact_data: Mapping[str, Any] | None = None,
     confirmed_ikr: Mapping[str, Any] | None = None,
+    confirmed_smarter: Mapping[str, Any] | None = None,
     tool_outputs: Sequence[Any] = (),
 ) -> InjectionScanResult:
     """Выполняет S4-сканирование пользовательского ввода, контекста и выходов инструментов."""
@@ -230,6 +231,11 @@ def scan_untrusted_inputs(
         if confirmed_ikr is not None
         else (request.confirmed_ikr if request is not None else None)
     )
+    resolved_confirmed_smarter = (
+        confirmed_smarter
+        if confirmed_smarter is not None
+        else (request.confirmed_smarter if request is not None else None)
+    )
 
     injection_flagged = scan_text_for_injection(resolved_user_message)
     urls: list[str] = []
@@ -258,6 +264,7 @@ def scan_untrusted_inputs(
         resolved_onboarding,
         resolved_artifact,
         resolved_confirmed_ikr,
+        resolved_confirmed_smarter,
         resolved_history,
         tool_outputs,
     ):
@@ -480,13 +487,24 @@ def build_initial_messages(
             nonce=resolved_nonce,
         ),
     ]
-    if request.mode == "research_plan":
+    if request.mode in {"research_plan", "smarter"}:
         sections.extend(
             [
                 "confirmed_ikr:",
                 wrap_untrusted_data(
                     "confirmed_ikr",
                     json.dumps(request.confirmed_ikr, ensure_ascii=False),
+                    nonce=resolved_nonce,
+                ),
+            ]
+        )
+    if request.mode == "canvas":
+        sections.extend(
+            [
+                "confirmed_smarter:",
+                wrap_untrusted_data(
+                    "confirmed_smarter",
+                    json.dumps(request.confirmed_smarter, ensure_ascii=False),
                     nonce=resolved_nonce,
                 ),
             ]
@@ -751,29 +769,30 @@ def _compress_context_fields_step(
                     messages[ctx_idx]["content"] = replaced
 
     for str_cap, list_cap in ((400, 5), (120, 2), (0, 0)):
-        if _measure_parts(messages, functions, response_format) <= max_chars:
-            return
-        ikr_body = _extract_section_body(
-            str(messages[ctx_idx]["content"]),
-            source_id="confirmed_ikr",
-            nonce=nonce,
-        )
-        if ikr_body is None:
-            break
-        new_ikr = (
-            '{"_truncated": true}'
-            if str_cap == 0
-            else _shrink_json_text(ikr_body, str_limit=str_cap, list_limit=list_cap)
-        )
-        if len(new_ikr) < len(ikr_body):
-            replaced = _replace_section_block(
+        for section_id in ("confirmed_ikr", "confirmed_smarter"):
+            if _measure_parts(messages, functions, response_format) <= max_chars:
+                return
+            section_body = _extract_section_body(
                 str(messages[ctx_idx]["content"]),
-                source_id="confirmed_ikr",
+                source_id=section_id,
                 nonce=nonce,
-                new_body=new_ikr,
             )
-            if replaced is not None:
-                messages[ctx_idx]["content"] = replaced
+            if section_body is None:
+                continue
+            new_section = (
+                '{"_truncated": true}'
+                if str_cap == 0
+                else _shrink_json_text(section_body, str_limit=str_cap, list_limit=list_cap)
+            )
+            if len(new_section) < len(section_body):
+                replaced = _replace_section_block(
+                    str(messages[ctx_idx]["content"]),
+                    source_id=section_id,
+                    nonce=nonce,
+                    new_body=new_section,
+                )
+                if replaced is not None:
+                    messages[ctx_idx]["content"] = replaced
 
     for str_cap, list_cap in ((600, 10), (200, 4), (60, 2), (0, 0)):
         if _measure_parts(messages, functions, response_format) <= max_chars:

@@ -194,25 +194,18 @@ export interface RecommendedStepCopy {
   hint: string
   ctaLabel: string
   toolId: ToolId
+  moduleKey?: string
   isTrainer: boolean
+  isReviewWarning?: boolean
 }
 
-/** Преобразует ключ этапа обзора в ToolId рабочего пространства. */
-export function moduleKeyToToolId(
-  key: ProjectOverviewModuleKey | 'general' | (string & {}) | null | undefined,
-): ToolId | null {
-  if (!key) return null
-  return Object.hasOwn(MODULE_KEY_TO_TOOL_ID, key)
-    ? MODULE_KEY_TO_TOOL_ID[key as ProjectOverviewModuleKey | 'general']
-    : null
+function formatNeedsReviewCount(count: number): string {
+  const mod10 = count % 10
+  const mod100 = count % 100
+  return `${count} ${mod10 === 1 && mod100 !== 11 ? 'требует' : 'требуют'} пересмотра`
 }
 
-/** Возвращает локализованную серверную причину и прямое действие для устаревшего раздела. */
-export function getOverviewReviewAlert(overview: ProjectOverviewOut): OverviewReviewAlert | null {
-  const reviewModules = overview.phases.flatMap(phase => phase.modules).filter(mod => mod.needs_review)
-  if (!reviewModules.length) return null
-
-  const target = reviewModules.find(mod => mod.key === 'canvas') ?? reviewModules[0]
+function buildReviewTargetDetails(target: OverviewModuleOut): OverviewReviewAlert {
   const targetTitle =
     target.title.trim() ||
     (Object.hasOwn(OVERVIEW_MODULE_TITLES, target.key)
@@ -250,9 +243,45 @@ export function getOverviewReviewAlert(overview: ProjectOverviewOut): OverviewRe
   }
 }
 
+/** Преобразует ключ этапа обзора в ToolId рабочего пространства. */
+export function moduleKeyToToolId(
+  key: ProjectOverviewModuleKey | 'general' | (string & {}) | null | undefined,
+): ToolId | null {
+  if (!key) return null
+  return Object.hasOwn(MODULE_KEY_TO_TOOL_ID, key)
+    ? MODULE_KEY_TO_TOOL_ID[key as ProjectOverviewModuleKey | 'general']
+    : null
+}
+
+/** Возвращает локализованную серверную причину и прямое действие для устаревшего раздела. */
+export function getOverviewReviewAlert(overview: ProjectOverviewOut): OverviewReviewAlert | null {
+  const reviewModules = overview.phases.flatMap(phase => phase.modules).filter(mod => mod.needs_review)
+  if (!reviewModules.length) return null
+
+  const target = reviewModules.find(mod => mod.key === 'canvas') ?? reviewModules[0]
+  return buildReviewTargetDetails(target)
+}
+
 /** Возвращает локализованный заголовок, подсказку и CTA для рекомендованного шага. */
 export function getRecommendedStepCopy(overview: ProjectOverviewOut): RecommendedStepCopy {
+  const modules = overview.phases.flatMap(phase => phase.modules)
+  const completed = overview.phases.reduce((acc, phase) => acc + phase.done, 0)
+  const reviewModules = modules.filter(mod => mod.needs_review)
   const stage = overview.current_stage
+  if (reviewModules.length > 0 && ((modules.length > 0 && completed >= modules.length) || !stage)) {
+    const firstReview = reviewModules[0]
+    const details = buildReviewTargetDetails(firstReview)
+    return {
+      title: `${completed} из ${modules.length} заполнено · ${formatNeedsReviewCount(reviewModules.length)}`,
+      hint: details.reason,
+      ctaLabel: `Пересмотреть ${details.targetTitle}`,
+      toolId: details.toolId ?? 'overview',
+      moduleKey: firstReview.key,
+      isTrainer: false,
+      isReviewWarning: true,
+    }
+  }
+
   if (stage === 'general') {
     const details = RECOMMENDED_STEP_DETAILS.general
     return {
@@ -261,6 +290,7 @@ export function getRecommendedStepCopy(overview: ProjectOverviewOut): Recommende
       ctaLabel: details.ctaLabel,
       toolId: 'trainer',
       isTrainer: true,
+      isReviewWarning: false,
     }
   }
   if (stage && Object.hasOwn(RECOMMENDED_STEP_DETAILS, stage)) {
@@ -272,6 +302,7 @@ export function getRecommendedStepCopy(overview: ProjectOverviewOut): Recommende
       ctaLabel: details.ctaLabel,
       toolId: MODULE_KEY_TO_TOOL_ID[key],
       isTrainer: false,
+      isReviewWarning: false,
     }
   }
   return {
@@ -280,6 +311,7 @@ export function getRecommendedStepCopy(overview: ProjectOverviewOut): Recommende
     ctaLabel: COMPLETED_STEP_DETAILS.ctaLabel,
     toolId: 'trainer',
     isTrainer: true,
+    isReviewWarning: false,
   }
 }
 

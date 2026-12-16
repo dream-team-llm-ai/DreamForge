@@ -2700,12 +2700,26 @@ def test_confirmed_ikr_prompt_s4_and_budget() -> None:
     )
     assert body_null == "null"
 
-    # 3. Все остальные 9 режимов не получают confirmed_ikr, даже если поле задано в LLMRequest.
+    # 3. smarter также получает confirmed_ikr, а остальные 8 режимов — нет.
+    smarter_req = LLMRequest(
+        project_id="p1",
+        dialog_id="d1",
+        mode="smarter",
+        user_message="Подбери критерий",
+        confirmed_ikr=ikr_snapshot,
+    )
+    smarter_msgs = build_initial_messages(smarter_req, nonce="nonce-ikr-smarter")
+    assert smarter_msgs[0] == {"role": "system", "content": sys_prompt}
+    body_smarter = _extract_section_body(
+        smarter_msgs[-1]["content"], source_id="confirmed_ikr", nonce="nonce-ikr-smarter"
+    )
+    assert body_smarter is not None
+    assert json.loads(body_smarter) == ikr_snapshot
+
     other_modes: tuple[str, ...] = (
         "general",
         "ikr",
         "research_analysis",
-        "smarter",
         "canvas",
         "story_map",
         "backlog",
