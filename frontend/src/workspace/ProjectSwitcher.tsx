@@ -151,6 +151,8 @@ export function ProjectSwitcher({
     onOpenProjects()
   }
 
+  const tooltipId = 'workspace-project-tooltip'
+
   return (
     <div className="project-switcher">
       <button
@@ -159,6 +161,7 @@ export function ProjectSwitcher({
         className="workspace-project"
         title={currentProject.title}
         aria-label={collapsed ? `Проект: ${currentProject.title}` : undefined}
+        aria-describedby={open ? undefined : tooltipId}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls="workspace-project-switcher"
@@ -170,6 +173,16 @@ export function ProjectSwitcher({
         {!collapsed && <Icon name="chevron" />}
       </button>
 
+      {!open && (
+        <div
+          id={tooltipId}
+          role="tooltip"
+          className="project-switcher-tooltip"
+        >
+          {currentProject.title}
+        </div>
+      )}
+
       {open && (
         <div
           id="workspace-project-switcher"
@@ -180,6 +193,9 @@ export function ProjectSwitcher({
           data-collapsed={collapsed ? 'true' : undefined}
           onKeyDown={handleMenuKeyDown}
         >
+          <div className="project-switcher-current" role="presentation">
+            <span className="project-switcher-current-title">{currentProject.title}</span>
+          </div>
           {loadState.status === 'loading' && (
             <div className="project-switcher-status" role="status">
               Загрузка проектов…

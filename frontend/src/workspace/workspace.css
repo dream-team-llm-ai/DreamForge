@@ -860,7 +860,9 @@
   }
   .workspace-panels { padding: 6px max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
   .trainer, .trainer--context { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .workspace-panel-badge { display: none; }
   .workspace-tab { flex: 0 0 auto; width: auto; min-width: 84px; max-width: 160px; padding: 0 6px 0 10px; }
+  .workspace-tabs .workspace-tab:not(.workspace-tab--active) { flex: 0 0 auto; min-width: 108px; max-width: 180px; }
   .workspace-tab.workspace-tab--active { min-width: max-content; max-width: min(300px, 78vw); }
   .workspace-add-tab { min-width: 38px; }
   .workspace-toolbar-actions { gap: 4px; padding-right: 4px; }

@@ -339,6 +339,16 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
   }, [menuOpen, panel.active, panel.tabs.length])
 
   useEffect(() => {
+    if (!panel.active) return
+    const tab = document.getElementById(`tab-${panel.id}-${panel.active}`)
+    if (!tab || typeof tab.scrollIntoView !== 'function') return
+    const rafId = requestAnimationFrame(() => {
+      tab.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    })
+    return () => cancelAnimationFrame(rafId)
+  }, [panel.id, panel.active])
+
+  useEffect(() => {
     if (!tabsMenuOpen) return
     function handleOutsidePointerDown(event: PointerEvent) {
       const target = event.target as Node | null
@@ -405,6 +415,9 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
     event.preventDefault()
     next.focus()
   }
+
+  const panelGenitive = panel.id === 'left' ? 'левой панели' : 'правой панели'
+  const panelAccusative = panel.id === 'left' ? 'левую панель' : 'правую панель'
 
   return (
     <section
@@ -480,7 +493,7 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
             <IconButton
               ref={menuTrigger}
               icon="plus"
-              label="Новая вкладка"
+              label={other ? `Новая вкладка (${panel.id === 'left' ? 'левая панель' : 'правая панель'})` : 'Новая вкладка'}
               aria-haspopup="menu"
               aria-expanded={menuOpen}
               onClick={event => {
@@ -493,7 +506,7 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
                 ref={tabsMenuTrigger}
                 type="button"
                 className="workspace-icon-button workspace-tabs-list-trigger"
-                aria-label={`Открытые вкладки (${panel.tabs.length})`}
+                aria-label={other ? `Открытые вкладки ${panelGenitive} (${panel.tabs.length})` : `Открытые вкладки (${panel.tabs.length})`}
                 title="Список открытых вкладок"
                 aria-haspopup="menu"
                 aria-expanded={tabsMenuOpen}
@@ -515,13 +528,13 @@ export function WorkspacePanel({ panel, other }: { panel: Panel; other: Panel | 
               {!state.isMobile && (
                 <IconButton
                   icon={state.layout.maximized ? 'minimize' : 'maximize'}
-                  label={state.layout.maximized ? 'Восстановить панели' : 'Развернуть панель'}
+                  label={state.layout.maximized ? `Свернуть ${panelAccusative} (показать обе)` : `Развернуть ${panelAccusative}`}
                   onClick={() => actions.dispatchLayout({ type: 'maximize', panel: panel.id })}
                 />
               )}
               <IconButton
                 icon="panel-close"
-                label="Закрыть панель"
+                label={`Закрыть ${panelAccusative}`}
                 onClick={() => {
                   actions.setMenu(null)
                   actions.dispatchLayout({ type: 'close-panel', panel: panel.id })

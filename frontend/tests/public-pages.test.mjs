@@ -93,11 +93,13 @@ test('AccountAvatar принимает только data:image/png|jpeg|webp;bas
   }
 })
 
-test('Восстановление пароля показывает помощь и правовые ссылки', async () => {
+test('Восстановление пароля показывает краткую подсказку, одно действие помощи и правовые ссылки', async () => {
   const { PasswordReset } = await vite.ssrLoadModule('/src/PasswordReset.tsx')
   const html = renderToStaticMarkup(createElement(PasswordReset, { initialEmail: '', onBack: () => {} }))
-  assert.match(html, /Введите подтверждённый адрес почты/)
-  assert.match(html, /href="\/faq"[^>]*>Помощь с доступом/)
+  assert.match(html, /Код отправляется только на подтверждённый адрес почты и действует 10 минут\./)
+  assert.match(html, /href="\/faq#faq-access"[^>]*>Не пришёл код\?/)
+  assert.ok(!html.includes('Помощь с доступом'))
+  assert.ok(!html.includes('справка по сервису — /faq'))
   assert.match(html, /Вернуться ко входу/)
   assert.match(html, /aria-label="Правовые документы"/)
 })
@@ -441,22 +443,42 @@ test('Registration показывает подсказку по допустим
   assert.match(regHtml, /<p class="field-hint" id="registration-email-hint">/)
 })
 
-test('PasswordReset показывает пояснение про подтверждённую почту у поля email и экранирует контакт организатора', async () => {
+test('PasswordReset связывает поле email с подсказкой без сырого /faq и styles.css задаёт 44px цели и focus-visible на узком экране', async () => {
   const { PasswordReset } = await vite.ssrLoadModule('/src/PasswordReset.tsx')
-  const html = renderToStaticMarkup(
-    createElement(PasswordReset, {
-      initialEmail: '',
-      operator: { name: 'УрФУ', contact: '<img src=x onerror=alert(1)>@curator' },
-      onBack: () => {},
-    }),
-  )
-  assert.ok(!html.includes('<img src=x'))
-  assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;@curator'))
-  assert.match(html, /href="\/faq"[^>]*>Помощь с доступом/)
+  const html = renderToStaticMarkup(createElement(PasswordReset, { initialEmail: '', onBack: () => {} }))
+  assert.match(html, /href="\/faq#faq-access"[^>]*>Не пришёл код\?/)
+  assert.ok(!html.includes('Помощь с доступом'))
+  assert.ok(!html.includes('справка по сервису — /faq'))
+  assert.ok(!/>[^<]*\/faq[^<]*</.test(html), 'Не должно быть сырого текста /faq в разметке восстановления')
   assert.match(html, /<input[^>]*id="reset-email"[^>]*aria-describedby="reset-email-hint"|<input[^>]*aria-describedby="reset-email-hint"[^>]*id="reset-email"/)
   assert.match(
     html,
-    /<p class="field-hint" id="reset-email-hint">Код отправляется только на подтверждённый адрес почты\.[^<]*&lt;img src=x onerror=alert\(1\)&gt;@curator/,
+    /<p class="field-hint" id="reset-email-hint">Код отправляется только на подтверждённый адрес почты и действует 10 минут\.<\/p>/,
+  )
+
+  const stylesCss = readFileSync(join(root, 'src', 'styles.css'), 'utf8')
+  const baseTextButtonIdx = stylesCss.indexOf('.registration-form > .text-button,\n.registration-login .text-button {')
+  const baseLegalLinkIdx = stylesCss.indexOf('.legal-links a {')
+  assert.ok(baseTextButtonIdx >= 0 && baseLegalLinkIdx >= 0)
+
+  const mobileMatches = [...stylesCss.matchAll(/@media \(max-width: 767px\) \{[\s\S]*?\n\}/g)]
+  const lastMobile = mobileMatches.at(-1)
+  assert.ok(lastMobile && lastMobile.index > baseLegalLinkIdx, 'Финальный @media (max-width: 767px) должен идти после базовых правил')
+  assert.match(lastMobile[0], /\.registration-form > \.text-button,\s*\.registration-login \.text-button\s*\{\s*min-height:\s*44px;\s*\}/)
+  assert.match(lastMobile[0], /\.legal-links a\s*\{\s*min-height:\s*44px;\s*min-width:\s*44px;\s*\}/)
+
+  const coarseMatches = [...stylesCss.matchAll(/@media \(pointer: coarse\) \{[\s\S]*?\n\}/g)]
+  const lastCoarse = coarseMatches.at(-1)
+  assert.ok(lastCoarse && lastCoarse.index > baseLegalLinkIdx, 'Финальный @media (pointer: coarse) должен идти после базовых правил')
+  assert.match(lastCoarse[0], /\.registration-form > \.text-button,[\s\S]*\.registration-login \.text-button,[\s\S]*\.legal-links a\s*\{\s*min-height:\s*44px;\s*\}/)
+  assert.match(lastCoarse[0], /\.legal-links a\s*\{\s*min-width:\s*44px;\s*\}/)
+
+  const smallMedia = stylesCss.match(/@media \(max-width: 519px\) \{[\s\S]*?\n\}/)?.[0] ?? ''
+  assert.match(smallMedia, /\.legal-links-row,\s*\.registration-content \.legal-links-row[\s\S]*flex-wrap:\s*wrap;/)
+
+  assert.match(
+    stylesCss,
+    /\.registration-form > \.text-button:focus-visible,\s*\.registration-login \.text-button:focus-visible,\s*\.legal-links a:focus-visible\s*\{\s*outline:\s*2px solid var\(--accent\);\s*outline-offset:\s*2px;\s*\}/,
   )
 })
 

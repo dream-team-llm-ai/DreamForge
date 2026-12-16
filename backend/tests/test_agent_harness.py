@@ -5096,7 +5096,7 @@ async def test_send_message_confirmed_ikr_lifecycle_corrupted_and_s4(tmp_path: P
             assert saved_rp_draft is not None
             assert saved_rp_draft.base_revisions_json == {"artifact": 0}
 
-        # Кейс 4: полный ИКР (status="done", version=2) и изоляция режима smarter.
+        # Кейс 4: полный ИКР (status="done", version=2), передача в smarter и изоляция general.
         put2 = await put_artifact(
             app.state.session_factory,
             pid,
@@ -5167,6 +5167,37 @@ async def test_send_message_confirmed_ikr_lifecycle_corrupted_and_s4(tmp_path: P
                 client_message_id="ikr-c4-smarter",
                 content="Перейдём к SMARTER",
                 mode="smarter",
+            ),
+        )
+        assert _extract_confirmed_ikr_from_msgs(captured[-1].messages) == {
+            "version": 2,
+            "level_1_self_service": "Уровень 1",
+            "level_2_no_system": "Уровень 2",
+            "level_3_no_need": "Уровень 3",
+            "funnel_levels": [{"order": 1, "text": "Воронка 1"}],
+        }
+
+        next_response_payload = {
+            "mode": "general",
+            "reply": "Обсудим следующий шаг.",
+            "questions": [],
+            "quick_replies": [],
+            "cited_source_ids": [],
+            "evidence_quotes": [],
+            "draft": None,
+        }
+        await send_message(
+            app.state.session_factory,
+            cfg,
+            app.state.locks,
+            transport,
+            pid,
+            uid,
+            did,
+            SendMessageRequest(
+                client_message_id="ikr-c4-general",
+                content="Вернёмся к общему обсуждению",
+                mode="general",
             ),
         )
         assert "source_id=confirmed_ikr" not in str(captured[-1].messages[-1]["content"])

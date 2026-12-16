@@ -15,3 +15,11 @@
 - **Контракты/решения:** `contracts/openapi.json` и `theory.md` не менялись; актуализирован `contracts/backend-ai.md` и подписанный `docs/product/trainer-quality-passport.md`.
 - **Нужно от других:** очистить/перевыложить VPS под чистый пилот (выполняется в рамках релиза).
 - **Дальше:** релизные коммиты и PR `dev/fullstack -> main`, синхронизация `dev/*` и чистый деплой на VPS.
+
+## 2026-12-16 — Закрытие пунктов 1–6 аудита (`dreamforge-audit-2026-12-16.md`) — Agent: Antigravity
+
+- **Сделано:**
+  - `backend/` (пункты 1–2): в `prompts.py`, `base.py` и `trainer.py` передан компактный 0-PII контекст `confirmed_smarter` в режим `canvas` и `confirmed_ikr` в режим `smarter`; обновлены промпты `ikr-v2.txt`, `smarter-v2.txt` и `canvas-v2.txt` (вопрос о наблюдаемом эффекте при названии решения, опора SMARTER на ИКР без пересказа, сохранение согласованных порогов SMARTER и маркировка гипотез в `Canvas`); добавлены тесты `test_audit_p2_canvas_ikr_smarter.py`, `test_agent_harness.py`, `test_parser.py`.
+  - `frontend/` (пункты 3–5): в `ProjectOverview.tsx` и `api/projects.ts` при `needs_review > 0` (в т.ч. `7/7`) приоритет отдан предупреждению в верхней карточке без второго баннера; в `ProjectSwitcher.tsx`/`projectSwitcher.css` обеспечена доступность длинного имени проекта по фокусу (tooltip) и клику без расширения сайдбара; улучшена доступность 8 вкладок (`WorkspacePanel.tsx`, `workspaceTabFocus.css`); в `Login.tsx`, `PasswordReset.tsx`, `styles.css` добавлены `44px`-таргеты и единая ссылка «Не пришёл код?» на `/faq#faq-access` без сырого `/faq`; дополнены тесты `impact-map-and-overview.test.mjs`, `public-pages.test.mjs`, `stage7-responsive-motion-a11y.test.mjs`.
+- **Проверки:** `P2-01` (передача решения SMARTER A -> B с историей/причиной после `reload`), браузерный E2E `ИКР -> SMARTER -> Canvas -> история` (`390`/`768`/`1366` px, `200%` zoom, `.cookie-notice`), живой однопоточный прогон `GigaChat-2-Pro` и локальный pre-release gate (`backend`, `frontend`, `check-scope.ps1`).
+- **Дальше:** PR `dev/fullstack -> main`, синхронизация `dev/*`, бэкап БД и безопасная выкладка на VPS + живая приёмка.
