@@ -459,6 +459,7 @@ export function Sprints({
   const availableBacklogItems = backlogItems.filter(item => !sprintItemIds.has(item.id))
   const summary = currentSprint.capacity_summary
   const unitLabel = summary.capacity_unit === 'hours' ? 'ч' : 'SP'
+  const hasUnallocatedMemberHours = summary.raw_member_hours === 0 && summary.capacity_limit > 0
   const fillPercent =
     summary.capacity_limit > 0
       ? Math.min(100, Math.round((summary.planned_total / summary.capacity_limit) * 100))
@@ -861,9 +862,16 @@ export function Sprints({
             </div>
 
             <div className="sprints-capacity-metrics">
-              <span>
-                Часы команды: <strong>{summary.raw_member_hours} ч</strong>
-              </span>
+              {hasUnallocatedMemberHours ? (
+                <span>
+                  Часы по участникам: <strong>не распределены</strong> (действует заданный лимит{' '}
+                  {summary.capacity_limit} {unitLabel})
+                </span>
+              ) : (
+                <span>
+                  Часы команды: <strong>{summary.raw_member_hours} ч</strong>
+                </span>
+              )}
               <span>
                 Доступно (минус резерв): <strong>{summary.available_hours} ч</strong>
               </span>

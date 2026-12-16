@@ -578,7 +578,9 @@ def compute_backlog_cycle_time(items: Sequence[_CycleTimeItem]) -> BacklogCycleT
 
     if not durations_hours:
         return BacklogCycleTimeOut(median_hours=None, sample_size=0)
+    median_hours = float(statistics.median(durations_hours))
+    precision = 4 if median_hours < 1.0 else 2
     return BacklogCycleTimeOut(
-        median_hours=round(float(statistics.median(durations_hours)), 2),
+        median_hours=round(median_hours, precision),
         sample_size=len(durations_hours),
     )
