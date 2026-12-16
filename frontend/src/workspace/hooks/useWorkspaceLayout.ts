@@ -344,6 +344,14 @@ function mergeWorkspaceEdits(remote: WorkspaceState, base: WorkspaceState, local
   return merged
 }
 
+/** Определяет, нужно ли немедленно сохранить workspace при смене стиля ИИ-тренера. */
+export function shouldFlushWorkspaceImmediately(
+  previousStyle: TrainerStyle,
+  nextStyle: TrainerStyle,
+): boolean {
+  return previousStyle !== nextStyle
+}
+
 /** Синхронизирует раскладку workspace (PUT /workspace) и просмотренную теорию (PUT /users/me/preferences). */
 export function useWorkspaceSync(params: {
   projectId: string
@@ -399,6 +407,7 @@ export function useWorkspaceSync(params: {
   const fingerprint = JSON.stringify(state)
   const latest = useRef({ state, fingerprint })
   const localBaseline = useRef(latest.current)
+  const prevTrainerStyleRef = useRef(trainerStyle)
   const hasChanges = () => latest.current.fingerprint !== localBaseline.current.fingerprint
 
   function clearTimer() {
@@ -476,13 +485,19 @@ export function useWorkspaceSync(params: {
 
   useLayoutEffect(() => {
     latest.current = { state, fingerprint }
+    const flushNow = shouldFlushWorkspaceImmediately(prevTrainerStyleRef.current, trainerStyle)
+    prevTrainerStyleRef.current = trainerStyle
     if (!hasChanges()) return
+    if (flushNow) {
+      void flush().catch(() => undefined)
+      return
+    }
     workspaceTimerRef.current = window.setTimeout(() => {
       workspaceTimerRef.current = null
       void flush().catch(() => undefined)
     }, 450)
     return clearTimer
-  }, [fingerprint, projectId])
+  }, [fingerprint, projectId, trainerStyle])
 
   const flushRef = useRef(flush)
   flushRef.current = flush

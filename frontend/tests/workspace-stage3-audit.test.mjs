@@ -26,7 +26,7 @@ const [
   { ResearchAnalysisView },
   { Smarter },
   { Sprints, getSprintStartBlockers },
-  { StoryMap },
+  { StoryMap, getStoryMapReviewBanner },
   { Theory, shouldDefaultTheoryNavOpen },
   { Trainer, resolveDraftDestination },
   {
@@ -556,11 +556,36 @@ test('StoryMap: визуальная связь выбранной задачи 
   const storyMapCss = readFileSync(join(root, 'src', 'workspace', 'storyMap.css'), 'utf8')
   assert.match(storyMapCss, /\.story-map-task--active\s*\{[\s\S]*border-color:\s*var\(--accent\);[\s\S]*background:\s*#eef2ff;/)
   assert.doesNotMatch(storyMapCss, /border-left:\s*3px/)
+  assert.match(storyMapCss, /@media \(prefers-reduced-motion: reduce\)/)
+
+  const goalButtonRule = storyMapCss.match(/\.story-map-goal-header \.workspace-icon-button\s*\{[^}]*\}/)?.[0] ?? ''
+  assert.ok(goalButtonRule.length > 0)
+  assert.doesNotMatch(goalButtonRule, /position:\s*absolute/)
+  assert.doesNotMatch(goalButtonRule, /pointer-events:\s*none/)
+  assert.doesNotMatch(storyMapCss, /\.story-map-goal-header:hover \.story-map-goal-input/)
+
+  const roleButtonRule = storyMapCss.match(/\.story-map-role-box \.workspace-icon-button\s*\{[^}]*\}/)?.[0] ?? ''
+  assert.ok(roleButtonRule.length > 0)
+  assert.doesNotMatch(roleButtonRule, /pointer-events:\s*none/)
+
+  assert.equal(getStoryMapReviewBanner(false, 'canvas'), null)
+  const reviewHtml = renderToStaticMarkup(createElement(StoryMap, {
+    value: { roles: [] },
+    onChange: () => {},
+    needsReview: true,
+    reviewTrigger: 'canvas',
+    onConfirmReviewed: async () => {},
+  }))
+  assert.match(reviewHtml, /class="story-map-review-banner"/)
+  assert.match(reviewHtml, /Раздел «Lean Canvas» обновился позже User Story Map/)
+  assert.match(reviewHtml, /class="story-map-review-confirm-btn"[^>]*>Проверено — сохранить актуальность</)
 })
 
 test('Theory: адаптивное состояние оглавления shouldDefaultTheoryNavOpen и SSR-рендер', () => {
   assert.equal(shouldDefaultTheoryNavOpen(390), false)
   assert.equal(shouldDefaultTheoryNavOpen(768), false)
+  assert.equal(shouldDefaultTheoryNavOpen(900), false)
+  assert.equal(shouldDefaultTheoryNavOpen(901), true)
   assert.equal(shouldDefaultTheoryNavOpen(1024), true)
 
   const html = renderToStaticMarkup(createElement(Theory, {
@@ -570,9 +595,13 @@ test('Theory: адаптивное состояние оглавления shoul
   }))
   assert.match(html, /<details class="theory-nav" open/)
 
+  const theorySource = readFileSync(join(root, 'src', 'workspace', 'Theory.tsx'), 'utf8')
+  assert.match(theorySource, /matchMedia\('\(max-width: 900px\)'\)/)
+  assert.match(theorySource, /ResizeObserver/)
+
   const theoryCss = readFileSync(join(root, 'src', 'workspace', 'theory.css'), 'utf8')
-  assert.match(theoryCss, /@media \(min-width:\s*769px\)\s*\{\s*@container \(max-width:\s*550px\)/)
-  assert.match(theoryCss, /@media \(max-width:\s*768px\)/)
+  assert.match(theoryCss, /@media \(min-width:\s*901px\)\s*\{\s*@container \(max-width:\s*550px\)/)
+  assert.match(theoryCss, /@media \(max-width:\s*900px\)/)
   assert.match(theoryCss, /\.theory-nav summary\s*\{\s*min-height:\s*44px;/)
 })
 

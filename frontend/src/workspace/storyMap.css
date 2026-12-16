@@ -248,18 +248,29 @@
 }
 
 .story-map-role-box .workspace-icon-button {
-  width: 22px;
-  height: 22px;
-  opacity: 0;
-  pointer-events: none;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  background: transparent;
+  opacity: 0.65;
+  pointer-events: auto;
   transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease;
 }
 
 .story-map-role-box:hover .workspace-icon-button,
 .story-map-role-box:focus-within .workspace-icon-button,
+.story-map-role-box .workspace-icon-button:hover,
 .story-map-role-box .workspace-icon-button:focus-visible {
   opacity: 1;
-  pointer-events: auto;
+}
+
+.story-map-role-box .workspace-icon-button:active:enabled {
+  transform: scale(0.97);
+}
+
+.story-map-role-box .workspace-icon-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .story-map-board {
@@ -286,12 +297,11 @@
 }
 
 .story-map-goal-header {
-  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
   min-height: 36px;
-  padding: 7px 8px 7px 10px;
+  padding: 7px 6px 7px 10px;
   border: 1px solid #cbd5e1;
   border-radius: 6px;
   background: var(--surface);
@@ -318,7 +328,7 @@
   opacity: 1;
 }
 
-.story-map-goal-header:has(:focus-visible) {
+.story-map-goal-header:has(.story-map-goal-input:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -328,26 +338,29 @@
 }
 
 .story-map-goal-header .workspace-icon-button {
-  position: absolute;
-  right: 4px;
-  width: 20px;
-  height: 20px;
-  background: var(--surface);
-  opacity: 0;
-  pointer-events: none;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  background: transparent;
+  opacity: 0.65;
+  pointer-events: auto;
   transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) ease;
 }
 
 .story-map-goal-header:hover .workspace-icon-button,
 .story-map-goal-header:focus-within .workspace-icon-button,
+.story-map-goal-header .workspace-icon-button:hover,
 .story-map-goal-header .workspace-icon-button:focus-visible {
   opacity: 1;
-  pointer-events: auto;
 }
 
-.story-map-goal-header:hover .story-map-goal-input,
-.story-map-goal-header:focus-within .story-map-goal-input {
-  padding-right: 22px;
+.story-map-goal-header .workspace-icon-button:active:enabled {
+  transform: scale(0.97);
+}
+
+.story-map-goal-header .workspace-icon-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .story-map-task {
@@ -584,14 +597,89 @@
   .story-map-role-tab { max-width: 100%; }
 }
 
+.story-map-review-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid #fde68a;
+  border-radius: 8px;
+  background: #fffbeb;
+  color: #78350f;
+}
+
+.story-map-review-copy {
+  display: grid;
+  flex: 1 1 240px;
+  gap: 2px;
+  min-width: 0;
+}
+
+.story-map-review-copy strong {
+  color: #78350f;
+  font-size: 12.5px;
+  line-height: 17px;
+  font-weight: 600;
+}
+
+.story-map-review-copy p {
+  margin: 0;
+  color: #92400e;
+  font-size: 12px;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+
+.story-map-review-confirm-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  max-width: 100%;
+  padding: 5px 12px;
+  border: 1px solid #d97706;
+  border-radius: 6px;
+  background: var(--surface);
+  color: #92400e;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  text-align: center;
+  white-space: normal;
+  cursor: pointer;
+  transition: transform var(--dur-press, 140ms) var(--ease-out), background-color var(--dur-fast, 160ms) ease;
+}
+
+.story-map-review-confirm-btn:hover:enabled {
+  background: #fef3c7;
+  color: #78350f;
+}
+
+.story-map-review-confirm-btn:active:enabled {
+  transform: scale(0.98);
+}
+
+.story-map-review-confirm-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.story-map-review-confirm-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.story-map-review-error {
+  flex-basis: 100%;
+  margin: 0;
+}
+
 @media (hover: none), (pointer: coarse) {
   .story-map-role-box .workspace-icon-button,
   .story-map-goal-header .workspace-icon-button { opacity: 1; pointer-events: auto; }
-
-  .story-map-goal-header .workspace-icon-button { position: static; flex: none; }
-
-  .story-map-goal-header:hover .story-map-goal-input,
-  .story-map-goal-header:focus-within .story-map-goal-input { padding-right: 0; }
 }
 
 @media (pointer: coarse) {
@@ -599,7 +687,8 @@
   .story-map-btn-soft,
   .story-map-role-tab,
   .story-map-delete-task,
-  .story-map-role-box { min-height: 44px; height: auto; }
+  .story-map-role-box,
+  .story-map-review-confirm-btn { min-height: 44px; height: auto; }
 
   .story-map-role-box .workspace-icon-button,
   .story-map-goal-header .workspace-icon-button {
@@ -666,4 +755,16 @@
   line-height: 17px;
   font-weight: 500;
   overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .story-map-limit,
+  .story-map-btn-primary,
+  .story-map-btn-soft,
+  .story-map-role-box .workspace-icon-button,
+  .story-map-goal-header .workspace-icon-button,
+  .story-map-delete-task,
+  .story-map-review-confirm-btn {
+    transition: none;
+  }
 }

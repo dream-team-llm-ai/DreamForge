@@ -44,6 +44,12 @@ def create_engine_and_factory(
                 lambda value: value.casefold() if isinstance(value, str) else "",
                 deterministic=True,
             )
+            dbapi_connection.create_function(
+                "search_normalize",
+                1,
+                lambda value: value.casefold().replace("ё", "е") if isinstance(value, str) else "",
+                deterministic=True,
+            )
             # Порядок важен: сначала таймаут ожидания блокировок, затем внешние ключи.
             cursor = dbapi_connection.cursor()
             try:

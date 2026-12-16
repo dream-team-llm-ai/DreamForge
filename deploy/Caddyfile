@@ -4,6 +4,8 @@
 		X-Frame-Options "DENY"
 		Referrer-Policy "strict-origin-when-cross-origin"
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Cross-Origin-Opener-Policy "same-origin"
+		?Cross-Origin-Resource-Policy "same-origin"
 		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 		-Server
 	}
@@ -35,6 +37,7 @@
 	}
 
 	handle_errors 413 {
+		header @https Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		import security_headers
 		header @api Cache-Control "no-store"
 		header @api Content-Type "application/json; charset=utf-8"
@@ -42,6 +45,7 @@
 	}
 
 	handle_errors {
+		header @https Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		import security_headers
 		handle @api {
 			header Cache-Control "no-store"
@@ -51,6 +55,7 @@
 		handle {
 			root * /srv
 			header Cache-Control "no-store"
+			header X-Robots-Tag "noindex, nofollow"
 			map {err.status_code} {error_page} {
 				404 /404.html
 				503 /503.html
@@ -85,11 +90,7 @@
 		file_server
 	}
 
-	handle /index.html {
-		root * /srv
-		header Cache-Control "no-cache"
-		file_server
-	}
+	redir /index.html / 301
 
 	handle /robots.txt {
 		root * /srv
@@ -142,6 +143,7 @@
 
 	handle /og-cover.png {
 		root * /srv
+		header Cross-Origin-Resource-Policy "cross-origin"
 		header Cache-Control "public, max-age=86400"
 		file_server
 	}

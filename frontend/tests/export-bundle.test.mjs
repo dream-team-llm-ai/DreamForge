@@ -14,7 +14,7 @@ const vite = await createServer({
 })
 after(() => vite.close())
 
-const { buildExportData, formatDateRu, ProjectExportView } = await vite.ssrLoadModule('/src/ProjectExport.tsx')
+const { buildExportData, formatDateRu, formatExportResultCell, ProjectExportView } = await vite.ssrLoadModule('/src/ProjectExport.tsx')
 const { ProjectDocument } = await vite.ssrLoadModule('/src/workspace/ProjectDocument.tsx')
 
 const RAW_ENGLISH_KEYS = [
@@ -708,4 +708,89 @@ test('Экспорт учитывает needs_review из ArtifactOut (вклю�
   assert.match(html, /Не удалось проверить актуальность разделов/)
   assert.match(html, /<h2>Анализ материалов<\/h2><span class="export-status-badge export-status-badge--review">Требуется пересмотр<\/span>/)
   assert.match(html, /<h2>Спринты<\/h2><span class="export-status-badge export-status-badge--unknown">Актуальность не проверена<\/span>/)
+})
+
+test('Экспорт бэклога рендерит безопасную 4-ю колонку «Результат» только для http/https и защищает от XSS', () => {
+  assert.deepEqual(formatExportResultCell(null), { href: null, label: '—' })
+  assert.deepEqual(formatExportResultCell('   '), { href: null, label: '—' })
+  assert.deepEqual(formatExportResultCell(' https://example.com/pr/42 '), {
+    href: 'https://example.com/pr/42',
+    label: 'https://example.com/pr/42',
+  })
+  assert.deepEqual(formatExportResultCell('http://localhost:3000/demo'), {
+    href: 'http://localhost:3000/demo',
+    label: 'http://localhost:3000/demo',
+  })
+  assert.deepEqual(formatExportResultCell('javascript:alert(1)'), {
+    href: null,
+    label: 'javascript:alert(1)',
+  })
+  assert.deepEqual(formatExportResultCell('data:text/html,<script>alert(1)</script>'), {
+    href: null,
+    label: 'data:text/html,<script>alert(1)</script>',
+  })
+  assert.deepEqual(formatExportResultCell('vbscript:msgbox(1)'), {
+    href: null,
+    label: 'vbscript:msgbox(1)',
+  })
+
+  const makeItem = (id, title, result_url) => ({
+    id,
+    project_id: 'p-1',
+    title,
+    item_type: 'task',
+    priority: 'medium',
+    status: 'done',
+    epic: '',
+    assignee_user_id: null,
+    executor: 'agent',
+    executor_reason: '',
+    estimate_hours: 2,
+    story_points: null,
+    acceptance_criteria: ['Готово'],
+    result_url,
+    position: 0,
+    version: 1,
+    created_at: '',
+    updated_at: '',
+  })
+
+  const exportData = buildExportData({
+    artifacts: [],
+    materials: [],
+    backlog: {
+      backlog_version: 1,
+      items: [
+        makeItem('b1', 'Безопасный HTTPS', 'https://git.urfu.ru/demo/pull/1'),
+        makeItem('b2', 'Локальный HTTP', 'http://127.0.0.1:8000/docs'),
+        makeItem('b3', 'XSS javascript', 'javascript:alert(1)'),
+        makeItem('b4', 'XSS data', 'data:text/html,<script>alert(1)</script>'),
+        makeItem('b5', 'Пустой результат', null),
+      ],
+    },
+    sprints: [],
+    reviews: [],
+  })
+
+  const html = renderToStaticMarkup(
+    createElement(ProjectExportView, {
+      project: { id: 'p-1', title: 'Экспорт с результатами', description: '' },
+      exportData,
+    }),
+  )
+
+  assert.match(html, /<th scope="col">Результат<\/th>/)
+  assert.match(
+    html,
+    /<a class="export-result-link" href="https:\/\/git\.urfu\.ru\/demo\/pull\/1" target="_blank" rel="noopener noreferrer">https:\/\/git\.urfu\.ru\/demo\/pull\/1<\/a>/,
+  )
+  assert.match(
+    html,
+    /<a class="export-result-link" href="http:\/\/127\.0\.0\.1:8000\/docs" target="_blank" rel="noopener noreferrer">http:\/\/127\.0\.0\.1:8000\/docs<\/a>/,
+  )
+  assert.match(html, /<td><span>javascript:alert\(1\)<\/span><\/td>/)
+  assert.match(html, /<td><span>data:text\/html,&lt;script&gt;alert\(1\)&lt;\/script&gt;<\/span><\/td>/)
+  assert.match(html, /<td><span>—<\/span><\/td>/)
+  assert.ok(!/href="javascript:/i.test(html))
+  assert.ok(!/href="data:/i.test(html))
 })

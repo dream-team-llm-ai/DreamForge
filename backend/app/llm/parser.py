@@ -933,6 +933,114 @@ def _validate_domain_draft(
     draft.patch = review_patch.model_dump(mode="json")
 
 
+_ALLOWED_EVIDENCE_DICT_KEYS: frozenset[str] = frozenset(
+    {"text", "evidence", "quote", "source_id", "source", "code"}
+)
+_ALLOWED_NEXT_ACTION_DICT_KEYS: frozenset[str] = frozenset({"action", "text", "title"})
+
+
+def _coerce_evidence_mapping(value: Mapping[Any, Any]) -> str | None:
+    """Собирает строку из простого dict-обоснования только с разрешёнными ключами."""
+    if not value or not all(
+        isinstance(k, str)
+        and k in _ALLOWED_EVIDENCE_DICT_KEYS
+        and (v is None or isinstance(v, str))
+        for k, v in value.items()
+    ):
+        return None
+    src_parts: list[str] = []
+    for key in ("source_id", "source", "code"):
+        raw = value.get(key)
+        if isinstance(raw, str):
+            cleaned = raw.strip()
+            if cleaned and cleaned not in src_parts:
+                src_parts.append(cleaned)
+    body_parts: list[str] = []
+    for key in ("evidence", "text", "quote"):
+        raw = value.get(key)
+        if isinstance(raw, str):
+            cleaned = raw.strip()
+            if cleaned and cleaned not in body_parts:
+                body_parts.append(cleaned)
+    src_text = ", ".join(src_parts)
+    body_text = "; ".join(body_parts)
+    if src_text and body_text:
+        return (
+            body_text
+            if body_text.upper().startswith(src_text.upper())
+            else f"{src_text}: {body_text}"
+        )
+    return body_text or src_text or None
+
+
+def _coerce_research_evidence(value: Any) -> Any:
+    """Нормализует evidence из list[str|dict] или простого dict в строку для research_analysis."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, Mapping):
+        coerced = _coerce_evidence_mapping(value)
+        return coerced if coerced is not None else value
+    if isinstance(value, list):
+        if not value:
+            return ""
+        parts: list[str] = []
+        for item in value:
+            if isinstance(item, str):
+                cleaned = item.strip()
+                if cleaned:
+                    parts.append(cleaned)
+            elif isinstance(item, Mapping):
+                coerced = _coerce_evidence_mapping(item)
+                if coerced is None:
+                    return value
+                parts.append(coerced)
+            else:
+                return value
+        if not parts:
+            return value
+        if len(parts) >= 2 and _VALID_SOURCE_CODE_RE.match(parts[0].upper()):
+            return f"{parts[0]}: {'; '.join(parts[1:])}"
+        return "; ".join(parts)
+    return value
+
+
+def _coerce_next_action(value: Any) -> Any:
+    """Извлекает строку из простого dict для next_actions только с ключами action/text/title."""
+    if isinstance(value, str) or not isinstance(value, Mapping):
+        return value
+    if not value or not all(
+        isinstance(k, str)
+        and k in _ALLOWED_NEXT_ACTION_DICT_KEYS
+        and (v is None or isinstance(v, str))
+        for k, v in value.items()
+    ):
+        return value
+    parts: list[str] = []
+    for key in ("action", "title", "text"):
+        raw = value.get(key)
+        if isinstance(raw, str):
+            cleaned = raw.strip()
+            if cleaned and cleaned not in parts:
+                parts.append(cleaned)
+    return " — ".join(parts) if parts else value
+
+
+def _normalize_research_analysis_patch(patch: dict[str, Any]) -> dict[str, Any]:
+    """Узкая нормализация типов полей hypothesis_verdicts[].evidence/id и next_actions[]."""
+    normalized = copy.deepcopy(patch)
+    raw_verdicts = normalized.get("hypothesis_verdicts")
+    if isinstance(raw_verdicts, list):
+        for item in raw_verdicts:
+            if isinstance(item, dict):
+                item.pop("id", None)
+                if "evidence" in item:
+                    item["evidence"] = _coerce_research_evidence(item["evidence"])
+    raw_actions = normalized.get("next_actions")
+    if isinstance(raw_actions, list):
+        normalized["next_actions"] = [_coerce_next_action(item) for item in raw_actions]
+    return normalized
+
+
 def _validate_draft(
     draft: DraftPayload,
     requested_mode: TrainerMode,
@@ -982,6 +1090,8 @@ def _validate_draft(
         return
 
     artifact_module = cast(ArtifactModule, draft.artifact_type)
+    if artifact_module == "research_analysis":
+        draft.patch = _normalize_research_analysis_patch(draft.patch)
     allowed_keys = ARTIFACT_TOP_LEVEL_KEYS[artifact_module]
     candidate_data = copy.deepcopy(current_artifact_data)
 
@@ -1010,7 +1120,7 @@ def _validate_draft(
         candidate_data[target_field] = copy.deepcopy(new_value)
     else:
         if draft.target_field is not None or (
-            draft.target_label is not None and artifact_module != "canvas"
+            draft.target_label is not None and artifact_module not in {"canvas", "story_map"}
         ):
             raise AppError(
                 code="LLM_INVALID_JSON",
@@ -1221,6 +1331,46 @@ def _parse_finite_json_float(raw: str) -> float:
     return value
 
 
+def _heal_missing_object_brace(
+    text: str,
+    decoder: json.JSONDecoder,
+    initial_exc: json.JSONDecodeError,
+) -> tuple[Any, int, str] | None:
+    """Вставляет до 2 пропущенных '}' перед запятой при ошибке 'Expecting property name' на '{'."""
+    candidate = text
+    exc = initial_exc
+    insertions = 0
+    while insertions < 2:
+        if (
+            exc.pos >= len(candidate)
+            or candidate[exc.pos] != "{"
+            or "Expecting property name" not in exc.msg
+        ):
+            break
+        comma_idx = exc.pos - 1
+        while comma_idx >= 0 and candidate[comma_idx].isspace():
+            comma_idx -= 1
+        if comma_idx <= 0 or candidate[comma_idx] != ",":
+            break
+        prev_idx = comma_idx - 1
+        while prev_idx >= 0 and candidate[prev_idx].isspace():
+            prev_idx -= 1
+        if prev_idx < 0 or candidate[prev_idx] not in ("]", "}"):
+            break
+        candidate = f"{candidate[:comma_idx]}}}{candidate[comma_idx:]}"
+        insertions += 1
+        try:
+            decoded_obj, end_idx = decoder.raw_decode(candidate)
+        except json.JSONDecodeError as next_exc:
+            exc = next_exc
+            continue
+        trailing = candidate[end_idx:].strip()
+        if not trailing or (len(trailing) <= insertions and set(trailing) == {"}"}):
+            return decoded_obj, len(candidate), candidate
+        return decoded_obj, end_idx, candidate
+    return None
+
+
 def _decode_with_healing(
     cleaned: str,
     decoder: json.JSONDecoder,
@@ -1235,6 +1385,9 @@ def _decode_with_healing(
             decoded_obj, end_idx = decoder.raw_decode(comma_cleaned)
             return decoded_obj, end_idx, comma_cleaned
         except json.JSONDecodeError as exc2:
+            brace_healed = _heal_missing_object_brace(comma_cleaned, decoder, exc2)
+            if brace_healed is not None:
+                return brace_healed
             if (
                 exc2.pos == len(comma_cleaned)
                 and comma_cleaned.startswith("{")

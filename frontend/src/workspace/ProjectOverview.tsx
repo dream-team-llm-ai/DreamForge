@@ -97,12 +97,7 @@ export function ProjectOverview({
   const firstActionItem = matchingRecap?.my_action_items[0] ?? null
   const firstStep = matchingRecap?.first_step ?? null
   const decisionNote = latestDecision ? truncateRecapNote(latestDecision.rationale || latestDecision.summary) : null
-  const showRecap = Boolean(
-    matchingRecap?.has_personal_updates &&
-    latestDecision &&
-    firstActionItem &&
-    firstStep,
-  )
+  const showRecap = Boolean(matchingRecap?.has_personal_updates && (latestDecision || firstActionItem))
 
   const stepCopy = getRecommendedStepCopy(overview)
   const modules = overview.phases.flatMap(phase => phase.modules)
@@ -241,41 +236,47 @@ export function ProjectOverview({
           onClose={() => setHistoryOpen(false)}
         />
       )}
-      {showRecap && matchingRecap && latestDecision && firstActionItem && firstStep && (
+      {showRecap && matchingRecap && (
         <section className="overview-recap" aria-labelledby="overview-recap-title">
           <div className="overview-recap-copy">
             <h2 id="overview-recap-title" className="overview-recap-title">Что изменилось для меня</h2>
-            <p className="overview-recap-line">
-              Коллега <strong>{latestDecision.author_name || 'команды'}</strong> подтвердил(а){' '}
-              <button
-                type="button"
-                className="overview-recap-link"
-                onClick={() => handleOpenRecapModule(latestDecision.module)}
-              >
-                {getRecapModuleTitle(latestDecision.module)} v{latestDecision.version}
-              </button>
-              {latestDecision.cited_source_ids.length > 0 ? (
-                <>
-                  {' '}· источники: <span className="overview-recap-sources">{latestDecision.cited_source_ids.join(', ')}</span>
-                </>
-              ) : null}
-              {decisionNote ? <> — {decisionNote}</> : null}
-            </p>
-            <p className="overview-recap-task">
-              <span>{firstActionItem.kind === 'retro_improvement' ? 'Ваше обещание ретро' : 'Ваша задача'}:</span>{' '}
-              <strong>{firstActionItem.title}</strong>
-              {matchingRecap.my_action_items.length > 1 ? (
-                <small className="overview-recap-more"> (+ ещё {matchingRecap.my_action_items.length - 1})</small>
-              ) : null}
-            </p>
+            {latestDecision && (
+              <p className="overview-recap-line">
+                Коллега <strong>{latestDecision.author_name || 'команды'}</strong> подтвердил(а){' '}
+                <button
+                  type="button"
+                  className="overview-recap-link"
+                  onClick={() => handleOpenRecapModule(latestDecision.module)}
+                >
+                  {getRecapModuleTitle(latestDecision.module)} v{latestDecision.version}
+                </button>
+                {latestDecision.cited_source_ids.length > 0 ? (
+                  <>
+                    {' '}· источники: <span className="overview-recap-sources">{latestDecision.cited_source_ids.join(', ')}</span>
+                  </>
+                ) : null}
+                {decisionNote ? <> — {decisionNote}</> : null}
+              </p>
+            )}
+            {firstActionItem && (
+              <p className="overview-recap-task">
+                <span>{firstActionItem.kind === 'retro_improvement' ? 'Ваше обещание ретро' : 'Ваша задача'}:</span>{' '}
+                <strong>{firstActionItem.title}</strong>
+                {matchingRecap.my_action_items.length > 1 ? (
+                  <small className="overview-recap-more"> (+ ещё {matchingRecap.my_action_items.length - 1})</small>
+                ) : null}
+              </p>
+            )}
           </div>
-          <button
-            type="button"
-            className="overview-secondary overview-recap-cta"
-            onClick={() => handleOpenRecapTarget(firstStep.target_tool)}
-          >
-            {firstStep.label}
-          </button>
+          {firstStep && (
+            <button
+              type="button"
+              className="overview-secondary overview-recap-cta"
+              onClick={() => handleOpenRecapTarget(firstStep.target_tool)}
+            >
+              {firstStep.label}
+            </button>
+          )}
         </section>
       )}
       <section
