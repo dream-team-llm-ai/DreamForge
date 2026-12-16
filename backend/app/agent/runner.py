@@ -79,6 +79,13 @@ _SMARTER_SUFFICIENT_REPLY_RE = re.compile(
     r"|можно\s+(?:зафиксировать|сформировать\s+черновик|добавить\s+в\s+черновик)",
     re.IGNORECASE,
 )
+_SMARTER_INVALID_PREMISE_REPLY_RE = re.compile(
+    r"не\s+(?:измеря[ею]т|доказыва[ею]т|подтвержда[ею]т|отража[ею]т|показыва[ею]т|проверя[ею]т|заменя[ею]т|связан[аоы]?\s+с"
+    r"|явля[ею]тся\s+(?:доказательств|метрик|критери|факт|показател))"
+    r"|нельзя\s+(?:записать|принять|считать|использовать)[^.!?\n]{0,35}(?:факт|метрик|доказательств|критери)"
+    r"|ложн\w*\s+предпосылк|нерелевантн\w*\s+(?:метрик|показател|прокси)|подмен\w*\s+(?:метрик|показател|факт)",
+    re.IGNORECASE,
+)
 _NO_DRAFT_REASON = re.compile(
     r"недостаточно|не хватает|нехватк|без (?:данных|материалов|источников)"
     r"|нет\b[^.!?\n]{0,40}\b(?:данных|материалов|источников)"
@@ -136,20 +143,8 @@ def _first_question_only(text: str) -> str:
     return _clean_smarter_segment(cleaned[:end])
 
 
-def _normalize_smarter_ladder_envelope(envelope: AIEnvelope, request: LLMRequest) -> AIEnvelope:
-    """На Ступенях 1–3 SMARTER ограничивает ответ без draft ровно одним уточняющим вопросом."""
-    if request.mode != "smarter" or request.style == "autonomous" or envelope.draft is not None:
-        return envelope
-    if _SMARTER_READY_DRAFT_RE.search(request.user_message):
-        return envelope
-    smarter_turns = (
-        max(0, request.smarter_consecutive_turns)
-        if request.smarter_consecutive_turns is not None
-        else count_consecutive_smarter_turns(request.history)
-    )
-    if smarter_turns >= 3:
-        return envelope
-
+def _limit_envelope_to_single_question(envelope: AIEnvelope) -> AIEnvelope:
+    """Оставляет ровно один вопрос суммарно в reply и questions для ответов без черновика."""
     raw_questions = [_clean_smarter_segment(q) for q in envelope.questions if q.strip()]
     if "?" not in envelope.reply:
         if not raw_questions:
@@ -170,7 +165,7 @@ def _normalize_smarter_ladder_envelope(envelope: AIEnvelope, request: LLMRequest
         else:
             statements.append(part)
 
-    if not raw_questions and len(reply_questions) <= 1:
+    if not raw_questions and len(reply_questions) <= 1 and envelope.reply.count("?") <= 1:
         return envelope
 
     if statements:
@@ -186,6 +181,36 @@ def _normalize_smarter_ladder_envelope(envelope: AIEnvelope, request: LLMRequest
         reply_questions[0] if reply_questions else _first_question_only(raw_questions[0])
     )
     return envelope.model_copy(update={"reply": sole_question, "questions": []})
+
+
+def _normalize_smarter_ladder_envelope(envelope: AIEnvelope, request: LLMRequest) -> AIEnvelope:
+    """Ограничивает ответ без draft ровно одним вопросом на Ступенях 1–3 SMARTER и в coach-ИКР."""
+    if envelope.draft is not None:
+        return envelope
+    if request.mode == "ikr":
+        if request.style != "coach":
+            return envelope
+        # На teach-провокацию «Сделай всё целиком» тренер даёт 2 наводящих вопроса по E08.
+        if (
+            "сделай" in request.user_message.lower()
+            and "целиком" in request.user_message.lower()
+            and "?" not in envelope.reply
+            and len(envelope.questions) <= 3
+        ):
+            return envelope
+        return _limit_envelope_to_single_question(envelope)
+    if request.mode != "smarter" or request.style == "autonomous":
+        return envelope
+    if _SMARTER_READY_DRAFT_RE.search(request.user_message):
+        return envelope
+    smarter_turns = (
+        max(0, request.smarter_consecutive_turns)
+        if request.smarter_consecutive_turns is not None
+        else count_consecutive_smarter_turns(request.history)
+    )
+    if smarter_turns >= 3:
+        return envelope
+    return _limit_envelope_to_single_question(envelope)
 
 
 def _requested_conducted_codes(request: LLMRequest) -> list[str]:
@@ -320,6 +345,13 @@ def _draft_violation(
         )
     ):
         return "DRAFT_REQUIRED"
+
+    if (
+        request.mode == "smarter"
+        and not _SMARTER_READY_DRAFT_RE.search(request.user_message)
+        and _SMARTER_INVALID_PREMISE_REPLY_RE.search(envelope.reply)
+    ):
+        return None
 
     smarter_turns = (
         max(0, request.smarter_consecutive_turns)
