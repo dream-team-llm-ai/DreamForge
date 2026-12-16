@@ -8,6 +8,7 @@ import re
 import secrets
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Final
@@ -347,28 +348,34 @@ def _smarter_ladder_step_hint(turns: int) -> str:
     """Формирует явную серверную подсказку ступени лестницы SMARTER."""
     if turns <= 0:
         return (
-            "1 (расплывчатая цель -> только 1 уточняющий вопрос, без намёка и примера, "
-            "draft: null; достаточный ответ -> сразу draft и questions: [])"
+            "1 (расплывчатая цель или нерелевантная/ложная предпосылка -> только 1 уточняющий "
+            "вопрос, без намёка и примера, draft: null; при нерелевантной прокси-метрике/ложной "
+            "предпосылке объясни почему она не доказывает результат; достаточный релевантный ответ "
+            "-> сразу draft и questions: [])"
         )
     if turns == 1:
         return (
-            "2 (повторная расплывчатая попытка -> 1 конкретный намёк по структуре критерия + "
-            "1 вопрос, без примера, draft: null; достаточный ответ -> сразу draft и questions: [])"
+            "2 (повторная расплывчатая попытка или ложная предпосылка -> 1 конкретный "
+            "намёк по структуре критерия + 1 вопрос, без примера, draft: null; при прокси-метрике "
+            "объясни почему она не измеряет цель; достаточный релевантный ответ -> сразу draft и "
+            "questions: [])"
         )
     if turns == 2:
         return (
-            "3 (третья расплывчатая попытка -> ОБЯЗАТЕЛЬНО приведи 1 короткий пример из "
-            "ДРУГОЙ предметной области, например запись в библиотеку или прокат велосипедов, "
-            "НЕ про текущий проект + 1 вопрос, draft: null; достаточный ответ -> сразу draft и "
-            "questions: [])"
+            "3 (третья неудачная попытка или ложная предпосылка -> ОБЯЗАТЕЛЬНО приведи 1 короткий "
+            "аналогичный пример из ДРУГОЙ предметной области, например запись в библиотеку или "
+            "прокат велосипедов, НЕ про текущий проект + 1 вопрос, draft: null; достаточный "
+            "релевантный ответ -> сразу draft и questions: [])"
         )
     return (
-        "4 (четвёртая подряд попытка -> ОБЯЗАТЕЛЬНО верни непустой draft: "
-        'при active_field != null используй scope="field" и target_field=active_field, '
-        'при active_field == null используй scope="full" с подтверждёнными полями '
-        '(либо scope="field" с нужным ключом SMARTER); '
-        "в reply явно напиши «вариант для обсуждения» для предложенных чисел/сроков "
-        "и объясни способ проверки)"
+        "4 (четвёртая подряд попытка -> при неполной, но корректной по смыслу формулировке "
+        'верни непустой draft: при active_field != null используй scope="field" и '
+        'target_field=active_field, при active_field == null используй scope="full" с '
+        'подтверждёнными полями (либо scope="field" с нужным ключом SMARTER), в reply явно напиши '
+        "«вариант для обсуждения» для предложенных чисел/сроков и объясни способ проверки; "
+        "при нерелевантной прокси-метрике/ложной предпосылке НЕ принимай её как факт: объясни "
+        "почему и верни draft: null, либо предложи проверяемую релевантную метрику как «вариант "
+        "для обсуждения»)"
     )
 
 
@@ -376,9 +383,11 @@ def build_initial_messages(
     request: LLMRequest,
     *,
     nonce: str | None = None,
+    current_date: str | None = None,
 ) -> list[dict[str, Any]]:
     """Формирует начальный список сообщений: неизменный system, history и контекст хода."""
     resolved_nonce = nonce if nonce is not None else generate_turn_nonce()
+    resolved_date = current_date or datetime.now(UTC).date().isoformat()
     messages: list[dict[str, Any]] = [{"role": "system", "content": load_system_prompt()}]
 
     for idx, item in enumerate(request.history[-_MAX_HISTORY_MESSAGES:]):
@@ -453,6 +462,7 @@ def build_initial_messages(
         _CONTEXT_HEADER,
         f"mode: {request.mode}",
         f"trainer_style: {request.style}",
+        f"current_date: {resolved_date}",
         f"active_field: {effective_active_field if effective_active_field else 'null'}",
         f"target_id: {request.target_id if request.target_id else 'null'}",
         f"requested_material_ids: {json.dumps(request.requested_material_ids, ensure_ascii=False)}",

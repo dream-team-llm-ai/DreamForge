@@ -247,6 +247,25 @@ export function latestResearchAnalysisFallback(
   return { request }
 }
 
+function formatIsoDateRu(value: string | null | undefined): string {
+  if (typeof value !== 'string') return ''
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim())
+  if (!match) return ''
+  const month = Number(match[2])
+  const day = Number(match[3])
+  if (month < 1 || month > 12 || day < 1 || day > 31) return ''
+  return `${match[3]}.${match[2]}.${match[1]}`
+}
+
+function formatSprintDateRange(startDate: string | null | undefined, endDate: string | null | undefined): string {
+  const start = formatIsoDateRu(startDate)
+  const end = formatIsoDateRu(endDate)
+  if (start && end) return `Даты: ${start} – ${end}`
+  if (start) return `Начало: ${start}`
+  if (end) return `Окончание: ${end}`
+  return 'Даты: не указаны'
+}
+
 function renderPatchSummary(draft: DraftOut, reviews: TeamReviewOut[]) {
   const patch = draft.patch as Record<string, unknown>
 
@@ -288,15 +307,20 @@ function renderPatchSummary(draft: DraftOut, reviews: TeamReviewOut[]) {
     const displayCapacity = draft.target_id && sprintPatch.capacity_limit === null && members.length === 0
       ? 'По доступности текущего спринта'
       : `${sprintPatch.capacity_limit ?? availableHours} ${sprintPatch.capacity_unit === 'sp' ? 'SP' : 'ч'}`
+    const backlogCount = Array.isArray(sprintPatch.backlog_item_ids) ? sprintPatch.backlog_item_ids.length : 0
     const planSteps = Array.isArray(sprintPatch.implementation_plan) ? sprintPatch.implementation_plan.length : 0
     return (
       <div className="trainer-proposal-preview">
         <div>
           <strong>{sprintPatch.sprint_title}</strong> — {sprintPatch.goal || 'без цели'}
         </div>
+        <div>{formatSprintDateRange(sprintPatch.start_date, sprintPatch.end_date)}</div>
         <div>
-          Ёмкость: {displayCapacity} · Шагов плана: {planSteps}
+          Ёмкость: {displayCapacity} · Резерв: {reserve} ч · Задач: {backlogCount} · Шагов плана: {planSteps}
         </div>
+        {members.length === 0 && (
+          <div>Часы по участникам ещё не распределены</div>
+        )}
       </div>
     )
   }

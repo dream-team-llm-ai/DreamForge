@@ -119,9 +119,20 @@ export function formatBacklogCycleTime(cycleTime?: BacklogCycleTimeOut | null): 
     return 'Медиана выполнения: нет данных'
   }
   const sampleSize = Math.trunc(cycleTime.sample_size)
-  const rounded = Math.round(cycleTime.median_hours * 10) / 10
-  const hoursText = rounded.toLocaleString('ru-RU', { maximumFractionDigits: 1 })
-  return `Медиана выполнения: ${hoursText} ч (${sampleSize} ${formatTaskCountNoun(sampleSize)})`
+  let valueText: string
+  if (cycleTime.median_hours < 1) {
+    const minutes = cycleTime.median_hours * 60
+    if (minutes < 1) {
+      valueText = '<1 мин'
+    } else {
+      const roundedMinutes = Math.round(minutes)
+      valueText = roundedMinutes >= 60 ? '1 ч' : `${roundedMinutes} мин`
+    }
+  } else {
+    const rounded = Math.round(cycleTime.median_hours * 10) / 10
+    valueText = `${rounded.toLocaleString('ru-RU', { maximumFractionDigits: 1 })} ч`
+  }
+  return `Медиана выполнения: ${valueText} (${sampleSize} ${formatTaskCountNoun(sampleSize)})`
 }
 
 export function normalizeBacklogQuery(query: string): string {
