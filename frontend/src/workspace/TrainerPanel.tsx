@@ -1,8 +1,22 @@
 import { useRef } from 'react'
+import type { TrainerMode } from '../api/types'
 import { canTriggerTrainerRetry } from './hooks/useWorkspaceTrainer'
 import { IconButton } from './Icon'
+import type { StageId } from './panels'
 import { Trainer } from './Trainer'
 import { useWorkspaceContext } from './WorkspaceContext'
+
+const TRAINER_MODE_STAGES: Record<Exclude<TrainerMode, 'general'>, StageId> = {
+  ikr: 'ikr',
+  research_plan: 'research',
+  research_analysis: 'research',
+  smarter: 'smarter',
+  canvas: 'canvas',
+  story_map: 'stories',
+  backlog: 'backlog',
+  sprint: 'sprints',
+  team_review: 'sprints',
+}
 
 /** Панель ИИ-тренера с дровером истории диалогов и чатом. */
 export function TrainerPanel() {
@@ -50,6 +64,23 @@ export function TrainerPanel() {
     actions.setResearchTab('analysis')
     actions.openTool('research')
     requestAnimationFrame(() => document.getElementById('research-findings-heading')?.focus())
+  }
+
+  function switchMode(targetMode: TrainerMode) {
+    if (targetMode === 'general') return
+    const stage = TRAINER_MODE_STAGES[targetMode]
+    const stageOpen = state.layout.panels.some(panel => panel.tabs.includes(stage))
+    if (state.tabsAtLimit && !stageOpen) {
+      actions.openTool(stage)
+      return
+    }
+    if (targetMode === 'research_plan' || targetMode === 'research_analysis') {
+      actions.setResearchTab(targetMode === 'research_plan' ? 'plan' : 'analysis')
+    }
+    if (targetMode === 'sprint' || targetMode === 'team_review') {
+      actions.setSprintsTab(targetMode === 'sprint' ? 'plan' : 'reviews')
+    }
+    actions.dispatchLayout({ type: 'open-trainer-beside', stage })
   }
 
   return (
@@ -178,6 +209,7 @@ export function TrainerPanel() {
           onOpenOverview={() => actions.openTool('overview')}
           onClearField={() => actions.setActiveField(trainerMode, null)}
           onStyleChange={actions.setTrainerStyle}
+          onSwitchMode={switchMode}
           onDraft={actions.setDraft}
           onMaterialIds={actions.setMaterialIds}
           onSend={actions.send}

@@ -54,6 +54,92 @@ const ARTIFACT_TYPE_LABELS: Record<DraftArtifactType, string> = {
   team_review: 'Встреча команды',
 }
 
+const TRAINER_ACTION_FORMS = [
+  '(?:с?формиру|сформулиру)(?:й(?:те)?|ем|ешь|ете)|с?формировать|сформулировать',
+  'состав(?:ь(?:те)?|ить|им|ишь|ите|ляй(?:те)?|лять)',
+  'с?дела(?:й(?:те)?|ть|ем|ешь|ете)',
+  'созда(?:й(?:те)?|ть|дим|шь|дите|вай(?:те)?|вать)',
+  'заполн(?:и(?:те|ть|м|шь)?|яй(?:те)?|ять)',
+  'подготов(?:ь(?:те)?|ить|им|ишь|ите)|подготавлива(?:й(?:те)?|ть)',
+  'обнов(?:и(?:те|ть|м|шь)?|ляй(?:те)?|лять)',
+  '(?:пере)?соб(?:ери(?:те)?|рать|ер[её]м|ер[её]шь|ер[её]те|ирай(?:те)?|ирать)',
+  'напиш(?:и(?:те)?|ем|ешь|ете)|написать|пиши(?:те)?|писать',
+  'предложи(?:те|ть|м|шь)?|предлаг(?:ай(?:те)?|ать)',
+]
+const TRAINER_ACTION = new RegExp(
+  String.raw`(?<![\p{L}\p{N}_])(не\s+(?:(?:надо|нужно)\s+)?)?(?:${TRAINER_ACTION_FORMS.join('|')})(?![\p{L}\p{N}_])`,
+  'giu',
+)
+const TRAINER_TARGET_NAMES = [
+  ['smarter', String.raw`smarter|смартер[\p{L}\p{N}_]*`],
+  ['ikr', String.raw`икр|идеальн[\p{L}\p{N}_]+\s+конечн[\p{L}\p{N}_]+\s+результат[\p{L}\p{N}_]*`],
+  ['canvas', String.raw`(?:lean\s+)?canvas|(?:лин\s+)?канвас[\p{L}\p{N}_]*`],
+  ['story_map', String.raw`user\s+story\s+map|usm|карт[\p{L}\p{N}_]*\s+историй`],
+  ['research_plan', String.raw`план[\p{L}\p{N}_]*\s+исследовани[\p{L}\p{N}_]*`],
+  ['research_analysis', String.raw`анализ[\p{L}\p{N}_]*\s+исследован[\p{L}\p{N}_]*`],
+  ['backlog', String.raw`б[эе]клог[\p{L}\p{N}_]*`],
+  ['sprint', String.raw`спринт[\p{L}\p{N}_]*`],
+  ['team_review', String.raw`встреч(?:а|у|и|е|ей|ам|ами|ах)\s+команд[\p{L}\p{N}_]*|командн[\p{L}\p{N}_]+\s+встреч[\p{L}\p{N}_]*|ретро(?:спектив[\p{L}\p{N}_]*)?|демо|дейли`],
+] as const
+const TRAINER_TARGETS = TRAINER_TARGET_NAMES.map(([mode, names]) => ({
+  mode,
+  pattern: new RegExp(String.raw`(?<![\p{L}\p{N}_])(?:${names})(?![\p{L}\p{N}_])`, 'iu'),
+}))
+const TRAINER_SOURCE_MODIFIER =
+  String.raw`(?:(?:сохран[её]нн|текущ|утвержд[её]нн|прошл|наш|проверк|уточнени` +
+  String.raw`|обсуждени|результат|данн|основ|рамк|материал|итог)[\p{L}\p{N}_]*|этого|этой|этих|уточнить)`
+const TRAINER_SOURCE_TARGET = String.raw`(?:${TRAINER_SOURCE_MODIFIER}\s+){0,2}` +
+  String.raw`(?:[:«„“"'()]\s*)*(?<![\p{L}\p{N}_])(?:${TRAINER_TARGET_NAMES.map(([, names]) => names).join('|')})(?![\p{L}\p{N}_])(?:\s*[»”“"'()]+)?`
+const TRAINER_SOURCE = new RegExp(
+  String.raw`(?<![\p{L}\p{N}_])(?:по|из|для|ради|чтобы|о|об|про|на\s+основе|с\s+уч[её]том` +
+  String.raw`|используя|применяя|взяв|опираясь\s+на|исходя\s+из|с\s+помощью|учитывая)\s+` +
+  String.raw`${TRAINER_SOURCE_TARGET}(?:(?:\s+и\s+|\s*,\s*)${TRAINER_SOURCE_TARGET})*`,
+  'giu',
+)
+
+const TRAINER_ITEM_TITLE =
+  /(?<![\p{L}\p{N}_])((?:задач|карточк|пункт|шаг|гипотез|вопрос|элемент|названи)[\p{L}\p{N}_]*)\s*(?:«[^»]{1,160}»|„[^“]{1,160}“|“[^”]{1,160}”|"[^"]{1,160}"|'[^']{1,160}')/giu
+const TRAINER_NEGATED_OBJECT = /^\s*(?:(?:а|но)\s+)?не(?![\p{L}\p{N}_])/iu
+
+/** Собирает цели действий в порядке упоминания, исключая ссылки на источники. */
+export function detectTrainerMultiTargets(text: string, currentMode: TrainerMode): TrainerMode[] {
+  if (currentMode === 'general') return []
+
+  const targets = new Set<TrainerMode>()
+  for (const clause of text.replace(TRAINER_ITEM_TITLE, '$1 ').split(/[.!?;…\n]/u)) {
+    const actions = [...clause.matchAll(TRAINER_ACTION)]
+    for (const [index, action] of actions.entries()) {
+      if (action[1]) continue
+      const object = clause.slice(action.index + action[0].length, actions[index + 1]?.index)
+        .replace(TRAINER_SOURCE, ' ')
+      for (const chunk of object.split(/\s+(?:и|или)\s+|\s*,\s*/iu)) {
+        if (TRAINER_NEGATED_OBJECT.test(chunk)) continue
+        let firstMode: TrainerMode | undefined
+        let firstIndex = chunk.length
+        for (const { mode, pattern } of TRAINER_TARGETS) {
+          const target = pattern.exec(chunk)
+          if (target && target.index < firstIndex) {
+            firstMode = mode
+            firstIndex = target.index
+          }
+        }
+        if (firstMode) targets.add(firstMode)
+      }
+    }
+  }
+  return [...targets]
+}
+
+function singleTrainerModeConflict(targets: TrainerMode[], currentMode: TrainerMode): TrainerMode | null {
+  return targets.length === 1 && targets[0] !== currentMode
+    ? targets[0]
+    : null
+}
+
+export function detectTrainerModeConflict(text: string, currentMode: TrainerMode): TrainerMode | null {
+  return singleTrainerModeConflict(detectTrainerMultiTargets(text, currentMode), currentMode)
+}
+
 export const TRAINER_STYLES: ReadonlyArray<{
   id: TrainerStyle
   label: string
@@ -96,6 +182,7 @@ type TrainerProps = {
   onOpenOverview?: () => void
   onClearField?: () => void
   onStyleChange?: (next: TrainerStyle) => void
+  onSwitchMode?: (targetMode: TrainerMode) => void
   onDraft: (value: string) => void
   onMaterialIds: (ids: string[]) => void
   onSend: (text: string, topic?: PromptId, quickReplySourceIds?: string[], useOriginalSources?: boolean) => void
@@ -244,6 +331,10 @@ export function latestResearchAnalysisFallback(
     direct ??
     [...previous].reverse().find(item => item.role === 'user' && item.mode === 'research_analysis') ??
     [...previous].reverse().find(item => item.role === 'user')
+  if (request) {
+    const targets = detectTrainerMultiTargets(request.text, 'research_analysis')
+    if (targets.length > 1 || singleTrainerModeConflict(targets, 'research_analysis')) return undefined
+  }
   return { request }
 }
 
@@ -541,6 +632,7 @@ export function Trainer({
   onOpenOverview,
   onClearField,
   onStyleChange,
+  onSwitchMode,
   onDraft,
   onMaterialIds,
   onSend,
@@ -553,6 +645,8 @@ export function Trainer({
   const valid = draft.trim().length > 0 && draft.trim().length <= 4000
   const availableMaterials = materials.filter(item => !materialIds.includes(item.code))
   const modeLabel = TRAINER_MODE_LABELS[mode]
+  const multiTargets = detectTrainerMultiTargets(draft, mode)
+  const conflictMode = singleTrainerModeConflict(multiTargets, mode)
   const activeStyle = TRAINER_STYLES.find(item => item.id === style) ?? TRAINER_STYLES[1]
   const styleRefs = useRef<Array<HTMLButtonElement | null>>([])
   const end = useRef<HTMLDivElement>(null)
@@ -716,7 +810,7 @@ export function Trainer({
                 )}
 
                 {(() => {
-                  if (mode !== 'research_analysis') return null
+                  if (mode !== 'research_analysis' || multiTargets.length > 1) return null
                   const fallback = latestResearchAnalysisFallback(dialog.messages, index)
                   if (!fallback) return null
                   const { request } = fallback
@@ -890,6 +984,22 @@ export function Trainer({
           </div>
         )}
         {materialIds.length === 20 && <small className="trainer-character-count">Можно прикрепить до 20 материалов.</small>}
+        {multiTargets.length > 1 && (
+          <div className="trainer-context-conflict" role="status">
+            В запросе указаны несколько разделов: {multiTargets.map(target => `«${TRAINER_MODE_LABELS[target]}»`).join(', ')}.
+            {' '}Отправьте правку для каждого раздела отдельным сообщением.
+          </div>
+        )}
+        {conflictMode !== null && (
+          <div className="trainer-context-conflict" role="status">
+            <span>Запрос про «{TRAINER_MODE_LABELS[conflictMode]}», а сейчас открыт контекст «{modeLabel}».</span>
+            {onSwitchMode && (
+              <button type="button" className="text-button trainer-context-conflict-btn" onClick={() => onSwitchMode(conflictMode)}>
+                Переключить на {TRAINER_MODE_LABELS[conflictMode]}
+              </button>
+            )}
+          </div>
+        )}
         <div className="trainer-composer">
           {availableMaterials.length > 0 && materialIds.length < 20 && (
             <select className="trainer-material-select" aria-label="Прикрепить материал проекта" value=""

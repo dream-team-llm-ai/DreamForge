@@ -115,6 +115,7 @@ class AgentTurnResult:
     read_source_codes: set[str] = field(default_factory=set)
     agent_steps: list[dict[str, Any]] = field(default_factory=list)
     telemetry: TurnTelemetry = field(default_factory=TurnTelemetry)
+    context_conflict: bool = False
 
 
 @dataclass(slots=True)
