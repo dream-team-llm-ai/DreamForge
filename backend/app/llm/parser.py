@@ -65,6 +65,10 @@ from app.schemas.team_review import (
 _VALID_SOURCE_CODE_RE = re.compile(r"^[A-Z][0-9]{2,4}$")
 _SOURCE_CODE_TOKEN_RE = re.compile(r"\b([MR][0-9]{2,4})\b", re.IGNORECASE)
 _WHITESPACE_RE = re.compile(r"\s+")
+_SPRINT_DMY_DATE_RE = re.compile(r"^(\d{2})[./](\d{2})[./](\d{4})$")
+_SPRINT_ISO_DATETIME_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)$"
+)
 _MIN_STATE_ID_LEAK_LEN = 6
 _MAX_OUTSIDE_JSON_TEXT_CHARS = 300
 _FENCED_JSON_BLOCK_RE = re.compile(r"```(?:json)?[ \t]*\r?\n(.*?)```", re.IGNORECASE | re.DOTALL)
@@ -717,6 +721,85 @@ def _coerce_int_or_none(value: Any) -> int | None:
     return int(value)
 
 
+def _normalize_sprint_date(value: Any) -> Any:
+    """Переводит DD.MM.YYYY / DD/MM/YYYY / ISO-datetime и пустые строки в YYYY-MM-DD | None."""
+    if not isinstance(value, str):
+        return value
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    dmy = _SPRINT_DMY_DATE_RE.match(cleaned)
+    if dmy is not None:
+        return f"{dmy.group(3)}-{dmy.group(2)}-{dmy.group(1)}"
+    iso_dt = _SPRINT_ISO_DATETIME_RE.match(cleaned)
+    if iso_dt is not None:
+        return iso_dt.group(1)
+    return cleaned
+
+
+def _normalize_sprint_patch(patch: dict[str, Any]) -> dict[str, Any]:
+    """Нормализует типичные мелкие огрехи JSON для спринта без ослабления 0 PII и extra='forbid'."""
+    normalized = copy.deepcopy(patch)
+
+    raw_sprint_title = normalized.get("sprint_title")
+    raw_title = normalized.get("title")
+    if (
+        (not isinstance(raw_sprint_title, str) or not raw_sprint_title.strip())
+        and isinstance(raw_title, str)
+        and raw_title.strip()
+    ):
+        normalized["sprint_title"] = raw_title.strip()
+        normalized.pop("title", None)
+
+    for date_key in ("start_date", "end_date"):
+        if date_key in normalized:
+            normalized[date_key] = _normalize_sprint_date(normalized[date_key])
+
+    for text_key in ("goal", "definition_of_done"):
+        if text_key in normalized and normalized[text_key] is None:
+            normalized[text_key] = ""
+
+    for list_key in ("backlog_item_ids", "implementation_plan"):
+        if list_key in normalized and normalized[list_key] is None:
+            normalized[list_key] = []
+
+    top_reserve = normalized.pop("reserve_hours", None) if "reserve_hours" in normalized else None
+    raw_avail = normalized.get("team_availability")
+    if raw_avail is None:
+        avail_dict: dict[str, Any] = {"members": [], "reserve_hours": 0.0, "notes": ""}
+        if top_reserve is not None:
+            avail_dict["reserve_hours"] = top_reserve
+        normalized["team_availability"] = avail_dict
+    elif isinstance(raw_avail, dict):
+        avail_dict = dict(raw_avail)
+        if avail_dict.get("members") is None:
+            avail_dict["members"] = []
+        if "reserve_hours" not in avail_dict or avail_dict.get("reserve_hours") is None:
+            avail_dict["reserve_hours"] = 0.0 if top_reserve is None else top_reserve
+        if avail_dict.get("notes") is None:
+            avail_dict["notes"] = ""
+        normalized["team_availability"] = avail_dict
+
+    raw_plan = normalized.get("implementation_plan")
+    if isinstance(raw_plan, list):
+        cleaned_plan: list[Any] = []
+        for step in raw_plan:
+            if not isinstance(step, dict):
+                cleaned_plan.append(step)
+                continue
+            step_copy = dict(step)
+            if isinstance(step_copy.get("has_assignee"), bool):
+                step_copy.pop("has_assignee", None)
+            if step_copy.get("executor") is None:
+                step_copy["executor"] = "human"
+            if "deadline" in step_copy:
+                step_copy["deadline"] = _normalize_sprint_date(step_copy["deadline"])
+            cleaned_plan.append(step_copy)
+        normalized["implementation_plan"] = cleaned_plan
+
+    return normalized
+
+
 def _validate_domain_draft(
     draft: DraftPayload,
     expected_kind: Literal["backlog", "sprint", "team_review"],
@@ -788,6 +871,7 @@ def _validate_domain_draft(
         return
 
     if expected_kind == "sprint":
+        draft.patch = _normalize_sprint_patch(draft.patch)
         raw_ids = draft.patch.get("backlog_item_ids")
         if isinstance(raw_ids, list):
             seen_ids: set[str] = set()

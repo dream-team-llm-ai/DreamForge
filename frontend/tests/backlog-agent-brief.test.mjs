@@ -279,6 +279,12 @@ test('validateResultUrl, safeExternalHttpUrl и formatBacklogCycleTime вали�
   assert.equal(formatBacklogCycleTime({ median_hours: 4, sample_size: 1 }), 'Медиана выполнения: 4 ч (1 задача)')
   assert.equal(formatBacklogCycleTime({ median_hours: 2.5, sample_size: 3 }), 'Медиана выполнения: 2,5 ч (3 задачи)')
   assert.equal(formatBacklogCycleTime({ median_hours: 12, sample_size: 5 }), 'Медиана выполнения: 12 ч (5 задач)')
+  assert.equal(formatBacklogCycleTime({ median_hours: 0, sample_size: 1 }), 'Медиана выполнения: <1 мин (1 задача)')
+  assert.equal(formatBacklogCycleTime({ median_hours: 0.0083, sample_size: 2 }), 'Медиана выполнения: <1 мин (2 задачи)')
+  assert.equal(formatBacklogCycleTime({ median_hours: 0.0167, sample_size: 1 }), 'Медиана выполнения: 1 мин (1 задача)')
+  assert.equal(formatBacklogCycleTime({ median_hours: 0.25, sample_size: 5 }), 'Медиана выполнения: 15 мин (5 задач)')
+  assert.equal(formatBacklogCycleTime({ median_hours: 0.75, sample_size: 3 }), 'Медиана выполнения: 45 мин (3 задачи)')
+  assert.equal(formatBacklogCycleTime({ median_hours: 0.995, sample_size: 1 }), 'Медиана выполнения: 1 ч (1 задача)')
 })
 
 test('Backlog и AgentBriefModalContent безопасно рендерят result_url, разделитель удаления и cycle_time', async () => {
