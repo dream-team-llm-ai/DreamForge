@@ -165,6 +165,8 @@ class _ParsedWireContext:
     requested_material_ids: list[str] = field(default_factory=list)
     available_materials: list[MaterialCatalogItem] = field(default_factory=list)
     current_artifact_data: dict[str, Any] = field(default_factory=dict)
+    confirmed_ikr: dict[str, Any] | None = None
+    confirmed_smarter: dict[str, Any] | None = None
     project_title: str = ""
     smarter_consecutive_turns: int | None = None
     history: list[tuple[str, str]] = field(default_factory=list)
@@ -271,6 +273,20 @@ def _parse_wire_context(request: ChatCompletionRequest) -> _ParsedWireContext:
                         parsed_art = json.loads(body)
                         if isinstance(parsed_art, dict):
                             ctx.current_artifact_data = parsed_art
+                    except json.JSONDecodeError:
+                        pass
+                elif source_id == "confirmed_ikr":
+                    try:
+                        parsed_ikr = json.loads(body)
+                        if isinstance(parsed_ikr, dict):
+                            ctx.confirmed_ikr = parsed_ikr
+                    except json.JSONDecodeError:
+                        pass
+                elif source_id == "confirmed_smarter":
+                    try:
+                        parsed_smarter = json.loads(body)
+                        if isinstance(parsed_smarter, dict):
+                            ctx.confirmed_smarter = parsed_smarter
                     except json.JSONDecodeError:
                         pass
 
@@ -593,20 +609,65 @@ _CANVAS_FULL_REQUEST_RE = re.compile(
 )
 
 
+_SOLUTION_ONLY_IKR_RE = re.compile(
+    r"\b(?:сдела(?:ть|ем)|созда(?:ть|дим)|разработа(?:ть|ем)|запуст(?:ить|им)|нужен|хотим)"
+    r"\s+(?:навигатор|приложени\w*|сайт\w*|бот\w*|сервис\w*|платформ\w*|систем\w*|маршрутизатор\w*)\b",
+    re.IGNORECASE,
+)
+_RESULT_OUTCOME_IKR_RE = re.compile(
+    r"\b(?:находит|получает|видит|успевает|экономит|сокращ\w*|маршрут\w*|пересадк\w*|"
+    r"результат\w*|эффект\w*|проблем\w*|сформулиру\w*|подготов\w*|провер\w*)\b",
+    re.IGNORECASE,
+)
+_IKR_COMMAND_RE = re.compile(
+    r"\b(?:сформулиру\w*|провер\w*|помог\w*|уточн\w*|предлож\w*|подготов\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def _build_canvas_key_metric_from_smarter(confirmed_smarter: dict[str, Any] | None) -> str | None:
+    """Строит формулировку key_metrics строго из сохранённого SMARTER без подмены порогов."""
+    if not isinstance(confirmed_smarter, dict):
+        return None
+    primary = ""
+    for key in ("measurable", "specific", "final_statement"):
+        raw = confirmed_smarter.get(key)
+        if isinstance(raw, str) and raw.strip():
+            primary = raw.strip()
+            break
+    if not primary:
+        return None
+    extras: list[str] = []
+    for extra_key in ("evaluate", "time_bound"):
+        raw_extra = confirmed_smarter.get(extra_key)
+        if isinstance(raw_extra, str):
+            cleaned = raw_extra.strip()
+            if cleaned and cleaned.casefold() not in primary.casefold():
+                extras.append(cleaned)
+    combined = f"{primary} ({'; '.join(extras)})" if extras else primary
+    return f"Согласованная цель SMARTER: {combined}"
+
+
 def _build_canvas_full_patch(
     current_data: dict[str, Any],
     *,
     source_code: str | None = None,
     source_excerpt: str | None = None,
+    confirmed_smarter: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Собирает все 9 блоков Lean Canvas (c_p1..c_rev1), сохраняя существующие пункты."""
     patch: dict[str, Any] = {}
+    smarter_metric = _build_canvas_key_metric_from_smarter(confirmed_smarter)
     for block_name, id_prefix in _CANVAS_ID_PREFIXES.items():
         existing = copy.deepcopy(list(current_data.get(block_name) or []))
         if existing:
             patch[block_name] = existing
             continue
-        item_text = _CANVAS_DEFAULTS[block_name]
+        item_text = (
+            smarter_metric
+            if block_name == "key_metrics" and smarter_metric is not None
+            else _CANVAS_DEFAULTS[block_name]
+        )
         if block_name == "problem" and source_code and source_excerpt is not None:
             item_text = f"По {source_code} («{source_excerpt}»): {item_text}"
         patch[block_name] = [{"id": f"{id_prefix}1", "text": item_text}]
@@ -945,6 +1006,7 @@ def _build_field_patch(
     source_excerpt: str | None = None,
     source_title: str | None = None,
     user_message: str = "",
+    confirmed_smarter: dict[str, Any] | None = None,
 ) -> tuple[str, str, dict[str, Any]]:
     """Формирует валидный точечный патч с опорой на реальный фрагмент материала при его наличии."""
     if module == "ikr":
@@ -983,11 +1045,22 @@ def _build_field_patch(
                 }
                 patch = {target_field: grounded_ikr[target_field]}
             else:
-                values = {
-                    "level_1_self_service": (
+                cleaned_user = " ".join(user_message.split())
+                has_student_outcome = (
+                    bool(cleaned_user)
+                    and _RESULT_OUTCOME_IKR_RE.search(cleaned_user) is not None
+                    and _IKR_COMMAND_RE.search(cleaned_user) is None
+                )
+                l1_value = (
+                    cleaned_user
+                    if has_student_outcome
+                    else (
                         "Сервис сам находит регулярные списания в выписке "
                         "и подсвечивает забытые подписки."
-                    ),
+                    )
+                )
+                values = {
+                    "level_1_self_service": l1_value,
                     "level_2_no_system": (
                         "Сервис не нужен: студент всегда помнит о каждом списании "
                         "и отменяет его вовремя."
@@ -1123,10 +1196,16 @@ def _build_field_patch(
             if isinstance(item, dict) and isinstance(item.get("id"), str)
         }
         new_c_id = _next_unique_id(f"c_{target_field}_", existing_c_ids, len(existing_c) + 1)
+        smarter_metric = (
+            _build_canvas_key_metric_from_smarter(confirmed_smarter)
+            if target_field == "key_metrics"
+            else None
+        )
+        base_text = smarter_metric if smarter_metric is not None else _CANVAS_DEFAULTS[target_field]
         item_text = (
-            f"По {source_code} («{source_excerpt}»): {_CANVAS_DEFAULTS[target_field]}"
+            f"По {source_code} («{source_excerpt}»): {base_text}"
             if source_code and source_excerpt is not None
-            else _CANVAS_DEFAULTS[target_field]
+            else base_text
         )
         existing_c.append({"id": new_c_id, "text": item_text})
         return label, f"Новый пункт в блок «{label}»", {target_field: existing_c}
@@ -1395,13 +1474,29 @@ def _build_smarter_ladder_payload(
         }
 
     if attempts == 0:
-        return {
-            "mode": "smarter",
-            "reply": (
+        ikr_focus = ""
+        if isinstance(ctx.confirmed_ikr, dict):
+            for ikr_key in ("level_1_self_service", "level_2_no_system", "level_3_no_need"):
+                raw_ikr = ctx.confirmed_ikr.get(ikr_key)
+                if isinstance(raw_ikr, str) and raw_ikr.strip():
+                    ikr_focus = " ".join(raw_ikr.split())[:120]
+                    break
+        if ikr_focus:
+            reply_msg = (
+                f"Опираюсь на зафиксированный ИКР («{ikr_focus}»). "
+                f"Для поля «{target_label}» пока не хватает проверяемого способа замера и порога."
+            )
+            question_msg = "Как именно и по какому порогу вы замерите этот наблюдаемый результат?"
+        else:
+            reply_msg = (
                 f"В проекте «{project_title}» цель пока сформулирована слишком широко и без "
                 f"критерия проверки для поля «{target_label}»."
-            ),
-            "questions": ["Какой конкретный показатель, порог и способ замера вы выберете?"],
+            )
+            question_msg = "Какой конкретный показатель, порог и способ замера вы выберете?"
+        return {
+            "mode": "smarter",
+            "reply": reply_msg,
+            "questions": [question_msg],
             "quick_replies": ["Назвать показатель и порог", "Показать готовый вариант"],
             "cited_source_ids": [],
             "evidence_quotes": [],
@@ -2170,6 +2265,7 @@ class MockLLMProvider:
                 ctx.current_artifact_data,
                 source_code=primary_code,
                 source_excerpt=source_excerpt,
+                confirmed_smarter=ctx.confirmed_smarter,
             )
             return self._stop_response(
                 {
@@ -2237,6 +2333,31 @@ class MockLLMProvider:
                 }
             )
 
+        if (
+            module == "ikr"
+            and ctx.trainer_style != "autonomous"
+            and not cited_ids
+            and not ctx.current_artifact_data
+            and len(text_lower) <= 120
+            and _SOLUTION_ONLY_IKR_RE.search(text_lower)
+            and not _RESULT_OUTCOME_IKR_RE.search(text_lower)
+        ):
+            return self._stop_response(
+                {
+                    "mode": "ikr",
+                    "reply": (
+                        f"Вы пока назвали только решение (артефакт) для проекта «{project_title}», "
+                        "но не сам наблюдаемый результат для человека."
+                    ),
+                    "questions": [
+                        "Какой конкретный наблюдаемый результат должен получить пользователь?"
+                    ],
+                    "quick_replies": ["Описать результат для пользователя"],
+                    "cited_source_ids": [],
+                    "evidence_quotes": [],
+                    "draft": None,
+                }
+            )
         target_field = _select_target_field(module, ctx.active_field, text_lower)
         if module == "smarter" and ctx.trainer_style == "autonomous":
             if ctx.active_field and ctx.active_field in ARTIFACT_TOP_LEVEL_KEYS["smarter"]:
@@ -2313,6 +2434,7 @@ class MockLLMProvider:
             source_excerpt=source_excerpt,
             source_title=primary_title or None,
             user_message=ctx.user_message,
+            confirmed_smarter=ctx.confirmed_smarter,
         )
 
         reply_prefix = f"С опорой на {source_label} подготовил " if source_label else "Подготовил "

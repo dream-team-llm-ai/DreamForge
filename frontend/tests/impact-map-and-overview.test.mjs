@@ -585,3 +585,124 @@ test('Обзор: бейдж backlog, подсказки in_progress, разде
   const overviewSrc = readFileSync(join(root, 'src', 'workspace', 'ProjectOverview.tsx'), 'utf8')
   assert.match(overviewSrc, /onOpenAnalysis:\s*\(\)\s*=>\s*onOpenModule\('research_analysis'\)/)
 })
+
+test('P3-04: при 7/7 и наличии needs_review верхняя карточка приоритетно ведёт на пересмотр вместо «Открыть ИИ-тренер»', () => {
+  const make7of7Overview = reviewKeys => ({
+    project_id: baseProject.id,
+    title: baseProject.title,
+    onboarding_completed: true,
+    recommended_step: 'Уточнить цели проекта',
+    current_stage: null,
+    project_status: 'completed',
+    phases: [
+      {
+        key: 'research',
+        title: 'Исследование',
+        done: 3,
+        total: 3,
+        modules: [
+          { key: 'ikr', title: 'ИКР', status: 'done', needs_review: false, review_trigger: null },
+          { key: 'research_plan', title: 'План исследования', status: 'done', needs_review: false, review_trigger: null },
+          { key: 'research_analysis', title: 'Анализ исследования', status: 'done', needs_review: false, review_trigger: null },
+        ],
+      },
+      {
+        key: 'design',
+        title: 'Проектирование',
+        done: 3,
+        total: 3,
+        modules: [
+          {
+            key: 'smarter',
+            title: 'SMARTER',
+            status: 'done',
+            needs_review: reviewKeys.includes('smarter'),
+            review_trigger: reviewKeys.includes('smarter') ? 'research_analysis' : null,
+          },
+          {
+            key: 'canvas',
+            title: 'Lean Canvas',
+            status: 'done',
+            needs_review: reviewKeys.includes('canvas'),
+            review_trigger: reviewKeys.includes('canvas') ? 'research_analysis' : null,
+          },
+          {
+            key: 'story_map',
+            title: 'User Story Map',
+            status: 'done',
+            needs_review: reviewKeys.includes('story_map'),
+            review_trigger: reviewKeys.includes('story_map') ? 'canvas' : null,
+          },
+        ],
+      },
+      {
+        key: 'delivery',
+        title: 'Реализация',
+        done: 1,
+        total: 1,
+        modules: [
+          {
+            key: 'backlog',
+            title: 'Бэклог',
+            status: 'done',
+            needs_review: reviewKeys.includes('backlog'),
+            review_trigger: reviewKeys.includes('backlog') ? 'story_map' : null,
+          },
+        ],
+      },
+    ],
+  })
+
+  // 1. 7/7 с 2 разделами needs_review: true -> предупреждение в верхней карточке, CTA в первый раздел пересмотра, без второго баннера.
+  const reviewOverview = make7of7Overview(['smarter', 'canvas'])
+  const reviewCopy = projectsMod.getRecommendedStepCopy(reviewOverview)
+  assert.equal(reviewCopy.title, '7 из 7 заполнено · 2 требуют пересмотра')
+  assert.equal(reviewCopy.ctaLabel, 'Пересмотреть SMARTER')
+  assert.equal(reviewCopy.toolId, 'smarter')
+  assert.equal(reviewCopy.moduleKey, 'smarter')
+  assert.equal(reviewCopy.isTrainer, false)
+  assert.equal(reviewCopy.isReviewWarning, true)
+  assert.match(reviewCopy.hint, /Анализ исследования/)
+
+  const singleReviewCopy = projectsMod.getRecommendedStepCopy(make7of7Overview(['canvas']))
+  assert.equal(singleReviewCopy.title, '7 из 7 заполнено · 1 требует пересмотра')
+  assert.equal(singleReviewCopy.ctaLabel, 'Пересмотреть Lean Canvas')
+  assert.equal(singleReviewCopy.toolId, 'canvas')
+
+  const reviewHtml = renderToStaticMarkup(createElement(ProjectOverview, {
+    project: baseProject,
+    members: [],
+    overview: reviewOverview,
+    onOpenTeam: () => {},
+    onOpen: () => {},
+    onSave: async () => {},
+  }))
+  assert.equal((reviewHtml.match(/class="overview-recommendation"/g) ?? []).length, 1)
+  assert.match(reviewHtml, /<p>Требуется пересмотр<\/p>/)
+  assert.doesNotMatch(reviewHtml, /<p>Рекомендованный шаг<\/p>/)
+  assert.match(reviewHtml, /7 из 7 заполнено · 2 требуют пересмотра/)
+  assert.match(reviewHtml, />Пересмотреть SMARTER/)
+  assert.doesNotMatch(reviewHtml, /Открыть ИИ-тренер/)
+
+  // 2. 7/7 без needs_review -> прежнее завершённое состояние и CTA «Открыть ИИ-тренер».
+  const cleanOverview = make7of7Overview([])
+  const cleanCopy = projectsMod.getRecommendedStepCopy(cleanOverview)
+  assert.equal(cleanCopy.title, 'Уточнить цели проекта')
+  assert.equal(cleanCopy.ctaLabel, 'Открыть ИИ-тренер')
+  assert.equal(cleanCopy.toolId, 'trainer')
+  assert.equal(cleanCopy.isTrainer, true)
+  assert.equal(cleanCopy.isReviewWarning, false)
+
+  const cleanHtml = renderToStaticMarkup(createElement(ProjectOverview, {
+    project: baseProject,
+    members: [],
+    overview: cleanOverview,
+    onOpenTeam: () => {},
+    onOpen: () => {},
+    onSave: async () => {},
+  }))
+  assert.equal((cleanHtml.match(/class="overview-recommendation"/g) ?? []).length, 1)
+  assert.match(cleanHtml, /<p>Рекомендованный шаг<\/p>/)
+  assert.doesNotMatch(cleanHtml, /<p>Требуется пересмотр<\/p>/)
+  assert.match(cleanHtml, /Открыть ИИ-тренер/)
+})

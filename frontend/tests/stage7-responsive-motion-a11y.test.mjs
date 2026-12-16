@@ -301,3 +301,71 @@ test('Canvas подсвечивает только изменившиеся вн
   assert.match(canvasCss, /@keyframes canvas-block-updated\s*\{[\s\S]*opacity:\s*1;[\s\S]*opacity:\s*0;[\s\S]*\}/)
   assert.match(canvasCss, /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.canvas-block--updated::after\s*\{\s*animation:\s*none;/)
 })
+
+test('Регрессия визуального осмотра: полная ширина FAQ, вкладки без сжатия, табы настроек и иконка тренера', () => {
+  const stylesCss = readFileSync(join(srcDir, 'styles.css'), 'utf8')
+  assert.match(stylesCss, /\.faq-card details\s*\{\s*width:\s*100%;/)
+  assert.match(stylesCss, /\.faq-card details p\s*\{\s*max-width:\s*66ch;/)
+
+  const tabFocusCss = readFileSync(join(srcDir, 'workspace/workspaceTabFocus.css'), 'utf8')
+  assert.match(tabFocusCss, /\.workspace-tabs\s+\.workspace-tab:not\(\.workspace-tab--active\)\s*\{\s*flex:\s*0 0 auto;/)
+
+  const workspaceCss = readFileSync(join(srcDir, 'workspace/workspace.css'), 'utf8')
+  assert.match(workspaceCss, /@media \(max-width: 767px\)[\s\S]*\.workspace-panel-badge\s*\{\s*display:\s*none;\s*\}/)
+  assert.match(workspaceCss, /@media \(max-width: 767px\)[\s\S]*\.workspace-tabs \.workspace-tab:not\(\.workspace-tab--active\)\s*\{\s*flex:\s*0 0 auto;/)
+
+  const accountCss = readFileSync(join(srcDir, 'accountMenu.css'), 'utf8')
+  assert.match(accountCss, /@media \(max-width: 480px\)[\s\S]*\.account-settings-tabs\s*\{[\s\S]*flex-wrap:\s*wrap;/)
+  assert.match(accountCss, /@media \(max-width: 480px\)[\s\S]*\.account-settings-tab\s*\{[\s\S]*font-size:\s*12\.5px;/)
+
+  const trainerSvg = readFileSync(join(root, 'project-trainer.svg'), 'utf8')
+  assert.doesNotMatch(trainerSvg, /M3\.9375 3\.9375/)
+  assert.match(trainerSvg, /fill="#A5B4FC"/)
+})
+
+test('P3 (пункт 4): длинное имя проекта доступно по фокусу/нажатию, а вкладки и кнопки панелей доступны с клавиатуры', async () => {
+  const { ProjectSwitcher } = await vite.ssrLoadModule('/src/workspace/ProjectSwitcher.tsx')
+  const longTitle = 'Очень длинное название учебного проекта команды УрФУ с проверкой переноса без обрезки'
+  const project = {
+    id: 'p-long',
+    title: longTitle,
+    description: '',
+    onboarding_completed: true,
+    onboarding: { idea_summary: '', needs_idea_help: false, team_info: '', experience_level: '' },
+    backlog_version: 0,
+    created_at: '2026-12-10T10:00:00Z',
+    updated_at: '2026-12-10T10:00:00Z',
+  }
+
+  const switcherHtml = renderToStaticMarkup(createElement(ProjectSwitcher, {
+    currentProject: project,
+    collapsed: false,
+    onLoadProjects: async () => [project],
+    onSelectProject: () => {},
+    onCreateProject: () => {},
+    onOpenProjects: () => {},
+  }))
+  assert.match(switcherHtml, /aria-describedby="workspace-project-tooltip"/)
+  assert.match(switcherHtml, new RegExp(`id="workspace-project-tooltip"[^>]*role="tooltip"[^>]*>${longTitle}<`))
+
+  const switcherSource = readFileSync(join(srcDir, 'workspace/ProjectSwitcher.tsx'), 'utf8')
+  assert.match(switcherSource, /className="project-switcher-current"[\s\S]*project-switcher-current-title[\s\S]*currentProject\.title/)
+  assert.match(switcherSource, /aria-describedby=\{open \? undefined : tooltipId\}/)
+
+  const switcherCss = readFileSync(join(srcDir, 'workspace/projectSwitcher.css'), 'utf8')
+  assert.match(switcherCss, /\.project-switcher-tooltip\s*\{[\s\S]*max-width:\s*min\(320px,\s*calc\(100vw - 24px\)\);[\s\S]*white-space:\s*normal;[\s\S]*overflow-wrap:\s*anywhere;/)
+  assert.match(switcherCss, /\.workspace-project:is\(:focus,\s*:focus-visible\)\s*\+\s*\.project-switcher-tooltip/)
+  assert.match(switcherCss, /\.workspace-project\[aria-expanded="true"\]\s*\+\s*\.project-switcher-tooltip\s*\{\s*display:\s*none;\s*\}/)
+  assert.match(switcherCss, /\.project-switcher-current-title\s*\{[\s\S]*white-space:\s*normal;[\s\S]*overflow-wrap:\s*anywhere;/)
+  assert.match(switcherCss, /\.project-switcher-item-title\s*\{[\s\S]*white-space:\s*normal;[\s\S]*overflow-wrap:\s*anywhere;/)
+  assert.doesNotMatch(switcherCss, /\.project-switcher-item-title\s*\{[^}]*text-overflow:\s*ellipsis/)
+
+  const panelSource = readFileSync(join(srcDir, 'workspace/WorkspacePanel.tsx'), 'utf8')
+  assert.match(panelSource, /useEffect\(\(\)\s*=>\s*\{[\s\S]*tab-\$\{panel\.id\}-\$\{panel\.active\}[\s\S]*scrollIntoView\(\{\s*block:\s*'nearest',\s*inline:\s*'nearest'\s*\}\)[\s\S]*\[panel\.id,\s*panel\.active\]/)
+  assert.match(panelSource, /Развернуть \$\{panelAccusative\}/)
+  assert.match(panelSource, /Закрыть \$\{panelAccusative\}/)
+  assert.match(panelSource, /левую панель[\s\S]*правую панель/)
+
+  const tabFocusCss = readFileSync(join(srcDir, 'workspace/workspaceTabFocus.css'), 'utf8')
+  assert.match(tabFocusCss, /\.workspace-toolbar\s*:is\(button,\s*\[role="tab"\]\):focus-visible\s*\{\s*outline:\s*2px solid var\(--accent\);/)
+})
