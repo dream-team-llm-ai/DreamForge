@@ -136,6 +136,7 @@ export interface WorkspaceState {
   backlogError: string
   sprints: SprintDetailOut[]
   sprintEditor: EditorBinding<SprintDetailOut[]>
+  sprintSaveStatus: SaveStatus
   activeSprintId: string | null
   sprintsTab: SprintsSubtab
   teamReviews: TeamReviewOut[]
@@ -212,6 +213,8 @@ export interface WorkspaceActions {
   createSprint: () => Promise<void>
   startSprint: (sprintId: string) => Promise<void>
   completeSprint: (sprintId: string) => Promise<void>
+  addSprintItem: (sprintId: string, item: BacklogItemOut) => Promise<void>
+  removeSprintItem: (sprintId: string, itemId: string) => Promise<void>
   saveTeamReview: (next: TeamReviewOut, optimistic?: boolean) => Promise<TeamReviewOut>
   addMember: (email: string) => Promise<void>
   removeMember: (id: string) => Promise<void>
@@ -831,6 +834,7 @@ export function WorkspaceProvider({
         backlogError: planning.backlogError,
         sprints: planning.sprints,
         sprintEditor: planning.sprintEditor,
+        sprintSaveStatus: planning.sprintEditor.saveStatus,
         activeSprintId: planning.activeSprintId,
         sprintsTab: planning.sprintsTab,
         teamReviews: planning.teamReviews,
@@ -913,6 +917,8 @@ export function WorkspaceProvider({
         createSprint: planning.createSprint,
         startSprint: planning.startSprint,
         completeSprint: planning.completeSprint,
+        addSprintItem: planning.addSprintItem,
+        removeSprintItem: planning.removeSprintItem,
         saveTeamReview: planning.saveTeamReview,
         addMember: planning.addMember,
         removeMember: planning.removeMember,
