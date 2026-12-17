@@ -37,12 +37,16 @@ TrainerStyle = Literal["autonomous", "coach", "consultant"]
 class EvidenceQuote(BaseModel):
     """Цитата из проектного материала с привязкой к коду источника."""
 
+    model_config = ConfigDict(extra="forbid")
+
     source_id: str = Field(min_length=1, max_length=32)
     quote: str = Field(min_length=1, max_length=1000)
 
 
 class DraftPayload(BaseModel):
     """Предлагаемый ИИ-тренером черновик изменения артефакта или домена."""
+
+    model_config = ConfigDict(extra="forbid")
 
     artifact_type: DraftArtifactType
     target_kind: DraftTargetKind | None = None
@@ -64,6 +68,8 @@ class DraftPayload(BaseModel):
 
 class AIEnvelope(BaseModel):
     """Единый структурированный JSON-конверт ответа ИИ-тренера."""
+
+    model_config = ConfigDict(extra="forbid")
 
     mode: TrainerMode
     reply: str = Field(min_length=1, max_length=8000)

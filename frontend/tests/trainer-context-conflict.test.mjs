@@ -350,3 +350,18 @@ test('TrainerPanel: передаёт onSwitchField в Trainer через actions
   const source = await readFile(new URL('../src/workspace/TrainerPanel.tsx', import.meta.url), 'utf8')
   assert.match(source, /onSwitchField=\{field => actions\.setActiveField\(trainerMode, field\)\}/)
 })
+
+test('D-P2-1: распознаёт "только для срока SMARTER" и "черновик для срока" как time_bound, а "оценку выполнения в срок" оставляет в evaluate', () => {
+  assert.equal(
+    detectTrainerFieldConflict(
+      'Предложи альтернативный черновик только для срока SMARTER: провести шесть испытаний до 20.12.2026. Остальные поля не меняй',
+      'smarter',
+      'evaluate',
+    ),
+    'time_bound',
+  )
+  assert.equal(detectTrainerFieldConflict('Сделай черновик для срока', 'smarter', 'evaluate'), 'time_bound')
+  assert.equal(detectTrainerFieldConflict('Напиши только для срока SMARTER', 'smarter', 'evaluate'), 'time_bound')
+  assert.equal(detectTrainerFieldConflict('поменяй только срок', 'smarter', 'evaluate'), 'time_bound')
+  assert.equal(detectTrainerFieldConflict('Уточни оценку выполнения в срок', 'smarter', 'evaluate'), null)
+})

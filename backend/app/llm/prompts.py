@@ -209,6 +209,7 @@ def scan_untrusted_inputs(
     current_artifact_data: Mapping[str, Any] | None = None,
     confirmed_ikr: Mapping[str, Any] | None = None,
     confirmed_smarter: Mapping[str, Any] | None = None,
+    canvas_context: Mapping[str, Any] | None = None,
     tool_outputs: Sequence[Any] = (),
 ) -> InjectionScanResult:
     """Выполняет S4-сканирование пользовательского ввода, контекста и выходов инструментов."""
@@ -255,6 +256,11 @@ def scan_untrusted_inputs(
         if confirmed_smarter is not None
         else (request.confirmed_smarter if request is not None else None)
     )
+    resolved_canvas_context = (
+        canvas_context
+        if canvas_context is not None
+        else (request.canvas_context if request is not None else None)
+    )
 
     injection_flagged = False
     urls: list[str] = []
@@ -286,6 +292,7 @@ def scan_untrusted_inputs(
         resolved_artifact,
         resolved_confirmed_ikr,
         resolved_confirmed_smarter,
+        resolved_canvas_context,
         resolved_history,
         tool_outputs,
     ):
@@ -539,6 +546,17 @@ def build_initial_messages(
                 ),
             ]
         )
+        if effective_active_field is None:
+            sections.extend(
+                [
+                    "canvas_context:",
+                    wrap_untrusted_data(
+                        "canvas_context",
+                        json.dumps(request.canvas_context, ensure_ascii=False),
+                        nonce=resolved_nonce,
+                    ),
+                ]
+            )
     sections.extend(
         [
             "user_message:",
@@ -799,7 +817,11 @@ def _compress_context_fields_step(
                     messages[ctx_idx]["content"] = replaced
 
     for str_cap, list_cap in ((400, 5), (120, 2), (0, 0)):
-        for section_id in ("confirmed_ikr", "confirmed_smarter"):
+        for section_id in (
+            "confirmed_ikr",
+            "confirmed_smarter",
+            "canvas_context",
+        ):
             if _measure_parts(messages, functions, response_format) <= max_chars:
                 return
             section_body = _extract_section_body(

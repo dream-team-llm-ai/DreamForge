@@ -26,8 +26,13 @@ export interface SprintCapacityItemInput {
   story_points: number | null
 }
 
-function round2(value: number): number {
-  const rounded = Number(value.toFixed(2))
+export function round2(value: number): number {
+  if (!Number.isFinite(value)) return value
+  const sign = value < 0 ? -1 : 1
+  const abs = Math.abs(value)
+  const str = abs.toString()
+  const shifted = str.includes('e') || str.includes('E') ? abs * 100 : Number(`${str}e2`)
+  const rounded = sign * Number(`${Math.round(shifted)}e-2`)
   return Object.is(rounded, -0) ? 0 : rounded
 }
 
@@ -183,15 +188,17 @@ export const sprintsApi = {
   },
 
   /** Переводит черновик спринта в статус active. */
-  start(projectId: string, sprintId: string): Promise<SprintDetailOut> {
-    return apiRequest<SprintDetailOut>(`/projects/${projectId}/sprints/${sprintId}/start`, {
+  start(projectId: string, sprintId: string, expectedVersion?: number): Promise<SprintDetailOut> {
+    const qs = expectedVersion !== undefined ? `?expected_version=${expectedVersion}` : ''
+    return apiRequest<SprintDetailOut>(`/projects/${projectId}/sprints/${sprintId}/start${qs}`, {
       method: 'POST',
     })
   },
 
   /** Завершает активный спринт. */
-  complete(projectId: string, sprintId: string): Promise<SprintDetailOut> {
-    return apiRequest<SprintDetailOut>(`/projects/${projectId}/sprints/${sprintId}/complete`, {
+  complete(projectId: string, sprintId: string, expectedVersion?: number): Promise<SprintDetailOut> {
+    const qs = expectedVersion !== undefined ? `?expected_version=${expectedVersion}` : ''
+    return apiRequest<SprintDetailOut>(`/projects/${projectId}/sprints/${sprintId}/complete${qs}`, {
       method: 'POST',
     })
   },
@@ -211,7 +218,7 @@ export function formatSprintError(error: unknown, fallback: string): string {
   if (error.code === 'ACTIVE_SPRINT_EXISTS') {
     return 'Нельзя запустить спринт: в проекте уже есть активный спринт. Сначала завершите текущий активный спринт.'
   }
-  if (error.code === 'SPRINT_VERSION_CONFLICT') {
+  if (error.code === 'SPRINT_VERSION_CONFLICT' || error.code === 'VERSION_CONFLICT') {
     return 'Спринт был изменён в другой вкладке или другим участником.'
   }
   return errorMessage(error, fallback)

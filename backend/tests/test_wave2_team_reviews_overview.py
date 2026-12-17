@@ -288,7 +288,7 @@ async def test_team_reviews_crud_filters_conflicts_idor_and_member_validation(
     assert bad_sprint_patch.status_code == 404
     assert ErrorResponse.model_validate(bad_sprint_patch.json()).error.code == "NOT_FOUND"
 
-    # 8. Удаляем участника из проекта -> PATCH summary (без items) должен пройти!
+    # 8. Удаляем участника из проекта -> owner_user_id в открытом ретро обнуляется и version == 2.
     del_member_resp = await client.delete(
         f"/api/v1/projects/{project_id}/members/{member_id}",
         headers=owner_headers,
@@ -299,25 +299,27 @@ async def test_team_reviews_crud_filters_conflicts_idor_and_member_validation(
         f"/api/v1/projects/{project_id}/team-reviews/{retro['id']}",
         headers=owner_headers,
         json={
-            "expected_version": 1,
+            "expected_version": 2,
             "summary": "Обновлённое резюме после ухода участника",
             "sprint_id": None,
         },
     )
     assert patch_summary_resp.status_code == 200, patch_summary_resp.text
     patched_retro = patch_summary_resp.json()
-    assert patched_retro["version"] == 2
+    assert patched_retro["version"] == 3
     assert patched_retro["sprint_id"] is None
     assert patched_retro["summary"] == "Обновлённое резюме после ухода участника"
-    assert patched_retro["items"]["improvements"][0]["owner_user_id"] == member_id
+    assert patched_retro["items"]["improvements"][0]["owner_user_id"] is None
 
-    # А вот PATCH с items, содержащим удалённого участника, должен вернуть 422 VALIDATION_ERROR.
+    # А вот PATCH с items, назначающим удалённого участника, должен вернуть 422 VALIDATION_ERROR.
+    invalid_items = patched_retro["items"]
+    invalid_items["improvements"][0]["owner_user_id"] = member_id
     patch_items_removed = await client.patch(
         f"/api/v1/projects/{project_id}/team-reviews/{retro['id']}",
         headers=owner_headers,
         json={
-            "expected_version": 2,
-            "items": patched_retro["items"],
+            "expected_version": 3,
+            "items": invalid_items,
         },
     )
     assert patch_items_removed.status_code == 422

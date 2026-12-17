@@ -154,7 +154,9 @@ class BacklogItemCreate(BaseModel):
 
     @field_validator("title")
     @classmethod
-    def check_title(cls, value: str) -> str:
+    def check_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         return _validate_non_blank_title(value)
 
     @field_validator("epic", "executor_reason")
@@ -428,7 +430,7 @@ class BacklogDraftItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str | None = Field(default=None, max_length=64)
-    title: str = Field(min_length=1, max_length=255)
+    title: str | None = Field(default=None, min_length=1, max_length=255)
     item_type: BacklogItemType = "story"
     priority: BacklogPriority = "medium"
     status: BacklogStatus = "todo"
@@ -450,7 +452,9 @@ class BacklogDraftItem(BaseModel):
 
     @field_validator("title")
     @classmethod
-    def check_title(cls, value: str) -> str:
+    def check_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         return _validate_non_blank_title(value)
 
     @field_validator("epic", "executor_reason")
@@ -472,6 +476,25 @@ class BacklogDraftItem(BaseModel):
     @classmethod
     def check_acceptance_criteria(cls, value: list[str]) -> list[str]:
         return _normalize_criteria_list(value)
+
+    @model_validator(mode="after")
+    def validate_partial_or_new_fields(self) -> Self:
+        """Требует title для новых задач и запрещает null для не-null полей."""
+        for field_name in (
+            "title",
+            "item_type",
+            "priority",
+            "status",
+            "epic",
+            "executor",
+            "executor_reason",
+            "acceptance_criteria",
+        ):
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"Поле {field_name} не может быть null")
+        if self.id is None and self.title is None:
+            raise ValueError("Поле title обязательно при создании новой задачи")
+        return self
 
 
 class BacklogDuplicateWarning(BaseModel):

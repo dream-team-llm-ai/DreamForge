@@ -120,6 +120,12 @@ _MODE_ITEM_TITLE_RE = re.compile(
 )
 
 
+def _strip_source_phrase(match: re.Match[str]) -> str:
+    if "keep" in match.re.groupindex and match.group("keep") is not None:
+        return match.group("keep")
+    return " "
+
+
 def _extract_action_targets[TargetT: str](
     user_message: str,
     *,
@@ -136,7 +142,7 @@ def _extract_action_targets[TargetT: str](
             if action.group("neg"):
                 continue
             next_start = actions[index + 1].start() if index + 1 < len(actions) else len(clause)
-            obj = source_re.sub(" ", clause[action.end() : next_start])
+            obj = source_re.sub(_strip_source_phrase, clause[action.end() : next_start])
             for chunk in chunk_split_re.split(obj):
                 if _MODE_NEGATED_OBJECT_RE.match(chunk):
                     continue
@@ -259,8 +265,13 @@ _SMARTER_FIELD_SOURCE_TARGET = (
     rf"""(?:[:«„“"'()]\s*)*(?<!\w)(?:{"|".join(_SMARTER_FIELD_TARGET_PATTERNS.values())})(?!\w)"""
     r"""(?:\s*[»”“"'()]+)?"""
 )
+_SMARTER_EXPLICIT_FOR_PREFIX = (
+    r"(?:только|именно|черновик|вариант|формулировк\w*|правк\w*|обновлен\w*|изменен\w*|текст)"
+)
 _SMARTER_FIELD_SOURCE_RE = re.compile(
-    r"\b(?:в|во|к|ко|до|по|из|на\s+основе|с\s+уч[её]том|без|кроме"
+    rf"(?P<keep>\b{_SMARTER_EXPLICIT_FOR_PREFIX}\s+для\s+"
+    rf"{_SMARTER_FIELD_SOURCE_TARGET}(?:(?:\s+и\s+|\s*,\s*){_SMARTER_FIELD_SOURCE_TARGET})*)"
+    r"|\b(?:в|во|к|ко|до|по|из|на\s+основе|с\s+уч[её]том|без|кроме"
     r"|для|о|об|про|при|ради|исходя\s+из|опираясь\s+на|учитывая)\s+"
     rf"{_SMARTER_FIELD_SOURCE_TARGET}(?:(?:\s+и\s+|\s*,\s*){_SMARTER_FIELD_SOURCE_TARGET})*",
     re.IGNORECASE,
@@ -601,6 +612,31 @@ def _has_smarter_planned_as_fact(
     return any(_has_completed_fact_assertion(text) for text in draft_texts)
 
 
+def _has_new_research_finding(patch: object, current_artifact_data: dict[str, Any]) -> bool:
+    """Проверяет, содержит ли patch research_analysis новый или изменённый finding."""
+    if not isinstance(patch, dict):
+        return False
+    new_findings = patch.get("findings")
+    if not isinstance(new_findings, list) or not new_findings:
+        return False
+    old_findings = current_artifact_data.get("findings")
+    old_by_id: dict[str, str] = {}
+    if isinstance(old_findings, list):
+        for item in old_findings:
+            if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip():
+                old_by_id[item["id"].strip()] = json.dumps(item, sort_keys=True, ensure_ascii=False)
+    for item in new_findings:
+        if not isinstance(item, dict):
+            continue
+        raw_id = item.get("id")
+        item_id = raw_id.strip() if isinstance(raw_id, str) else ""
+        if not item_id or item_id not in old_by_id:
+            return True
+        if old_by_id[item_id] != json.dumps(item, sort_keys=True, ensure_ascii=False):
+            return True
+    return False
+
+
 def _draft_violation(
     envelope: AIEnvelope,
     request: LLMRequest,
@@ -627,6 +663,12 @@ def _draft_violation(
             draft.summary, draft.patch, request
         ):
             return "SMARTER_PLANNED_AS_FACT"
+        if (
+            request.mode == "research_analysis"
+            and not ctx.read_source_slices
+            and _has_new_research_finding(draft.patch, request.current_artifact_data)
+        ):
+            return "MATERIALS_READ_REQUIRED"
         return None
     if request.mode == "general" or skip_required or request.style == "consultant":
         return None
@@ -888,6 +930,25 @@ def _build_safe_repair_message(
             f"{target_hint} Верни полный валидный JSON-объект AIEnvelope.",
             repair_attempt,
         )
+    if reason == "active_field_scope_mismatch" or (
+        violations_list and "ACTIVE_FIELD_SCOPE_MISMATCH" in violations_list
+    ):
+        field_json = json.dumps(active_field)
+        return _append_final_repair_hint(
+            f"Сейчас выбрано конкретное поле SMARTER ({field_json}). "
+            f'В объекте draft обязательно укажи "scope": "field", "target_field": {field_json} '
+            f'и ровно один ключ {field_json} в "patch". '
+            "Верни полный валидный JSON-объект AIEnvelope.",
+            repair_attempt,
+        )
+    if reason == "target_id_mismatch" or (
+        violations_list and "TARGET_ID_MISMATCH" in violations_list
+    ):
+        return _append_final_repair_hint(
+            'Поле "target_id" в объекте draft должно точно совпадать со значением target_id '
+            "из управляющих параметров хода. Верни полный валидный JSON-объект AIEnvelope.",
+            repair_attempt,
+        )
     if reason == "draft_post_validation" or (active_field and reason == "invalid_patch_keys"):
         target = (
             f'Используй scope="field", target_field={json.dumps(active_field)} '
@@ -927,6 +988,12 @@ def _build_safe_repair_message(
             repair_attempt,
         )
     if violations_list and "MATERIALS_READ_REQUIRED" in violations_list:
+        if not ctx.read_source_slices:
+            return _append_final_repair_hint(
+                "Нельзя добавлять новые выводы без чтения проведённого материала проекта. "
+                'Сначала вызови get_materials для проведённого материала или верни "draft": null.',
+                repair_attempt,
+            )
         return _append_final_repair_hint(
             "Верни полный JSON-объект AIEnvelope на основе загруженных материалов, "
             "не утверждая, что доступный материал не удалось прочитать.",
@@ -1166,8 +1233,13 @@ class AgentRunner:
         # Фаза A: проактивная подготовка OAuth до входа в Semaphore(1).
         await self._gateway.prepare_auth(deadline=deadline)
 
+        is_canvas_full = llm_request.mode == "canvas" and not (
+            llm_request.active_field and llm_request.active_field.strip()
+        )
+        effective_max_requests = 5 if is_canvas_full else MAX_MODEL_REQUESTS
         requests_used = 0
         repair_attempts_used = 0
+        get_artifact_calls = 0
         desired_fc: FunctionCallMode = "auto" if functions else "none"
         functions_state_ids: list[str] = []
         pending_repair_error: AppError | None = None
@@ -1329,7 +1401,10 @@ class AgentRunner:
                         }
                     )
 
-                    if requests_used >= MAX_MODEL_REQUESTS:
+                    if tool_name == "get_artifact" and dispatch_res.status in {"ok", "empty"}:
+                        get_artifact_calls += 1
+
+                    if requests_used >= effective_max_requests:
                         raise AppError(
                             code="LLM_INVALID_JSON",
                             message="Исчерпан бюджет вызовов модели после шага инструмента",
@@ -1342,13 +1417,24 @@ class AgentRunner:
 
                     pending_repair_error = None
                     if dispatch_res.status in {"ok", "empty"}:
-                        desired_fc = "none"
+                        if (
+                            is_canvas_full
+                            and tool_name == "get_artifact"
+                            and get_artifact_calls < 3
+                            and (effective_max_requests - requests_used) > 2
+                        ):
+                            desired_fc = "auto"
+                        else:
+                            desired_fc = "none"
                     else:
-                        desired_fc = "auto" if requests_used == 1 else "none"
+                        if is_canvas_full and (effective_max_requests - requests_used) > 2:
+                            desired_fc = "auto"
+                        else:
+                            desired_fc = "auto" if requests_used == 1 else "none"
                     continue
 
                 if response.finish_reason == "error":
-                    if requests_used >= MAX_MODEL_REQUESTS:
+                    if requests_used >= effective_max_requests:
                         raise AppError(
                             code="LLM_PROVIDER_ERROR",
                             message="Провайдер модели вернул ошибку генерации",
@@ -1375,7 +1461,7 @@ class AgentRunner:
                         details={"reason": "length_limit", "violations": ["MAX_TOKENS_REACHED"]},
                     )
                     if (
-                        requests_used >= MAX_MODEL_REQUESTS
+                        requests_used >= effective_max_requests
                         or repair_attempts_used >= MAX_JSON_REPAIR_ATTEMPTS
                     ):
                         raise length_err
@@ -1404,7 +1490,7 @@ class AgentRunner:
                         status_code=502,
                     )
                     if (
-                        requests_used >= MAX_MODEL_REQUESTS
+                        requests_used >= effective_max_requests
                         or repair_attempts_used >= MAX_JSON_REPAIR_ATTEMPTS
                     ):
                         raise provider_err
@@ -1436,7 +1522,7 @@ class AgentRunner:
                         },
                     )
                     if (
-                        requests_used >= MAX_MODEL_REQUESTS
+                        requests_used >= effective_max_requests
                         or repair_attempts_used >= MAX_JSON_REPAIR_ATTEMPTS
                     ):
                         raise none_err
@@ -1470,6 +1556,9 @@ class AgentRunner:
                     turn_nonce=turn_nonce,
                     functions_state_ids=functions_state_ids,
                     untrusted_urls=untrusted_urls,
+                    active_field=llm_request.active_field,
+                    expected_target_id=llm_request.target_id,
+                    allowed_result_urls=llm_request.allowed_result_urls,
                 )
                 if llm_request.style == "consultant" and envelope.draft is not None:
                     envelope = envelope.model_copy(update={"draft": None})
@@ -1492,7 +1581,7 @@ class AgentRunner:
             except AppError as val_err:
                 if (
                     val_err.code == "LLM_REFUSED"
-                    or requests_used >= MAX_MODEL_REQUESTS
+                    or requests_used >= effective_max_requests
                     or repair_attempts_used >= MAX_JSON_REPAIR_ATTEMPTS
                 ):
                     raise

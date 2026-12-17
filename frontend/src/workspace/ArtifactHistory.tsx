@@ -40,6 +40,8 @@ export function ArtifactHistory({
   const opener = useRef<HTMLElement | null>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const viewSeqRef = useRef(0)
+  const listSeqRef = useRef(0)
+  const loadMoreAbortRef = useRef<AbortController | null>(null)
   const [module, setModule] = useState<ArtifactModule>(initialModule)
   const [scope, setScope] = useState<ContributionScope>('all')
   const [versions, setVersions] = useState<ArtifactVersionInfo[]>(initialVersions)
@@ -70,21 +72,34 @@ export function ArtifactHistory({
   }, [])
 
   useEffect(() => {
+    const seq = ++listSeqRef.current
+    loadMoreAbortRef.current?.abort()
+    loadMoreAbortRef.current = null
     const request = new AbortController()
     void listArtifactVersions(projectId, module, { signal: request.signal }).then(items => {
-      if (request.signal.aborted) return
+      if (request.signal.aborted || seq !== listSeqRef.current) return
       setVersions(items)
       setHasMore(items.length === 25)
     }).catch(reason => {
-      if (!request.signal.aborted) setError(errorMessage(reason, 'Не удалось загрузить историю.'))
+      if (!request.signal.aborted && seq === listSeqRef.current) {
+        setError(errorMessage(reason, 'Не удалось загрузить историю.'))
+      }
     }).finally(() => {
-      if (!request.signal.aborted) setLoading(false)
+      if (!request.signal.aborted && seq === listSeqRef.current) setLoading(false)
     })
-    return () => request.abort()
+    return () => {
+      listSeqRef.current += 1
+      request.abort()
+      loadMoreAbortRef.current?.abort()
+      loadMoreAbortRef.current = null
+    }
   }, [projectId, module, reload])
 
   function reset(next: ArtifactModule) {
     viewSeqRef.current += 1
+    listSeqRef.current += 1
+    loadMoreAbortRef.current?.abort()
+    loadMoreAbortRef.current = null
     setModule(next)
     setVersions([])
     setPreview(null)
@@ -106,14 +121,33 @@ export function ArtifactHistory({
   }
 
   async function loadMore() {
+    const before = versions.at(-1)?.version
+    if (before === undefined) return
+    const seq = listSeqRef.current
+    loadMoreAbortRef.current?.abort()
+    const controller = new AbortController()
+    loadMoreAbortRef.current = controller
     setLoading(true)
     try {
-      const items = await listArtifactVersions(projectId, module, { before: versions.at(-1)?.version })
+      const items = await listArtifactVersions(projectId, module, {
+        before,
+        signal: controller.signal,
+      })
+      if (controller.signal.aborted || seq !== listSeqRef.current) return
       setVersions(current => [...current, ...items])
       setHasMore(items.length === 25)
     } catch (reason) {
-      setError(errorMessage(reason, 'Не удалось загрузить предыдущие версии.'))
-    } finally { setLoading(false) }
+      if (!controller.signal.aborted && seq === listSeqRef.current) {
+        setError(errorMessage(reason, 'Не удалось загрузить предыдущие версии.'))
+      }
+    } finally {
+      if (loadMoreAbortRef.current === controller) {
+        loadMoreAbortRef.current = null
+      }
+      if (!controller.signal.aborted && seq === listSeqRef.current) {
+        setLoading(false)
+      }
+    }
   }
 
   async function view(version: number) {

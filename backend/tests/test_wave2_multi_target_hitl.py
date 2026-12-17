@@ -626,9 +626,11 @@ async def test_trainer_phase1_phase2_backlog_60_items_0_pii_and_server_target_id
                     ensure_ascii=False,
                 ),
             )
-        assert "mode: sprint" in user_ctx
-        # В header попадает реальный resolved target_id спринта.
-        assert "target_id: sp-target-1" in user_ctx
+        is_repair_call = "должно точно совпадать со значением target_id" in user_ctx
+        if not is_repair_call:
+            assert "mode: sprint" in user_ctx
+            # В header попадает реальный resolved target_id спринта.
+            assert "target_id: sp-target-1" in user_ctx
         return ChatCompletionResponse(
             finish_reason="stop",
             model_id="scripted-1",
@@ -643,7 +645,7 @@ async def test_trainer_phase1_phase2_backlog_60_items_0_pii_and_server_target_id
                     "draft": {
                         "artifact_type": "sprint",
                         "target_kind": "sprint",
-                        "target_id": "forged-model-sprint-id",
+                        "target_id": "sp-target-1" if is_repair_call else "forged-model-sprint-id",
                         "scope": "full",
                         "summary": "План спринта 1",
                         "patch": {
@@ -765,10 +767,12 @@ async def test_sprint_trainer_to_apply_preserves_capacity_limit_and_reserve_hour
         user_ctx = request.messages[-1]["content"]
         if call_idx == 1:
             assert "target_id: sp-ai-1" in user_ctx
+            sprint_target_id = "sp-ai-1"
             item_key = "b-ai-item"
             title = "AI-спринт (уточнённый)"
         else:
             assert "target_id: sp-rest-1" in user_ctx
+            sprint_target_id = "sp-rest-1"
             item_key = "b-rest-item"
             title = "REST-спринт (уточнённый)"
         return ChatCompletionResponse(
@@ -785,6 +789,7 @@ async def test_sprint_trainer_to_apply_preserves_capacity_limit_and_reserve_hour
                     "draft": {
                         "artifact_type": "sprint",
                         "target_kind": "sprint",
+                        "target_id": sprint_target_id,
                         "scope": "full",
                         "summary": f"Патч: {title}",
                         "patch": {
@@ -1139,6 +1144,12 @@ async def test_team_review_apply_preserves_extended_improvement_fields_and_0_pii
                     ],
                 },
             }
+        draft_target_id: str | None = None
+        for line in user_ctx.splitlines():
+            if line.startswith("target_id: "):
+                raw_tid = line[len("target_id: ") :].strip()
+                draft_target_id = None if raw_tid in {"", "null", "None"} else raw_tid
+                break
         return ChatCompletionResponse(
             finish_reason="stop",
             model_id="scripted-tr",
@@ -1153,7 +1164,7 @@ async def test_team_review_apply_preserves_extended_improvement_fields_and_0_pii
                     "draft": {
                         "artifact_type": "team_review",
                         "target_kind": "team_review",
-                        "target_id": None,
+                        "target_id": draft_target_id,
                         "scope": "full",
                         "summary": "Обновление встречи команды",
                         "patch": patch,

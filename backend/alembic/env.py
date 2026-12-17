@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 from logging.config import fileConfig
 from typing import Any
@@ -47,9 +48,11 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    """Выполняет миграции с отключением SQLite FK-каскадов на время batch-пересборки."""
+    """Выполняет миграции с отключением SQLite FK-каскадов и явным BEGIN/COMMIT/ROLLBACK."""
     url = _resolve_sync_database_url()
-    connectable = create_engine(url)
+    is_sqlite_url = url.startswith("sqlite")
+    connect_args: dict[str, Any] = {"isolation_level": None} if is_sqlite_url else {}
+    connectable = create_engine(url, connect_args=connect_args)
     is_sqlite = connectable.dialect.name == "sqlite"
 
     if is_sqlite:
@@ -66,25 +69,49 @@ def run_migrations_online() -> None:
 
     try:
         with connectable.connect() as connection:
-            context.configure(
-                connection=connection,
-                target_metadata=target_metadata,
-                render_as_batch=is_sqlite,
-                compare_type=True,
-            )
-            with context.begin_transaction():
-                context.run_migrations()
-                if is_sqlite:
-                    fk_violations = connection.execute(text("PRAGMA foreign_key_check")).fetchall()
-                    if fk_violations:
-                        raise RuntimeError(
-                            f"Нарушена целостность внешних ключей после миграции: {fk_violations}"
-                        )
-            if connection.in_transaction():
-                connection.commit()
             if is_sqlite:
-                with connection.execution_options(isolation_level="AUTOCOMMIT") as restore_conn:
-                    restore_conn.execute(text("PRAGMA foreign_keys=ON;"))
+                # При isolation_level=None явный BEGIN запускает транзакцию до context.configure,
+                # чтобы Alembic видел внешнюю транзакцию и не коммитил DDL пошагово.
+                connection.execute(text("BEGIN"))
+                context.configure(
+                    connection=connection,
+                    target_metadata=target_metadata,
+                    render_as_batch=True,
+                    compare_type=True,
+                )
+                try:
+                    with context.begin_transaction():
+                        context.run_migrations()
+                        fk_violations = connection.execute(
+                            text("PRAGMA foreign_key_check")
+                        ).fetchall()
+                        if fk_violations:
+                            raise RuntimeError(
+                                "Нарушена целостность внешних ключей после миграции: "
+                                f"{fk_violations}"
+                            )
+                    connection.commit()
+                except BaseException:
+                    with contextlib.suppress(Exception):
+                        connection.rollback()
+                    raise
+                finally:
+                    with (
+                        contextlib.suppress(Exception),
+                        connection.execution_options(isolation_level="AUTOCOMMIT") as restore_conn,
+                    ):
+                        restore_conn.execute(text("PRAGMA foreign_keys=ON;"))
+            else:
+                context.configure(
+                    connection=connection,
+                    target_metadata=target_metadata,
+                    render_as_batch=False,
+                    compare_type=True,
+                )
+                with context.begin_transaction():
+                    context.run_migrations()
+                if connection.in_transaction():
+                    connection.commit()
     finally:
         connectable.dispose()
 

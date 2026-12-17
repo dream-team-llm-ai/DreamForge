@@ -29,7 +29,11 @@ async def get_project_members(
     return await list_project_members(session, project_id, current_user.id)
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    responses={200: {"model": ProjectMemberOut, "description": "Участник уже состоит в проекте"}},
+)
 async def post_project_member(
     project_id: str,
     payload: ProjectMemberAddRequest,
