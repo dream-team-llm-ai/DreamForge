@@ -27,4 +27,4 @@ RUN chown -R 1000:1000 /app /data
 USER 1000:1000
 EXPOSE 8000
 
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --proxy-headers --forwarded-allow-ips=\"${FORWARDED_ALLOW_IPS:-172.28.0.10,127.0.0.1}\" --timeout-graceful-shutdown 70 --no-server-header"]
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --proxy-headers --forwarded-allow-ips=\"${FORWARDED_ALLOW_IPS:-172.28.0.10,127.0.0.1}\" --timeout-graceful-shutdown 70 --no-server-header --no-access-log"]

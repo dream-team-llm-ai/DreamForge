@@ -7,6 +7,8 @@ import time
 from typing import Any, ClassVar, Literal
 from weakref import WeakSet
 
+from app.core.pii import redact_pii
+
 _MANAGED_HANDLERS: WeakSet[logging.Handler] = WeakSet()
 
 _ALLOWED_JSON_EXTRA_FIELDS: tuple[str, ...] = (
@@ -44,20 +46,55 @@ class SecretRedactingFilter(logging.Filter):
             ),
             r"\1[REDACTED]",
         ),
+        (
+            re.compile(
+                r"(?i)\b((?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+[^\s?\"']*)\?[^\s\"']*"
+            ),
+            r"\1?[REDACTED]",
+        ),
     ]
+    _ACCESS_QUERY_RE: ClassVar[re.Pattern[str]] = re.compile(r"\?[^\s\"']*")
+    _ACCESS_IP_RE: ClassVar[re.Pattern[str]] = re.compile(
+        r"(?<![A-Za-z0-9.])(?:\[[0-9a-fA-F:]+\](?::\d+)?|(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?)(?![A-Za-z0-9.])"
+    )
 
     def _redact_arg(self, value: Any) -> Any:
         return self.redact(value) if isinstance(value, str) else value
 
+    def _redact_access_path(self, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        return self.redact(self._ACCESS_QUERY_RE.sub("?[REDACTED]", value))
+
     def filter(self, record: logging.LogRecord) -> bool:
-        """Маскирует чувствительные значения, сохраняя кортеж аргументов для uvicorn.access."""
+        """Маскирует секреты, query string и IP клиента, сохраняя формат uvicorn.access."""
         if record.name == "uvicorn.access":
             if isinstance(record.args, tuple):
-                record.args = tuple(self._redact_arg(item) for item in record.args)
+                redacted_args: list[Any] = []
+                for idx, item in enumerate(record.args):
+                    if idx == 0 and isinstance(item, str) and item:
+                        redacted_args.append("[REDACTED_IP]")
+                    elif idx == 2:
+                        redacted_args.append(self._redact_access_path(item))
+                    else:
+                        redacted_args.append(self._redact_arg(item))
+                record.args = tuple(redacted_args)
             elif isinstance(record.args, dict):
-                record.args = {key: self._redact_arg(val) for key, val in record.args.items()}
+                redacted_dict: dict[str, Any] = {}
+                for key, val in record.args.items():
+                    if key == "client_addr" and isinstance(val, str) and val:
+                        redacted_dict[key] = "[REDACTED_IP]"
+                    elif key in {"full_path", "path"}:
+                        redacted_dict[key] = self._redact_access_path(val)
+                    else:
+                        redacted_dict[key] = self._redact_arg(val)
+                record.args = redacted_dict
             if isinstance(record.msg, str):
-                record.msg = self.redact(record.msg)
+                msg_text = self.redact(record.msg)
+                if not record.args:
+                    msg_text = self._ACCESS_IP_RE.sub("[REDACTED_IP]", msg_text)
+                    msg_text = self._ACCESS_QUERY_RE.sub("?[REDACTED]", msg_text)
+                record.msg = msg_text
             return True
 
         message = record.getMessage()
@@ -71,11 +108,11 @@ class SecretRedactingFilter(logging.Filter):
 
     @classmethod
     def redact(cls, text: str) -> str:
-        """Применяет регулярные выражения для маскирования секретов в строке."""
+        """Применяет регулярные выражения для маскирования секретов и PII в строке."""
         result = text
         for pattern, replacement in cls._PATTERNS:
             result = pattern.sub(replacement, result)
-        return result
+        return redact_pii(result)
 
 
 class _RedactingFormatter(logging.Formatter):
@@ -193,8 +230,6 @@ def configure_logging(
             formatter,
             apply_formatter=False,
         )
-    for handler in logging.getLogger().handlers:
-        if not any(isinstance(flt, SecretRedactingFilter) for flt in handler.filters):
-            handler.addFilter(SecretRedactingFilter())
+    _attach_redaction(logging.getLogger(), formatter, apply_formatter=False)
 
     return logger

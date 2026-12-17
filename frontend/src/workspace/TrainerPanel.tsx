@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { TrainerMode } from '../api/types'
 import { canTriggerTrainerRetry } from './hooks/useWorkspaceTrainer'
 import { IconButton } from './Icon'
@@ -37,9 +37,31 @@ export function TrainerPanel() {
     trainerMode,
     chatError,
   } = state
+  const regionRef = useRef<HTMLDivElement>(null)
+  const backdropRef = useRef<HTMLDivElement>(null)
   const historyRef = useRef<HTMLElement>(null)
   const drawerCloseRef = useRef<HTMLButtonElement>(null)
+  const [isNarrowPanel, setIsNarrowPanel] = useState(false)
   const isNewDialogActive = trainerDialog ? !trainerDialog.messages.length : !trainerDialogSummary
+
+  useEffect(() => {
+    const region = regionRef.current
+    if (!region) return
+    const updateOverlayState = () => {
+      const backdrop = backdropRef.current
+      const container = region.closest('.workspace-panel') ?? region
+      const width = container.getBoundingClientRect().width
+      const backdropVisible = backdrop ? getComputedStyle(backdrop).display !== 'none' : false
+      setIsNarrowPanel(backdropVisible || (width > 0 && width <= 640))
+    }
+    updateOverlayState()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(updateOverlayState)
+    observer.observe(region)
+    return () => observer.disconnect()
+  }, [historyOpen, state.isCompactViewport])
+
+  const isOverlayChatInert = historyOpen && (state.isCompactViewport || isNarrowPanel)
 
   function openHistory() {
     actions.setHistoryOpen(true)
@@ -85,6 +107,7 @@ export function TrainerPanel() {
 
   return (
     <div
+      ref={regionRef}
       className={historyOpen ? 'trainer-region trainer-region--with-history' : 'trainer-region'}
       onKeyDown={event => {
         if (!historyOpen || event.defaultPrevented || event.key !== 'Escape') return
@@ -94,6 +117,7 @@ export function TrainerPanel() {
       }}
     >
       <div
+        ref={backdropRef}
         className="trainer-history-backdrop"
         aria-hidden="true"
         onPointerDown={event => event.preventDefault()}
@@ -166,7 +190,7 @@ export function TrainerPanel() {
           </ul>
         </aside>
       </div>
-      <div className="trainer-chat" ref={meta.trainerChat}>
+      <div className="trainer-chat" ref={meta.trainerChat} inert={isOverlayChatInert}>
         {state.isMobile && (
           <div className="trainer-mobile-bar">
             <button
@@ -210,6 +234,7 @@ export function TrainerPanel() {
           onClearField={() => actions.setActiveField(trainerMode, null)}
           onStyleChange={actions.setTrainerStyle}
           onSwitchMode={switchMode}
+          onSwitchField={field => actions.setActiveField(trainerMode, field)}
           onDraft={actions.setDraft}
           onMaterialIds={actions.setMaterialIds}
           onSend={actions.send}

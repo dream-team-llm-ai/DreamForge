@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, cast
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
@@ -22,9 +22,10 @@ from app.schemas.backlog import (
     BacklogStatus,
     compute_backlog_cycle_time,
 )
+from app.schemas.sprint import SprintItemCapacityInput, TeamAvailability, compute_sprint_capacity
 from app.services.membership import get_accessible_project, is_project_member
 from app.storage.database import begin_immediate
-from app.storage.models import Artifact, BacklogItem, Sprint, utc_now
+from app.storage.models import Artifact, BacklogItem, Sprint, SprintItem, utc_now
 
 
 async def _load_project_backlog_items(
@@ -97,6 +98,84 @@ async def _ensure_assignee_member(
             status_code=422,
             details={"field": "assignee_user_id"},
         )
+
+
+async def _has_completed_sprint(session: AsyncSession, item_id: str) -> bool:
+    """Проверяет, входит ли задача бэклога хотя бы в один завершённый спринт."""
+    completed_sprint_id = await session.scalar(
+        select(Sprint.id)
+        .join(SprintItem, SprintItem.sprint_id == Sprint.id)
+        .where(
+            SprintItem.backlog_item_id == item_id,
+            Sprint.status == "completed",
+        )
+        .limit(1)
+    )
+    return completed_sprint_id is not None
+
+
+async def _ensure_sprint_capacity_for_estimate(
+    session: AsyncSession,
+    item: BacklogItem,
+    new_estimate_hours: float | None,
+) -> None:
+    """Проверяет ёмкость связанных draft/active спринтов при увеличении estimate_hours."""
+    if new_estimate_hours is None or float(new_estimate_hours) <= (item.estimate_hours or 0.0):
+        return
+
+    sprints = list(
+        (
+            await session.scalars(
+                select(Sprint)
+                .join(SprintItem, SprintItem.sprint_id == Sprint.id)
+                .where(
+                    SprintItem.backlog_item_id == item.id,
+                    Sprint.status.in_(("active", "draft", "planned")),
+                    Sprint.capacity_unit == "hours",
+                    Sprint.capacity_limit > 0.0,
+                )
+            )
+        ).all()
+    )
+    if not sprints:
+        return
+
+    for sprint in sprints:
+        sprint_items = list(
+            (
+                await session.scalars(
+                    select(BacklogItem)
+                    .join(SprintItem, SprintItem.backlog_item_id == BacklogItem.id)
+                    .where(SprintItem.sprint_id == sprint.id)
+                )
+            ).all()
+        )
+        summary = compute_sprint_capacity(
+            capacity_unit="hours",
+            capacity_limit=sprint.capacity_limit,
+            team_availability=TeamAvailability.model_validate(sprint.team_availability_json or {}),
+            items=[
+                SprintItemCapacityInput(
+                    id=row.id,
+                    estimate_hours=(
+                        new_estimate_hours if row.id == item.id else row.estimate_hours
+                    ),
+                    story_points=row.story_points,
+                )
+                for row in sprint_items
+            ],
+        )
+        if summary.over_capacity:
+            raise AppError(
+                code="SPRINT_CAPACITY_EXCEEDED",
+                message="Обновление оценки превышает доступную ёмкость спринта",
+                status_code=409,
+                details={
+                    "sprint_id": sprint.id,
+                    "planned_total": summary.planned_total,
+                    "capacity_limit": summary.capacity_limit,
+                },
+            )
 
 
 async def _get_backlog_item_or_404(
@@ -194,8 +273,17 @@ async def list_backlog_items(
     executor: BacklogExecutor | None = None,
 ) -> BacklogListResponse:
     """Возвращает отфильтрованный список задач бэклога, ревизию проекта и cycle time."""
-    project, _member = await get_accessible_project(session, project_id, user_id)
-    all_rows = await _load_project_backlog_items(session, project_id)
+    if session.in_transaction():
+        project, _member = await get_accessible_project(session, project_id, user_id)
+        all_rows = await _load_project_backlog_items(session, project_id)
+        backlog_version = project.backlog_version
+    else:
+        async with session.begin():
+            # При isolation_level=None в aiosqlite явный BEGIN фиксирует единый WAL-снимок.
+            await session.execute(text("BEGIN"))
+            project, _member = await get_accessible_project(session, project_id, user_id)
+            all_rows = await _load_project_backlog_items(session, project_id)
+            backlog_version = project.backlog_version
     cycle_time = compute_backlog_cycle_time(all_rows)
 
     rows = all_rows
@@ -224,7 +312,7 @@ async def list_backlog_items(
             ]
 
     return BacklogListResponse(
-        backlog_version=project.backlog_version,
+        backlog_version=backlog_version,
         items=[BacklogItemOut.model_validate(item) for item in rows],
         cycle_time=cycle_time,
     )
@@ -329,7 +417,15 @@ async def update_backlog_item(
             item.executor = payload.executor
         if "executor_reason" in fields and payload.executor_reason is not None:
             item.executor_reason = payload.executor_reason
-        if "estimate_hours" in fields:
+        if "estimate_hours" in fields and payload.estimate_hours != item.estimate_hours:
+            if await _has_completed_sprint(session, item.id):
+                raise AppError(
+                    code="SPRINT_COMPLETED",
+                    message="Нельзя изменить оценку задачи из завершённого спринта",
+                    status_code=409,
+                    details={"item_id": item.id},
+                )
+            await _ensure_sprint_capacity_for_estimate(session, item, payload.estimate_hours)
             item.estimate_hours = payload.estimate_hours
         if "story_points" in fields:
             item.story_points = payload.story_points
@@ -352,11 +448,31 @@ async def delete_backlog_item(
     project_id: str,
     user_id: str,
     item_id: str,
+    expected_version: int | None = None,
 ) -> None:
     """Удаляет карточку бэклога и пересчитывает позиции оставшихся элементов."""
     async with begin_immediate(session_factory) as session:
         project, _member = await get_accessible_project(session, project_id, user_id)
         item = await _get_backlog_item_or_404(session, project_id, item_id)
+
+        if expected_version is not None and expected_version != item.version:
+            raise AppError(
+                code="VERSION_CONFLICT",
+                message="Версия задачи бэклога устарела, обновите данные",
+                status_code=409,
+                details={
+                    "expected_version": expected_version,
+                    "current_version": item.version,
+                },
+            )
+
+        if await _has_completed_sprint(session, item.id):
+            raise AppError(
+                code="SPRINT_COMPLETED",
+                message="Нельзя удалить задачу из завершённого спринта",
+                status_code=409,
+                details={"item_id": item.id},
+            )
 
         await session.delete(item)
         await session.flush()

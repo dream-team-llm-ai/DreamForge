@@ -60,7 +60,10 @@ def _validate_non_bool_float(
         raise ValueError(f"Поле {field_label} не может быть null")
     if isinstance(value, bool):
         raise ValueError(f"Поле {field_label} не может быть логическим значением")
-    numeric = float(value)
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"Поле {field_label} должно быть числом") from exc
     if not math.isfinite(numeric):
         raise ValueError(f"Поле {field_label} должно быть конечным числом")
     return numeric

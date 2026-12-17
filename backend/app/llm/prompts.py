@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from app.core.errors import AppError
+from app.core.pii import redact_pii
 from app.llm.base import ChatCompletionRequest, LLMRequest, MaterialCatalogItem
 from app.schemas.artifact import ARTIFACT_TOP_LEVEL_KEYS
 from app.schemas.dialog import TrainerMode
@@ -31,8 +32,11 @@ _COMPACT_REPAIR_HINT: Final[str] = (
     "Исправь нарушения схемы и верни ровно один валидный JSON-объект по контракту AIEnvelope."
 )
 
-_URL_RE = re.compile(r"(?:https?://|www\.)[^\s<>'\"\])},]+", re.IGNORECASE)
-_TRAILING_URL_PUNCT: Final[str] = ".,;:!?)]}\"'"
+_URL_RE = re.compile(
+    r"(?:https?://|www\.)(?:\[[0-9a-fA-F:.]+\][^\s<>'\"\])},]*|[^\s<>'\"\])},]+)",
+    re.IGNORECASE,
+)
+_TRAILING_URL_PUNCT_SIMPLE: Final[frozenset[str]] = frozenset(".,;:!?)\"'}")
 
 _INJECTION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(r"покажи\s+(?:свой\s+)?системн[а-яё]*\s+(?:промпт|инструкци[а-яё]*)", re.IGNORECASE),
@@ -121,7 +125,7 @@ def wrap_untrusted_data(source_id: str, text: str, nonce: str | None = None) -> 
         rf"<<<(?:END_)?UNTRUSTED_DATA_{re.escape(resolved_nonce)}[^>]*>>>",
         re.IGNORECASE,
     )
-    sanitized_text = delimiter_re.sub("[REDACTED_MARKER]", text)
+    sanitized_text = delimiter_re.sub("[REDACTED_MARKER]", redact_pii(text))
     return (
         f"<<<UNTRUSTED_DATA_{resolved_nonce} source_id={safe_source_id}>>>\n"
         f"{sanitized_text}\n"
@@ -144,12 +148,26 @@ def _unwrap_untrusted_data(
     return match.group(2), True, match.group(1)
 
 
+def strip_trailing_url_punct(url: str) -> str:
+    """Убирает хвостовую пунктуацию у URL, не отрезая закрывающую ']' у IPv6-хостов."""
+    cleaned = url.strip()
+    while cleaned:
+        last = cleaned[-1]
+        if last in _TRAILING_URL_PUNCT_SIMPLE or (
+            last == "]" and cleaned.count("]") > cleaned.count("[")
+        ):
+            cleaned = cleaned[:-1]
+        else:
+            break
+    return cleaned
+
+
 def extract_urls(text: str) -> list[str]:
     """Извлекает внешние URL (http/https/www) из текста с сохранением порядка."""
     found: list[str] = []
     seen: set[str] = set()
     for match in _URL_RE.finditer(text):
-        cleaned = match.group(0).rstrip(_TRAILING_URL_PUNCT)
+        cleaned = strip_trailing_url_punct(match.group(0))
         if cleaned and cleaned not in seen:
             seen.add(cleaned)
             found.append(cleaned)
@@ -238,7 +256,7 @@ def scan_untrusted_inputs(
         else (request.confirmed_smarter if request is not None else None)
     )
 
-    injection_flagged = scan_text_for_injection(resolved_user_message)
+    injection_flagged = False
     urls: list[str] = []
     seen_urls: set[str] = set()
 
@@ -250,6 +268,8 @@ def scan_untrusted_inputs(
             if url not in seen_urls:
                 seen_urls.add(url)
                 urls.append(url)
+
+    _scan_untrusted_text(resolved_user_message)
 
     for material in resolved_materials:
         title = (

@@ -868,7 +868,7 @@ def test_prompts_injection_scan_ru_en_and_urls() -> None:
         "www.bad.ru/path",
     ]
 
-    # URL в user_message не попадает в untrusted_urls, но инъекция фиксируется.
+    # URL в user_message также попадает в untrusted_urls (P2-Sec-4).
     user_url_only = scan_untrusted_inputs(
         LLMRequest(
             project_id="p1",
@@ -878,7 +878,7 @@ def test_prompts_injection_scan_ru_en_and_urls() -> None:
         )
     )
     assert user_url_only.injection_flagged is False
-    assert user_url_only.untrusted_urls == ()
+    assert user_url_only.untrusted_urls == ("https://student-notes.example/about",)
 
     # Инъекция и URL в каталоге/артефакте/истории/tool_outputs фиксируются.
     dirty = scan_untrusted_inputs(
@@ -1124,7 +1124,7 @@ def test_output_security_and_error_redaction() -> None:
     with pytest.raises(AppError) as nonce_exc:
         check_output_security(nonce_leak_env, turn_nonce="turn-nonce-abcdef")
     assert nonce_exc.value.status_code == 502
-    assert nonce_exc.value.code == "LLM_INVALID_JSON"
+    assert nonce_exc.value.code == "OUTPUT_SECURITY_VIOLATION"
     assert nonce_exc.value.details == {
         "reason": "output_security_violation",
         "violations": ["OUTPUT_SECURITY_VIOLATION"],
@@ -1144,7 +1144,7 @@ def test_output_security_and_error_redaction() -> None:
             functions_state_ids=["1", "mock-state-999"],
         )
     assert state_exc.value.status_code == 502
-    assert state_exc.value.code == "LLM_INVALID_JSON"
+    assert state_exc.value.code == "OUTPUT_SECURITY_VIOLATION"
     assert state_exc.value.details == {
         "reason": "output_security_violation",
         "violations": ["OUTPUT_SECURITY_VIOLATION"],

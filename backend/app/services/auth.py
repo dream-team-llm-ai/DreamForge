@@ -192,3 +192,21 @@ def account_session(user: User, settings: Settings) -> AuthTokenResponse:
         access_token=create_access_token(user.id, settings, user.auth_version),
         user=account_profile(user, settings),
     )
+
+
+async def logout_user(
+    session_factory: async_sessionmaker[AsyncSession],
+    user: User,
+) -> None:
+    """Отзывает активные JWT пользователя инкрементом auth_version внутри BEGIN IMMEDIATE."""
+    async with begin_immediate(session_factory) as session:
+        fresh = await session.get(User, user.id)
+        if fresh is None or fresh.auth_version != user.auth_version:
+            raise AppError(
+                code="AUTH_TOKEN_EXPIRED",
+                message="Сессия завершена. Войдите повторно.",
+                status_code=401,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        check_account_ban(fresh)
+        fresh.auth_version += 1

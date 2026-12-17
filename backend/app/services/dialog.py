@@ -4,7 +4,7 @@ import copy
 from datetime import UTC, timedelta
 from typing import Literal, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
@@ -259,26 +259,86 @@ async def get_dialog_detail(
     """Возвращает ходы общего диалога с авторами и статусами из снимка чтения WAL."""
     async with begin_read_snapshot(session_factory) as session:
         dialog = await get_accessible_dialog(session, project_id, dialog_id, user_id)
-        messages = (
-            await session.scalars(
-                select(Message)
-                .where(Message.dialog_id == dialog_id)
-                .order_by(Message.created_at.asc(), Message.id.asc())
+        if limit is not None and limit > 0:
+            user_messages = list(
+                reversed(
+                    (
+                        await session.scalars(
+                            select(Message)
+                            .where(Message.dialog_id == dialog_id, Message.role == "user")
+                            .order_by(Message.created_at.desc(), Message.id.desc())
+                            .limit(limit)
+                        )
+                    ).all()
+                )
             )
-        ).all()
+            user_ids = [msg.id for msg in user_messages]
+            assistant_messages = (
+                list(
+                    (
+                        await session.scalars(
+                            select(Message).where(
+                                Message.dialog_id == dialog_id,
+                                Message.role == "assistant",
+                                Message.reply_to_id.in_(user_ids),
+                            )
+                        )
+                    ).all()
+                )
+                if user_ids
+                else []
+            )
+        else:
+            all_messages = (
+                await session.scalars(
+                    select(Message)
+                    .where(Message.dialog_id == dialog_id)
+                    .order_by(Message.created_at.asc(), Message.id.asc())
+                )
+            ).all()
+            user_messages = [msg for msg in all_messages if msg.role == "user"]
+            assistant_messages = [msg for msg in all_messages if msg.role == "assistant"]
 
+        assistant_msg_ids = [msg.id for msg in assistant_messages]
         drafts = (
-            await session.scalars(select(AiDraft).where(AiDraft.dialog_id == dialog_id))
-        ).all()
-        runs = (
-            await session.scalars(
-                select(AgentRun)
-                .where(AgentRun.dialog_id == dialog_id)
-                .order_by(AgentRun.attempt_no.desc(), AgentRun.created_at.desc())
-            )
-        ).all()
+            (
+                await session.scalars(
+                    select(AiDraft).where(
+                        AiDraft.dialog_id == dialog_id,
+                        AiDraft.message_id.in_(assistant_msg_ids),
+                    )
+                )
+            ).all()
+            if assistant_msg_ids
+            else []
+        )
 
-        author_ids = {msg.author_user_id for msg in messages if msg.author_user_id is not None}
+        selected_client_msg_ids = {
+            msg.client_message_id for msg in user_messages if msg.client_message_id
+        }
+        runs = (
+            (
+                await session.scalars(
+                    select(AgentRun)
+                    .where(
+                        AgentRun.dialog_id == dialog_id,
+                        or_(
+                            AgentRun.client_message_id.in_(selected_client_msg_ids),
+                            AgentRun.status == "running",
+                        ),
+                    )
+                    .order_by(AgentRun.attempt_no.desc(), AgentRun.created_at.desc())
+                )
+            ).all()
+            if selected_client_msg_ids
+            else []
+        )
+
+        author_ids = {
+            msg.author_user_id
+            for msg in (*user_messages, *assistant_messages)
+            if msg.author_user_id is not None
+        }
         author_names: dict[str, str] = {}
         if author_ids:
             user_rows = (
@@ -310,14 +370,12 @@ async def get_dialog_detail(
                 latest_run_status[run_key] = effective_status
 
         assistant_by_reply_to: dict[str, Message] = {}
-        for msg in messages:
-            if msg.role == "assistant" and msg.reply_to_id is not None:
+        for msg in assistant_messages:
+            if msg.reply_to_id is not None:
                 assistant_by_reply_to[msg.reply_to_id] = msg
 
         turns: list[TurnOut] = []
-        for msg in messages:
-            if msg.role != "user":
-                continue
+        for msg in user_messages:
             assistant_msg = assistant_by_reply_to.get(msg.id)
             assistant_out = (
                 to_assistant_message_out(assistant_msg, drafts_by_msg.get(assistant_msg.id))
@@ -343,9 +401,6 @@ async def get_dialog_detail(
                     run_status=run_status,
                 )
             )
-
-        if limit is not None and limit > 0:
-            turns = turns[-limit:]
 
         return DialogDetailOut(
             id=dialog.id,
