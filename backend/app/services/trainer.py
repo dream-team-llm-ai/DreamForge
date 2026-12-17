@@ -20,6 +20,7 @@ from app.agent.runner import AgentRunner
 from app.config import Settings
 from app.core.concurrency import RuntimeLocks, track_shielded
 from app.core.errors import AppError
+from app.core.security import check_account_ban
 from app.llm.base import (
     AgentTurnResult,
     ChatTransport,
@@ -1250,6 +1251,9 @@ async def _execute_locked_turn(
         ):
             await reap_stale_runs(session, settings.stale_run_seconds)
             project, _member = await get_accessible_project(session, project_id, owner_id)
+            author_row = await session.get(User, owner_id)
+            if author_row is not None:
+                check_account_ban(author_row)
 
             existing_dlg = await session.scalar(select(Dialog).where(Dialog.id == dialog_id))
             creating_new_dialog = False
@@ -1732,6 +1736,10 @@ async def _execute_locked_turn(
         ) as session:
             if not await is_project_member(session, project_id, owner_id):
                 raise _MembershipRevokedError()
+            current_user = await session.get(User, owner_id)
+            if current_user is None:
+                raise _MembershipRevokedError()
+            check_account_ban(current_user)
 
             total_duration_ms = int((loop.time() - started_monotonic) * 1000)
             now_phase2 = utc_now()
@@ -1868,6 +1876,25 @@ async def _execute_locked_turn(
         )
         raise AppError(code="NOT_FOUND", message="Проект не найден", status_code=404) from exc
     except AppError as exc:
+        if exc.code == "ACCOUNT_BANNED":
+            await _abort_turn(
+                session_factory=session_factory,
+                locks=locks,
+                turn_id=turn_id,
+                started_monotonic=started_monotonic,
+                response_deadline=response_deadline,
+                provider=provider_name,
+                outcome="failed",
+                error_code="ACCOUNT_BANNED",
+                queue_wait_ms=telemetry.queue_wait_ms,
+                model_id=resolved_model_id,
+                model_requests_cnt=telemetry.model_requests_cnt,
+                repair_triggered=telemetry.repair_triggered,
+                injection_flagged=telemetry.injection_flagged,
+                precached_prompt_tokens=telemetry.precached_prompt_tokens,
+                metered_tokens=_metered_tokens(telemetry),
+            )
+            raise
         _log_trainer_turn(
             turn_id=turn_id,
             outcome="failed",

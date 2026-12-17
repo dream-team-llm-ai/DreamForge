@@ -1,6 +1,10 @@
 """Маршруты диалогов с ИИ-тренером, ленивого first-message и отправки сообщений."""
 
-from typing import Annotated
+import asyncio
+import contextlib
+import inspect
+from collections.abc import Coroutine
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Query, Request, status
 
@@ -12,7 +16,7 @@ from app.api.deps import (
     SessionFactoryDep,
     SettingsDep,
 )
-from app.core.errors import COMMON_ERROR_RESPONSES
+from app.core.errors import COMMON_ERROR_RESPONSES, AppError
 from app.core.rate_limit import extract_client_ip
 from app.core.security import CurrentUserDep
 from app.schemas.dialog import (
@@ -28,6 +32,48 @@ from app.services import dialog as dialog_service
 from app.services import trainer as trainer_service
 
 router = APIRouter(prefix="/api/v1", tags=["dialogs"], responses=COMMON_ERROR_RESPONSES)
+
+_DISCONNECT_POLL_INTERVAL_S = 0.25
+
+
+async def _is_client_disconnected(request: Request) -> bool:
+    checker = getattr(request, "is_disconnected", None)
+    if not callable(checker):
+        return False
+    res = checker()
+    if inspect.isawaitable(res):
+        return bool(await res)
+    return bool(res)
+
+
+async def _run_with_disconnect_cancel[T](
+    request: Request,
+    coro: Coroutine[Any, Any, T],
+) -> T:
+    """Выполняет корутину хода тренера и отменяет задачу при отключении клиента."""
+    task = asyncio.create_task(coro)
+    try:
+        while not task.done():
+            done, _ = await asyncio.wait({task}, timeout=_DISCONNECT_POLL_INTERVAL_S)
+            if done:
+                break
+            if await _is_client_disconnected(request):
+                task.cancel()
+                try:
+                    return await task
+                except asyncio.CancelledError:
+                    raise AppError(
+                        code="LLM_CANCELLED",
+                        message="Запрос отменён клиентом",
+                        status_code=499,
+                    ) from None
+        return await task
+    except asyncio.CancelledError:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        raise
 
 
 @router.get("/projects/{project_id}/dialogs")
@@ -115,14 +161,17 @@ async def send_first_dialog_message(
         settings.trainer_message_rate_limit_per_min,
         enabled=settings.rate_limit_enabled,
     )
-    return await trainer_service.send_first_message(
-        session_factory=session_factory,
-        settings=settings,
-        locks=locks,
-        llm_provider=llm_provider,
-        project_id=project_id,
-        owner_id=user.id,
-        payload=payload,
+    return await _run_with_disconnect_cancel(
+        request,
+        trainer_service.send_first_message(
+            session_factory=session_factory,
+            settings=settings,
+            locks=locks,
+            llm_provider=llm_provider,
+            project_id=project_id,
+            owner_id=user.id,
+            payload=payload,
+        ),
     )
 
 
@@ -146,13 +195,16 @@ async def send_dialog_message(
         settings.trainer_message_rate_limit_per_min,
         enabled=settings.rate_limit_enabled,
     )
-    return await trainer_service.send_message(
-        session_factory=session_factory,
-        settings=settings,
-        locks=locks,
-        llm_provider=llm_provider,
-        project_id=project_id,
-        owner_id=user.id,
-        dialog_id=dialog_id,
-        payload=payload,
+    return await _run_with_disconnect_cancel(
+        request,
+        trainer_service.send_message(
+            session_factory=session_factory,
+            settings=settings,
+            locks=locks,
+            llm_provider=llm_provider,
+            project_id=project_id,
+            owner_id=user.id,
+            dialog_id=dialog_id,
+            payload=payload,
+        ),
     )

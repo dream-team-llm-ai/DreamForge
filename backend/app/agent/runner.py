@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import Iterable, Mapping
 from typing import Any, Final
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -119,32 +120,51 @@ _MODE_ITEM_TITLE_RE = re.compile(
 )
 
 
+def _extract_action_targets[TargetT: str](
+    user_message: str,
+    *,
+    title_re: re.Pattern[str],
+    action_re: re.Pattern[str],
+    source_re: re.Pattern[str],
+    targets: Mapping[TargetT, re.Pattern[str]],
+    chunk_split_re: re.Pattern[str] = _MODE_OBJECT_SEPARATOR_RE,
+) -> list[TargetT]:
+    unique_targets: list[TargetT] = []
+    for clause in re.split(r"[.!?;…\n]", title_re.sub(r"\1 ", user_message)):
+        actions = list(action_re.finditer(clause))
+        for index, action in enumerate(actions):
+            if action.group("neg"):
+                continue
+            next_start = actions[index + 1].start() if index + 1 < len(actions) else len(clause)
+            obj = source_re.sub(" ", clause[action.end() : next_start])
+            for chunk in chunk_split_re.split(obj):
+                if _MODE_NEGATED_OBJECT_RE.match(chunk):
+                    continue
+                first_target: TargetT | None = None
+                first_start = len(chunk)
+                for key, pattern in targets.items():
+                    target = pattern.search(chunk)
+                    if target is not None and target.start() < first_start:
+                        first_target = key
+                        first_start = target.start()
+                if first_target is not None and first_target not in unique_targets:
+                    unique_targets.append(first_target)
+    return unique_targets
+
+
 def _analyze_target_mode_request(
     user_message: str, current_mode: TrainerMode
 ) -> tuple[TrainerMode | None, list[TrainerMode]]:
     if current_mode == "general":
         return None, []
 
-    unique_targets: list[TrainerMode] = []
-    for clause in re.split(r"[.!?;…\n]", _MODE_ITEM_TITLE_RE.sub(r"\1 ", user_message)):
-        actions = list(_MODE_ACTION_RE.finditer(clause))
-        for index, action in enumerate(actions):
-            if action.group("neg"):
-                continue
-            next_start = actions[index + 1].start() if index + 1 < len(actions) else len(clause)
-            obj = _MODE_SOURCE_RE.sub(" ", clause[action.end() : next_start])
-            for chunk in _MODE_OBJECT_SEPARATOR_RE.split(obj):
-                if _MODE_NEGATED_OBJECT_RE.match(chunk):
-                    continue
-                first_mode: TrainerMode | None = None
-                first_start = len(chunk)
-                for mode, pattern in _MODE_TARGETS.items():
-                    target = pattern.search(chunk)
-                    if target is not None and target.start() < first_start:
-                        first_mode = mode
-                        first_start = target.start()
-                if first_mode is not None and first_mode not in unique_targets:
-                    unique_targets.append(first_mode)
+    unique_targets = _extract_action_targets(
+        user_message,
+        title_re=_MODE_ITEM_TITLE_RE,
+        action_re=_MODE_ACTION_RE,
+        source_re=_MODE_SOURCE_RE,
+        targets=_MODE_TARGETS,
+    )
     if len(unique_targets) > 1:
         return None, unique_targets
     if unique_targets and current_mode != unique_targets[0]:
@@ -157,6 +177,126 @@ def _detect_explicit_target_mode_conflict(
 ) -> TrainerMode | None:
     conflict_mode, _ = _analyze_target_mode_request(user_message, current_mode)
     return conflict_mode
+
+
+_SMARTER_FIELD_LABELS: Final[dict[str, str]] = {
+    "specific": "S — Конкретность",
+    "measurable": "M — Измеримость",
+    "achievable": "A — Достижимость",
+    "relevant": "R — Значимость",
+    "time_bound": "T — Сроки",
+    "evaluate": "E — Оценка",
+    "reevaluate": "R — Пересмотр",
+}
+_SMARTER_FIELD_TARGET_PATTERNS: Final[dict[str, str]] = {
+    "specific": (
+        r"specific|конкретност\w*|конкретик\w*|специфичност\w*|суть\s+цели"
+        r"|s\s*[—–-]\s*конкретност\w*|(?:блок|пол[ея]|критери[йяю]|пункт)\s+s\b"
+    ),
+    "measurable": (
+        r"measurable|измеримост\w*|метрик\w*|целев\w+\s+показател\w*|порог\w*"
+        r"|m\s*[—–-]\s*измеримост\w*|(?:блок|пол[ея]|критери[йяю]|пункт)\s+m\b"
+    ),
+    "achievable": (
+        r"achievable|достижимост\w*|реалистичност\w*|реализуемост\w*|ресурс\w*"
+        r"|a\s*[—–-]\s*достижимост\w*|(?:блок|пол[ея]|критери[йяю]|пункт)\s+a\b"
+    ),
+    "relevant": (
+        r"relevant|значимост\w*|релевантност\w*|актуальност\w*"
+        r"|ценност\w*\s+(?:цели|для\s+проекта)"
+        r"|r\s*[—–-]\s*(?:значимост|релевантност|актуальност)\w*"
+    ),
+    "time_bound": (
+        r"time_bound|time[\s-]*bound|срок\w*|дедлайн\w*"
+        r"|ограниченност\w*\s+(?:во\s+)?времен\w*|временн\w+\s+рамк\w*"
+        r"|дат[ауые](?!\s+(?:следующ\w+\s+)?пересмотр\w*)"
+        r"|t\s*[—–-]\s*срок\w*|(?:блок|пол[ея]|критери[йяю]|пункт)\s+t\b"
+    ),
+    "evaluate": (
+        r"evaluate|оценк\w*|оценива\w*|оценивани\w*"
+        r"|(?:критери[йяю]|способ|регламент)\s+оценк\w*"
+        r"|e\s*[—–-]\s*оценк\w*|(?:блок|пол[ея]|критери[йяю]|пункт)\s+e\b"
+    ),
+    "reevaluate": (
+        r"reevaluate|re[\s-]*evaluate|пересмотр(?:а|у|ом|е|ы|ов|ам|ами|ах)?"
+        r"|регулярн\w+\s+пересмотр\w*|корректировк\w*\s+цел\w*|переоценк\w*"
+        r"|r\s*[—–-]\s*пересмотр\w*"
+    ),
+}
+_SMARTER_FIELD_TARGETS: Final[dict[str, re.Pattern[str]]] = {
+    field: re.compile(rf"\b(?:{pattern})\b", re.IGNORECASE)
+    for field, pattern in _SMARTER_FIELD_TARGET_PATTERNS.items()
+}
+_SMARTER_FIELD_ACTION_FORMS = (
+    *_MODE_ACTION_FORMS,
+    r"(?:по|из|за|под)?мен(?:я(?:й(?:те)?|ть|ем|ешь|ете)|и(?:те|ть|м|шь)?)|меня(?:й(?:те)?|ть)",
+    r"(?:ис|по)прав(?:ь(?:те)?|ить|им|ишь|ите|ляй(?:те)?|лять)",
+    r"перенес(?:и(?:те)?|ти|[её]м|[её]шь|[её]те)|перенос(?:и(?:те)?|ить)",
+    r"(?:пере|до)пи(?:ш(?:и(?:те)?|ем|ешь|ете)|сать)",
+    r"(?:от)?редактиру(?:й(?:те)?|ем|ешь|ете)|(?:от)?редактировать",
+    r"(?:с)?корректиру(?:й(?:те)?|ем|ешь|ете)|(?:с)?корректировать",
+    r"передела(?:й(?:те)?|ть|ем|ешь|ете)",
+    r"добав(?:ь(?:те)?|ить|им|ишь|ите|ляй(?:те)?|лять)",
+    r"сдвин(?:ь(?:те)?|уть|ем|ешь|ете)|сдвига(?:й(?:те)?|ть)",
+    r"уточн(?:и(?:те)?|ить|им|ишь|яй(?:те)?|ять)",
+    r"зада(?:й(?:те)?|ть|дим|шь|дите|вай(?:те)?|вать)",
+    r"постав(?:ь(?:те)?|ить|им|ишь|ите)",
+    r"ука(?:ж(?:и(?:те)?|ем|ешь|ете)|зать|зыва(?:й(?:те)?|ть))",
+    r"пересмотр(?:и(?:те)?|еть|им|ишь)",
+)
+_SMARTER_FIELD_ACTION_RE = re.compile(
+    r"\b(?P<neg>не\s+(?:(?:надо|нужно|стоит)\s+)?)?(?:"
+    + "|".join(_SMARTER_FIELD_ACTION_FORMS)
+    + r")\b",
+    re.IGNORECASE,
+)
+_SMARTER_FIELD_SOURCE_MODIFIER = (
+    r"(?:(?:текущ|сохран[её]нн|утвержд[её]нн|наш|эт|указанн"
+    r"|выбранн|заданн|нов|блок|пол|критери)\w*)"
+)
+_SMARTER_FIELD_SOURCE_TARGET = (
+    rf"(?:{_SMARTER_FIELD_SOURCE_MODIFIER}\s+){{0,2}}"
+    rf"""(?:[:«„“"'()]\s*)*(?<!\w)(?:{"|".join(_SMARTER_FIELD_TARGET_PATTERNS.values())})(?!\w)"""
+    r"""(?:\s*[»”“"'()]+)?"""
+)
+_SMARTER_FIELD_SOURCE_RE = re.compile(
+    r"\b(?:в|во|к|ко|до|по|из|на\s+основе|с\s+уч[её]том|без|кроме"
+    r"|для|о|об|про|при|ради|исходя\s+из|опираясь\s+на|учитывая)\s+"
+    rf"{_SMARTER_FIELD_SOURCE_TARGET}(?:(?:\s+и\s+|\s*,\s*){_SMARTER_FIELD_SOURCE_TARGET})*",
+    re.IGNORECASE,
+)
+_SMARTER_QUOTED_TITLE_RE = re.compile(
+    r"""\b((?:задач|карточк|пункт|шаг|гипотез|вопрос|элемент|названи|формулировк|текст|фраз|цитат)\w*)\s*"""
+    r"""(?:«[^»]{1,160}»|„[^“]{1,160}“|“[^”]{1,160}”|"[^"]{1,160}"|'[^']{1,160}')""",
+    re.IGNORECASE,
+)
+
+
+_SMARTER_CHUNK_SPLIT_RE = re.compile(
+    r"\s+(?:и|или)\s+|\s*,\s*|\s+(?=(?:а|но)\s+не\b)",
+    re.IGNORECASE,
+)
+
+
+def _analyze_smarter_field_request(
+    user_message: str, active_field: str | None
+) -> tuple[str | None, list[str]]:
+    if not active_field or active_field not in _SMARTER_FIELD_LABELS:
+        return None, []
+
+    unique_targets = _extract_action_targets(
+        user_message,
+        title_re=_SMARTER_QUOTED_TITLE_RE,
+        action_re=_SMARTER_FIELD_ACTION_RE,
+        source_re=_SMARTER_FIELD_SOURCE_RE,
+        targets=_SMARTER_FIELD_TARGETS,
+        chunk_split_re=_SMARTER_CHUNK_SPLIT_RE,
+    )
+    if len(unique_targets) > 1:
+        return None, unique_targets
+    if unique_targets and active_field != unique_targets[0]:
+        return unique_targets[0], []
+    return None, []
 
 
 _STATIC_SECURITY_REPAIR_HINT: Final[str] = (
@@ -409,6 +549,58 @@ def _all_sources_already_covered(
     return True
 
 
+_SMARTER_PLANNED_MARKER_RE: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:запланирован\w*"
+    r"|ещ[её]\s+не\s+проведен\w*"
+    r"|не\s+проведен\w*"
+    r"|предсто\w+\s+(?:провести|провер\w*|испыта\w*)"
+    r"|будущ\w+\s+(?:испытан\w*|проверк\w*|тест\w*|замер\w*))\b",
+    re.IGNORECASE,
+)
+_SMARTER_COMPLETED_FACT_RE: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:проведено|проведены|выполнены|испытания\s+прошли|подтверждено\s+испытаниями)\b",
+    re.IGNORECASE,
+)
+_SMARTER_COMPLETED_NEG_OR_FUTURE_PREFIX_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:^|[\s«\"'(])(?:не|ещ[её]\s+не|будут|будет|быть"
+    r"|должн[оы]\s+быть|могут\s+быть|может\s+быть)\s+$",
+    re.IGNORECASE,
+)
+
+
+def _iter_str_values(value: object) -> Iterable[str]:
+    if isinstance(value, str):
+        if value:
+            yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _iter_str_values(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _iter_str_values(item)
+
+
+def _has_completed_fact_assertion(text: str) -> bool:
+    return any(
+        not _SMARTER_COMPLETED_NEG_OR_FUTURE_PREFIX_RE.search(text[: match.start()])
+        for match in _SMARTER_COMPLETED_FACT_RE.finditer(text)
+    )
+
+
+def _has_smarter_planned_as_fact(
+    draft_summary: str, draft_patch: object, request: LLMRequest
+) -> bool:
+    input_texts = [
+        request.user_message,
+        *_iter_str_values(request.current_artifact_data),
+        *_iter_str_values(request.history),
+    ]
+    if not any(_SMARTER_PLANNED_MARKER_RE.search(text) for text in input_texts):
+        return False
+    draft_texts = [draft_summary, *_iter_str_values(draft_patch)]
+    return any(_has_completed_fact_assertion(text) for text in draft_texts)
+
+
 def _draft_violation(
     envelope: AIEnvelope,
     request: LLMRequest,
@@ -420,11 +612,21 @@ def _draft_violation(
     conflict_mode, multi_targets = _analyze_target_mode_request(request.user_message, request.mode)
     if conflict_mode is not None or multi_targets:
         return None
+    if request.mode == "smarter" and request.active_field in _SMARTER_FIELD_LABELS:
+        conflict_field, multi_fields = _analyze_smarter_field_request(
+            request.user_message, request.active_field
+        )
+        if conflict_field is not None or multi_fields:
+            return None
     draft = envelope.draft
     active_field = request.active_field
     if draft is not None:
         if active_field and draft.scope == "field" and draft.target_field != active_field:
             return "DRAFT_TARGET_FIELD_MISMATCH"
+        if request.mode == "smarter" and _has_smarter_planned_as_fact(
+            draft.summary, draft.patch, request
+        ):
+            return "SMARTER_PLANNED_AS_FACT"
         return None
     if request.mode == "general" or skip_required or request.style == "consultant":
         return None
@@ -670,6 +872,22 @@ def _build_safe_repair_message(
             "Верни полный JSON-объект AIEnvelope с непустым reply, дословными цитатами и draft.",
             repair_attempt,
         )
+    if violations_list and "SMARTER_PLANNED_AS_FACT" in violations_list:
+        target_hint = (
+            f' Сохрани scope="field", target_field={json.dumps(active_field)} '
+            "и единственный соответствующий ключ в patch."
+            if active_field
+            else ""
+        )
+        return _append_final_repair_hint(
+            "Запланированные или ещё не проведённые испытания нельзя записывать в draft как "
+            "уже свершившиеся факты («проведено», «выполнены», «испытания прошли»). "
+            "Перепиши summary и patch в будущей или плановой форме (например, «запланированы», "
+            "«предстоит провести», «будут проведены»), сохранив указанное количество испытаний "
+            "и срок."
+            f"{target_hint} Верни полный валидный JSON-объект AIEnvelope.",
+            repair_attempt,
+        )
     if reason == "draft_post_validation" or (active_field and reason == "invalid_patch_keys"):
         target = (
             f'Используй scope="field", target_field={json.dumps(active_field)} '
@@ -714,7 +932,9 @@ def _build_safe_repair_message(
             "не утверждая, что доступный материал не удалось прочитать.",
             repair_attempt,
         )
-    if error.code == "LLM_INVALID_JSON" and isinstance(error.details, dict):
+    if error.code in {"LLM_INVALID_JSON", "OUTPUT_SECURITY_VIOLATION"} and isinstance(
+        error.details, dict
+    ):
         if error.details.get("reason") == "output_security_violation":
             return _append_final_repair_hint(_STATIC_SECURITY_REPAIR_HINT, repair_attempt)
         violations = error.details.get("violations")
@@ -876,6 +1096,30 @@ class AgentRunner:
                 f"переключите контекст тренера на «{target_label}» "
                 "или откройте этот раздел рядом с тренером."
             )
+        if (
+            reply is None
+            and llm_request.mode == "smarter"
+            and llm_request.active_field in _SMARTER_FIELD_LABELS
+        ):
+            active_field = llm_request.active_field
+            conflict_field, multi_fields = _analyze_smarter_field_request(
+                llm_request.user_message, active_field
+            )
+            active_label = _SMARTER_FIELD_LABELS[active_field]
+            if multi_fields:
+                labels = ", ".join(f"«{_SMARTER_FIELD_LABELS[field]}»" for field in multi_fields)
+                reply = (
+                    f"Сейчас выбрано поле «{active_label}», а в запросе указаны несколько "
+                    f"критериев: {labels}. Переключите выбранное поле на нужный критерий "
+                    "или снимите выбор поля, чтобы обновить весь SMARTER."
+                )
+            elif conflict_field is not None:
+                target_label = _SMARTER_FIELD_LABELS[conflict_field]
+                reply = (
+                    f"Текущее поле «{active_label}» не изменено. "
+                    f"Чтобы отредактировать критерий «{target_label}», переключите выбранное поле "
+                    f"на «{target_label}» или снимите выбор поля."
+                )
         if reply is not None:
             return AgentTurnResult(
                 envelope=AIEnvelope(

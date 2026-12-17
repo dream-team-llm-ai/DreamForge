@@ -58,11 +58,17 @@ FORWARDED_ALLOW_IPS=172.28.0.10,127.0.0.1
 
 ## 2. Бэкап, сборка, миграции Alembic и запуск
 
+> [!WARNING]
+> **Не храните бэкапы внутри `/data` (`backend_data` volume).** В `/data` должна находиться только рабочая БД (`dreamforge.sqlite`, `-wal`, `-shm`). Временный снимок `sqlite3 .backup` в `/data` нужно сразу копировать на хост в `/var/backups/dreamforge/` и удалять из `/data`, а на хосте хранить не более 7 последних копий: иначе том переполняется, а при повреждении или удалении Docker volume бэкапы теряются вместе с основной БД.
+
 ```bash
 set -euo pipefail
 ENV_FILE=/etc/dreamforge/prod.env
 COMPOSE="docker compose -p dreamforge --env-file ${ENV_FILE} -f deploy/docker-compose.yml"
 TS=$(date -u +%Y%m%dT%H%M%SZ)
+BACKUP_DIR="/var/backups/dreamforge"
+BACKUP_PATH="${BACKUP_DIR}/dreamforge.backup-${TS}.sqlite"
+TMP_BACKUP="/data/.dreamforge.backup-${TS}.sqlite"
 
 $COMPOSE config --quiet
 CA_HOST_PATH=$(grep -E '^GIGACHAT_CA_HOST_PATH=' "${ENV_FILE}" | tail -n1 | cut -d= -f2- || true)
@@ -80,7 +86,6 @@ if [ -n "${BACKEND_C}" ] && [ -n "${CADDY_C}" ]; then
   docker tag "$(docker inspect --format '{{.Image}}' "${BACKEND_C}")" "${ROLLBACK_BACKEND}"
   docker tag "$(docker inspect --format '{{.Image}}' "${CADDY_C}")" "${ROLLBACK_CADDY}"
 fi
-BACKUP_PATH="/data/dreamforge.backup-${TS}.sqlite"
 (umask 077; printf 'ENV_FILE=%q\nTS=%q\nBACKUP_PATH=%q\nBACKEND_TAG=%q\nCADDY_TAG=%q\nROLLBACK_BACKEND=%q\nROLLBACK_CADDY=%q\n' \
   "${ENV_FILE}" "${TS}" "${BACKUP_PATH}" "${BACKEND_TAG}" "${CADDY_TAG}" "${ROLLBACK_BACKEND}" "${ROLLBACK_CADDY}" > "${HOME}/.dreamforge-rollback.env")
 
@@ -89,14 +94,27 @@ BUILD_SHA=$(git rev-parse --short=7 HEAD) $COMPOSE build --build-arg BUILD_SHA="
 CADDY_DOMAIN=$($COMPOSE config --format json caddy | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["caddy"]["environment"]["DREAMFORGE_DOMAIN"])')
 docker run --rm --network none -e "DREAMFORGE_DOMAIN=${CADDY_DOMAIN}" "${CADDY_TAG}" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
-# 3. Остановка backend, онлайн-бэкап SQLite, миграции и старт
+# 3. Остановка backend, онлайн-бэкап SQLite (вынос из /data на хост + ротация 7 копий), миграции и старт
 $COMPOSE stop backend
-$COMPOSE run --rm --no-deps -e BACKUP_PATH="${BACKUP_PATH}" backend python -c "
+install -d -m 700 "${BACKUP_DIR}"
+if $COMPOSE run --rm --no-deps backend test -f /data/dreamforge.sqlite; then
+  BACKUP_CID="dreamforge-backup-${TS}"
+  trap 'docker rm -f "${BACKUP_CID}" >/dev/null 2>&1 || true' EXIT
+  $COMPOSE run --name "${BACKUP_CID}" --no-deps -e TMP_BACKUP="${TMP_BACKUP}" backend python -c "
 import os, sqlite3
-s, d = '/data/dreamforge.sqlite', os.environ['BACKUP_PATH']
-if os.path.isfile(s):
-    with sqlite3.connect(s) as src, sqlite3.connect(d) as dst: src.backup(dst)
+with sqlite3.connect('/data/dreamforge.sqlite') as src, sqlite3.connect(os.environ['TMP_BACKUP']) as dst:
+    src.backup(dst)
 "
+  docker cp "${BACKUP_CID}:${TMP_BACKUP}" "${BACKUP_PATH}"
+  chmod 600 "${BACKUP_PATH}"
+  docker rm -f "${BACKUP_CID}" >/dev/null
+  trap - EXIT
+  $COMPOSE run --rm --no-deps -e TMP_BACKUP="${TMP_BACKUP}" backend rm -f "${TMP_BACKUP}"
+fi
+mapfile -t OLD_BACKUPS < <(find "${BACKUP_DIR}" -maxdepth 1 -type f -name 'dreamforge.backup-*.sqlite' | sort -r | tail -n +8)
+if [ "${#OLD_BACKUPS[@]}" -gt 0 ]; then
+  rm -f "${OLD_BACKUPS[@]}"
+fi
 $COMPOSE run --rm --no-deps backend alembic upgrade head
 $COMPOSE run --rm --no-deps backend alembic check
 $COMPOSE up --wait --wait-timeout 120
@@ -108,19 +126,37 @@ $COMPOSE ps
 ```bash
 set -euo pipefail
 source "${HOME}/.dreamforge-rollback.env"
+test -f "${BACKUP_PATH}"
 docker image inspect "${ROLLBACK_BACKEND}" "${ROLLBACK_CADDY}" >/dev/null
 COMPOSE="docker compose -p dreamforge --env-file ${ENV_FILE} -f deploy/docker-compose.yml"
 $COMPOSE stop backend
-BEFORE="/data/dreamforge.before-restore-$(date -u +%Y%m%dT%H%M%SZ).sqlite"
-$COMPOSE run --rm --no-deps -e BACKUP_PATH="${BACKUP_PATH}" -e BEFORE="${BEFORE}" backend python -c "
-import os, sqlite3
-with sqlite3.connect(f'file:{os.environ[\"BACKUP_PATH\"]}?mode=ro', uri=True) as src:
-    assert src.execute('PRAGMA quick_check').fetchall() == [('ok',)]
-    assert not src.execute('PRAGMA foreign_key_check').fetchall()
-    with sqlite3.connect('/data/dreamforge.sqlite') as dst:
-        with sqlite3.connect(os.environ['BEFORE']) as bf: dst.backup(bf)
-        src.backup(dst)
-"
+RESTORE_TS=$(date -u +%Y%m%dT%H%M%SZ)
+BEFORE_HOST="/var/backups/dreamforge/dreamforge.before-restore-${RESTORE_TS}.sqlite"
+TMP_RESTORE="/data/.dreamforge.restore-${RESTORE_TS}.sqlite"
+TMP_BEFORE="/data/.dreamforge.before-restore-${RESTORE_TS}.sqlite"
+RESTORE_CID="dreamforge-restore-${RESTORE_TS}"
+trap 'docker rm -f "${RESTORE_CID}" >/dev/null 2>&1 || true' EXIT
+$COMPOSE run -T --name "${RESTORE_CID}" --no-deps -e TMP_RESTORE="${TMP_RESTORE}" -e TMP_BEFORE="${TMP_BEFORE}" backend python -c "
+import os, shutil, sqlite3, sys
+r, b = os.environ['TMP_RESTORE'], os.environ['TMP_BEFORE']
+try:
+    with open(r, 'wb') as f:
+        shutil.copyfileobj(sys.stdin.buffer, f)
+    with sqlite3.connect(f'file:{r}?mode=ro', uri=True) as src:
+        assert src.execute('PRAGMA quick_check').fetchall() == [('ok',)]
+        assert not src.execute('PRAGMA foreign_key_check').fetchall()
+        with sqlite3.connect('/data/dreamforge.sqlite') as dst:
+            with sqlite3.connect(b) as bf: dst.backup(bf)
+            src.backup(dst)
+finally:
+    if os.path.exists(r):
+        os.remove(r)
+" < "${BACKUP_PATH}"
+docker cp "${RESTORE_CID}:${TMP_BEFORE}" "${BEFORE_HOST}"
+chmod 600 "${BEFORE_HOST}"
+docker rm -f "${RESTORE_CID}" >/dev/null
+trap - EXIT
+$COMPOSE run --rm --no-deps -e TMP_BEFORE="${TMP_BEFORE}" backend rm -f "${TMP_BEFORE}"
 docker tag "${ROLLBACK_BACKEND}" "${BACKEND_TAG}"
 docker tag "${ROLLBACK_CADDY}" "${CADDY_TAG}"
 $COMPOSE up --no-build --force-recreate --wait --wait-timeout 120 backend caddy

@@ -115,6 +115,7 @@ async def remove_backlog_item(
     item_id: str,
     current_user: CurrentUserDep,
     session_factory: SessionFactoryDep,
+    expected_version: Annotated[int | None, Query(ge=1)] = None,
 ) -> Response:
     """Удаляет задачу бэклога и нормализует позиции оставшихся карточек."""
     await delete_backlog_item(
@@ -122,6 +123,7 @@ async def remove_backlog_item(
         project_id=project_id,
         user_id=current_user.id,
         item_id=item_id,
+        expected_version=expected_version,
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

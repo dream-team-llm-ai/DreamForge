@@ -83,7 +83,10 @@ def _validate_non_bool_float(value: Any, *, field_label: str) -> float | None:
         return None
     if isinstance(value, bool):
         raise ValueError(f"Поле {field_label} не может быть логическим значением")
-    numeric = float(value)
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"Поле {field_label} должно быть числом") from exc
     if not math.isfinite(numeric):
         raise ValueError(f"Поле {field_label} должно быть конечным числом")
     return numeric
@@ -99,7 +102,10 @@ def _validate_non_bool_int(value: Any, *, field_label: str) -> int | None:
         if not math.isfinite(value) or not value.is_integer():
             raise ValueError(f"Поле {field_label} должно быть целым числом")
         return int(value)
-    return int(value)
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"Поле {field_label} должно быть целым числом") from exc
 
 
 def _normalize_criteria_list(values: list[str]) -> list[str]:

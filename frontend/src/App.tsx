@@ -36,6 +36,15 @@ function projectPath(project: ProjectOut): string {
   return routePath({ name: project.onboarding_completed ? 'workspace' : 'onboarding', projectId: project.id })
 }
 
+/** Определяет реакцию вкладки на изменение токена авторизации в хранилище браузера. */
+export function resolveAuthStorageAction(
+  event: Pick<StorageEvent, 'key' | 'newValue'>,
+): 'ignore' | 'logout' | 'reload' {
+  if (event.key !== null && event.key !== TOKEN_STORAGE_KEY) return 'ignore'
+  const nextToken = event.key === null ? null : event.newValue?.trim() || null
+  return nextToken ? 'reload' : 'logout'
+}
+
 export function App() {
   const [route, go] = useRoute()
   const [sessionUser, setSessionUser] = useState<Profile | null>(null)
@@ -58,6 +67,20 @@ export function App() {
       setAuthLoading(false)
       setAuthError('')
       setLoaded(undefined)
+      setAuthEpoch(epoch => epoch + 1)
+      go('/login', { replace: true })
+    }
+  }, [go])
+
+  const handleLogout = useCallback(() => {
+    try {
+      void accountApi.logout()
+    } finally {
+      setSessionUser(null)
+      setAuthLoading(false)
+      setAuthError('')
+      setLoaded(undefined)
+      setAuthEpoch(epoch => epoch + 1)
       go('/login', { replace: true })
     }
   }, [go])
@@ -85,14 +108,15 @@ export function App() {
 
   useEffect(() => {
     function onStorage(event: StorageEvent) {
-      if (event.key !== null && event.key !== TOKEN_STORAGE_KEY) return
-      const nextToken = event.key === null ? null : event.newValue?.trim() || null
-      if (!nextToken) {
+      const action = resolveAuthStorageAction(event)
+      if (action === 'ignore') return
+      if (action === 'logout') {
         accountApi.clearSession()
         setSessionUser(null)
         setAuthLoading(false)
         setAuthError('')
         setLoaded(undefined)
+        setAuthEpoch(epoch => epoch + 1)
         go('/login', { replace: true })
         return
       }
@@ -126,13 +150,13 @@ export function App() {
     void accountApi
       .me(controller.signal)
       .then(user => {
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || !accountApi.hasToken()) return
         setSessionUser(user)
         setAuthLoading(false)
         setAuthError('')
       })
       .catch(error => {
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || !accountApi.hasToken()) return
         if (error instanceof ApiError && error.status === 401) return
         setAuthError(errorMessage(error, 'Не удалось проверить авторизацию.'))
         setAuthLoading(false)
@@ -243,6 +267,7 @@ export function App() {
   }
 
   function handleProfileChange(next: AuthTokenResponse) {
+    if (!accountApi.hasToken()) return
     setSessionUser(next.user)
   }
 
@@ -269,7 +294,7 @@ export function App() {
   const headerProps = sessionUser ? {
     profile: sessionUser,
     onProjects: openProjects,
-    onLogout: clearSession,
+    onLogout: handleLogout,
     onProfileChange: handleProfileChange,
     onAccountDeleted: handleAccountDeleted,
   } : {}
@@ -328,7 +353,7 @@ export function App() {
               >
                 Повторить
               </button>
-              <button type="button" className="text-button" onClick={clearSession}>
+              <button type="button" className="text-button" onClick={handleLogout}>
                 Выйти
               </button>
             </div>
@@ -365,7 +390,7 @@ export function App() {
         <SkipLink />
         <AppHeader
           profile={sessionUser}
-          onLogout={clearSession}
+          onLogout={handleLogout}
           onProfileChange={handleProfileChange}
           onAccountDeleted={handleAccountDeleted}
         />
@@ -392,7 +417,7 @@ export function App() {
       <ProjectCreation
         profile={sessionUser}
         onProjects={openProjects}
-        onLogout={clearSession}
+        onLogout={handleLogout}
         onProfileChange={handleProfileChange}
         onAccountDeleted={handleAccountDeleted}
         onBack={openProjects}
@@ -408,7 +433,7 @@ export function App() {
         profile={sessionUser}
         project={project}
         onProjects={openProjects}
-        onLogout={clearSession}
+        onLogout={handleLogout}
         onProfileChange={handleProfileChange}
         onAccountDeleted={handleAccountDeleted}
         onBack={openProjects}
@@ -437,7 +462,7 @@ export function App() {
             <AppHeader
               profile={sessionUser}
               onProjects={openProjects}
-              onLogout={clearSession}
+              onLogout={handleLogout}
               onProfileChange={handleProfileChange}
               onAccountDeleted={handleAccountDeleted}
             />
@@ -454,7 +479,7 @@ export function App() {
           profile={sessionUser}
           project={project}
           onProjects={openProjects}
-          onLogout={clearSession}
+          onLogout={handleLogout}
           onProfileChange={handleProfileChange}
           onAccountDeleted={handleAccountDeleted}
           onSelectProject={item => go(projectPath(item))}

@@ -15,7 +15,7 @@ const vite = await createServer({
 })
 after(() => vite.close())
 
-const [{ Trainer, detectTrainerModeConflict, detectTrainerMultiTargets }, { initialLayout, trainerScope, updateLayout }] = await Promise.all([
+const [{ Trainer, PATCH_FIELD_LABELS, detectTrainerFieldConflict, detectTrainerModeConflict, detectTrainerMultiTargets }, { initialLayout, trainerScope, updateLayout }] = await Promise.all([
   vite.ssrLoadModule('/src/workspace/Trainer.tsx'),
   vite.ssrLoadModule('/src/workspace/panels.ts'),
 ])
@@ -240,4 +240,113 @@ test('panels.ts: open-trainer-beside переключает контекст с 
   assert.equal(trainerScope(layout), 'research')
   const next = updateLayout(layout, { type: 'open-trainer-beside', stage: 'smarter' })
   assert.equal(trainerScope(next), 'smarter')
+})
+
+test('trainer: detectTrainerFieldConflict определяет явную правку другого критерия SMARTER', () => {
+  const cases = [
+    ['поменяй только срок', 'evaluate', 'time_bound'],
+    ['поменяй только срок на 20.12.2026', 'evaluate', 'time_bound'],
+    ['уточни конкретность', 'evaluate', 'specific'],
+    ['обнови измеримость', 'specific', 'measurable'],
+    ['измени достижимость', 'specific', 'achievable'],
+    ['поправь значимость', 'specific', 'relevant'],
+    ['перепиши оценку', 'time_bound', 'evaluate'],
+    ['обнови пересмотр', 'evaluate', 'reevaluate'],
+    ['поменяй specific', 'evaluate', 'specific'],
+    ['Поменяй не срок, а достижимость', 'evaluate', 'achievable'],
+    ['перенеси срок на 20.12.2026', 'evaluate', 'time_bound'],
+    ['сдвинь дедлайн', 'evaluate', 'time_bound'],
+    ['поменяй дату', 'evaluate', 'time_bound'],
+    ['поменяй дату пересмотра', 'evaluate', 'reevaluate'],
+    ['обнови дату следующего пересмотра', 'evaluate', 'reevaluate'],
+    ['уточни порог', 'evaluate', 'measurable'],
+    ['обнови целевой показатель', 'evaluate', 'measurable'],
+    ['поменяй блок m', 'evaluate', 'measurable'],
+    ['обнови реалистичность', 'evaluate', 'achievable'],
+    ['уточни ресурсы', 'evaluate', 'achievable'],
+    ['поменяй поле a', 'evaluate', 'achievable'],
+    ['поправь конкретику', 'evaluate', 'specific'],
+    ['уточни специфичность', 'evaluate', 'specific'],
+    ['поменяй критерий s', 'evaluate', 'specific'],
+    ['поменяй пункт t', 'evaluate', 'time_bound'],
+    ['поменяй блок e', 'time_bound', 'evaluate'],
+    ['поменяй переоценку', 'evaluate', 'reevaluate'],
+    ['уточни ценность цели', 'evaluate', 'relevant'],
+  ]
+  for (const [text, activeField, expected] of cases) {
+    assert.equal(detectTrainerFieldConflict(text, 'smarter', activeField), expected, text)
+  }
+})
+
+test('trainer: detectTrainerFieldConflict игнорирует предлоги, кавычки, отрицания и текущий/не-SMARTER контекст', () => {
+  const ignored = [
+    ['как оценить выполнение в срок?', 'smarter', 'evaluate'],
+    ['поменяй только срок', 'smarter', 'time_bound'],
+    ['поменяй только срок', 'smarter', null],
+    ['поменяй только срок', 'ikr', 'evaluate'],
+    ['обнови оценку к сроку', 'smarter', 'evaluate'],
+    ['уточни формулировку до срока', 'smarter', 'evaluate'],
+    ['поправь формулировку по сроку', 'smarter', 'evaluate'],
+    ['сделай вариант из срока', 'smarter', 'evaluate'],
+    ['обнови формулировку на основе срока', 'smarter', 'evaluate'],
+    ['обнови формулировку с учётом срока', 'smarter', 'evaluate'],
+    ['обнови формулировку с учетом пересмотра', 'smarter', 'evaluate'],
+    ['уточни формулировку без пересмотра', 'smarter', 'evaluate'],
+    ['обнови критерий кроме срока', 'smarter', 'evaluate'],
+    ['Создай задачу «Обновить срок»', 'smarter', 'evaluate'],
+    ['Уточни формулировку «сократить срок проверки»', 'smarter', 'evaluate'],
+    ['Не меняй срок', 'smarter', 'evaluate'],
+    ['Не надо обновлять срок', 'smarter', 'evaluate'],
+    ['Обнови оценку, а не срок', 'smarter', 'evaluate'],
+    ['Обнови формулировку, но не пересмотр', 'smarter', 'evaluate'],
+    ['Поменяй срок и достижимость', 'smarter', 'evaluate'],
+    ['поменяй оценку при пересмотре', 'smarter', 'evaluate'],
+    ['уточни оценку ради пересмотра', 'smarter', 'evaluate'],
+  ]
+  for (const [text, mode, activeField] of ignored) {
+    assert.equal(detectTrainerFieldConflict(text, mode, activeField), null, `${mode}:${activeField}:${text}`)
+  }
+})
+
+test('trainer: рендерит баннер конфликта поля SMARTER и кнопку переключения в 1 клик', () => {
+  const renderField = (draft, activeField = 'evaluate', onSwitchField = undefined) => renderToStaticMarkup(createElement(Trainer, {
+    draft,
+    draftMode: 'smarter',
+    materials: [],
+    materialIds: [],
+    draftErrors: {},
+    draftOperations: new Map(),
+    busy: false,
+    mode: 'smarter',
+    activeField,
+    onSwitchField,
+    onDraft: () => {},
+    onMaterialIds: () => {},
+    onSend: () => {},
+    onApplyDraft: async () => {},
+    onDismissDraft: async () => {},
+    onManualFinding: () => {},
+  }))
+
+  const html = renderField('поменяй только срок на 20.12.2026', 'evaluate', () => {})
+  assert.match(html, /class="trainer-context-conflict" role="status"/)
+  assert.ok(html.includes(PATCH_FIELD_LABELS.time_bound))
+  assert.ok(html.includes(PATCH_FIELD_LABELS.evaluate))
+  assert.match(html, /<button type="button" class="text-button trainer-context-conflict-btn">Переключить на T — Сроки<\/button>/)
+
+  const withoutHandler = renderField('поменяй только срок', 'evaluate', undefined)
+  assert.match(withoutHandler, /class="trainer-context-conflict" role="status"/)
+  assert.doesNotMatch(withoutHandler, /trainer-context-conflict-btn/)
+
+  assert.doesNotMatch(renderField('как оценить выполнение в срок?', 'evaluate', () => {}), /trainer-context-conflict/)
+  assert.doesNotMatch(renderField('поменяй только срок', null, () => {}), /trainer-context-conflict/)
+
+  const modeConflictHtml = renderField('Составь план исследования и поменяй только срок', 'evaluate', () => {})
+  assert.match(modeConflictHtml, /План исследования/)
+  assert.doesNotMatch(modeConflictHtml, /Переключить на T — Сроки/)
+})
+
+test('TrainerPanel: передаёт onSwitchField в Trainer через actions.setActiveField', async () => {
+  const source = await readFile(new URL('../src/workspace/TrainerPanel.tsx', import.meta.url), 'utf8')
+  assert.match(source, /onSwitchField=\{field => actions\.setActiveField\(trainerMode, field\)\}/)
 })

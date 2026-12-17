@@ -2901,7 +2901,7 @@ async def test_output_guard_dict_key_url_and_nonce_state_leak_in_reply_and_patch
                 telemetry=tel_nonce,
             )
         assert exc_nonce.value.status_code == 502
-        assert exc_nonce.value.code == "LLM_INVALID_JSON"
+        assert exc_nonce.value.code == "OUTPUT_SECURITY_VIOLATION"
         assert exc_nonce.value.details == {
             "reason": "output_security_violation",
             "violations": ["OUTPUT_SECURITY_VIOLATION"],
@@ -2998,7 +2998,7 @@ async def test_output_guard_dict_key_url_and_nonce_state_leak_in_reply_and_patch
                 telemetry=tel_state,
             )
         assert exc_state.value.status_code == 502
-        assert exc_state.value.code == "LLM_INVALID_JSON"
+        assert exc_state.value.code == "OUTPUT_SECURITY_VIOLATION"
         assert exc_state.value.details == {
             "reason": "output_security_violation",
             "violations": ["OUTPUT_SECURITY_VIOLATION"],

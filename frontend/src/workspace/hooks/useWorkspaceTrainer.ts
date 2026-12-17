@@ -159,6 +159,36 @@ interface FailedSendParams {
   mode: TrainerMode
 }
 
+/** Сбрасывает id первого диалога только при детерминированной 4xx-ошибке (не 409/429/504/таймауте). */
+export function shouldResetFailedFirstDialog(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 409 &&
+    error.status !== 429
+  )
+}
+
+/** Проверяет, вызвана ли ошибка отменой запроса (AbortError). */
+export function isAbortError(error: unknown): boolean {
+  return (
+    (typeof DOMException !== 'undefined' && error instanceof DOMException && error.name === 'AbortError') ||
+    (error instanceof Error && error.name === 'AbortError')
+  )
+}
+
+/** Удаляет диалог из кэша, чтобы при повторном открытии подтянулась актуальная история сервера. */
+export function evictDialogFromCache(
+  cache: Record<string, Dialog>,
+  dialogId: string,
+): Record<string, Dialog> {
+  if (!(dialogId in cache)) return cache
+  const next = { ...cache }
+  delete next[dialogId]
+  return next
+}
+
 /** Проверяет, доступна ли кнопка повтора отправки сообщения ИИ-тренеру. */
 export function canTriggerTrainerRetry(
   pendingDialog: string | undefined,
@@ -424,14 +454,20 @@ export function useWorkspaceTrainer(params: {
   const selectDialog = useCallback(
     (id?: string) => {
       if (sendLock.current) {
+        const abortedDialogId = sendingDialogRef.current
         sendSeqRef.current += 1
         sendingDialogRef.current = undefined
         sendAbortRef.current?.abort()
         sendAbortRef.current = null
         sendLock.current = false
         setPendingDialog(undefined)
+        if (abortedDialogId) {
+          invalidateDialog(abortedDialogId)
+          setDialogCache(current => evictDialogFromCache(current, abortedDialogId))
+        }
       }
       pendingNewDialogIdRef.current.delete(dialogScope)
+      pendingClientMessageIdRef.current.clear()
       lastFailedDraftRef.current = ''
       lastFailedSendRef.current = null
       setLastFailedSend(null)
@@ -451,7 +487,7 @@ export function useWorkspaceTrainer(params: {
         )
       }
     },
-    [closeHistoryOverlay, dialogScope, trainerChatRef],
+    [closeHistoryOverlay, dialogScope, invalidateDialog, trainerChatRef],
   )
 
   const send = useCallback(
@@ -588,7 +624,15 @@ export function useWorkspaceTrainer(params: {
             },
           }),
         )
-        if (controller.signal.aborted || seq !== sendSeqRef.current) return
+        if (controller.signal.aborted || seq !== sendSeqRef.current) {
+          if (controller.signal.aborted) {
+            invalidateDialog(targetDialogId)
+            if (mountedRef.current) {
+              setDialogCache(current => evictDialogFromCache(current, targetDialogId))
+            }
+          }
+          return
+        }
         invalidateDialog(targetDialogId)
         const matchingTurn = (detail.turns ?? []).find(turn => turn.user_message.client_message_id === clientMessageId)
         if (!matchingTurn) {
@@ -665,7 +709,14 @@ export function useWorkspaceTrainer(params: {
           )
         }
       } catch (error) {
-        if (controller.signal.aborted || seq !== sendSeqRef.current) return
+        if (controller.signal.aborted || isAbortError(error)) {
+          invalidateDialog(targetDialogId)
+          if (mountedRef.current) {
+            setDialogCache(current => evictDialogFromCache(current, targetDialogId))
+          }
+          return
+        }
+        if (seq !== sendSeqRef.current) return
         if (!override) lastFailedDraftRef.current = content
         const failedParams: FailedSendParams = {
           text,
@@ -677,7 +728,7 @@ export function useWorkspaceTrainer(params: {
         }
         lastFailedSendRef.current = failedParams
         setLastFailedSend(failedParams)
-        if (isFirst && error instanceof ApiError && error.status >= 400 && error.status < 600) {
+        if (isFirst && shouldResetFailedFirstDialog(error)) {
           resetFailedFirst = true
         }
         setSendError({
