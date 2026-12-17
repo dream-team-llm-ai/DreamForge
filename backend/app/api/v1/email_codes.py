@@ -1,10 +1,12 @@
 """Маршруты доставки и подтверждения одноразовых кодов аккаунта."""
 
+from typing import Any
+
 from fastapi import APIRouter, BackgroundTasks, Request, status
 
 from app.api.deps import LocksDep, RateLimiterDep, SessionFactoryDep, SettingsDep
 from app.config import Settings
-from app.core.errors import COMMON_ERROR_RESPONSES, AppError
+from app.core.errors import COMMON_ERROR_RESPONSES, AppError, ErrorResponse
 from app.core.rate_limit import extract_client_ip
 from app.core.security import CurrentUserDep
 from app.schemas.auth import (
@@ -24,7 +26,12 @@ from app.services.email_codes import (
     send_code,
 )
 
-router = APIRouter(prefix="/api/v1/auth", tags=["auth"], responses=COMMON_ERROR_RESPONSES)
+_EMAIL_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    **COMMON_ERROR_RESPONSES,
+    503: {"model": ErrorResponse, "description": "Сервис отправки email-кодов недоступен"},
+}
+
+router = APIRouter(prefix="/api/v1/auth", tags=["auth"], responses=_EMAIL_ERROR_RESPONSES)
 
 
 def _send_profile_code(

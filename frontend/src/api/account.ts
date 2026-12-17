@@ -4,8 +4,11 @@ import type { AuthTokenResponse, LoginRequest, RegisterRequest, UserOut } from '
 export type Profile = UserOut
 
 async function updateSession(path: string, method: 'PATCH' | 'POST', body: object) {
+  const tokenBefore = getAccessToken()
   const session = await apiRequest<AuthTokenResponse>(path, { method, body })
-  setAccessToken(session.access_token)
+  if (getAccessToken() === tokenBefore) {
+    setAccessToken(session.access_token)
+  }
   return session
 }
 
@@ -40,6 +43,19 @@ export const accountApi = {
   /** Загружает профиль текущего авторизованного пользователя. */
   me(signal?: AbortSignal): Promise<Profile> {
     return apiRequest<Profile>('/auth/me', { signal })
+  },
+
+  /** Завершает серверную сессию (best-effort) и сбрасывает локальный JWT-токен. */
+  async logout(): Promise<void> {
+    const request = getAccessToken()
+      ? apiRequest<void>('/auth/logout', { method: 'POST' })
+      : Promise.resolve()
+    clearAccessToken()
+    try {
+      await request
+    } catch {
+      // Локальный выход должен завершиться даже при сетевой ошибке или истёкшем токене.
+    }
   },
 
   /** Сбрасывает локальную JWT-сессию. */

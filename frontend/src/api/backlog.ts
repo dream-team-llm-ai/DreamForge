@@ -359,9 +359,12 @@ export const backlogApi = {
     })
   },
 
-  /** Удаляет задачу из бэклога. */
-  remove(projectId: string, itemId: string): Promise<void> {
-    return apiRequest<void>(`/projects/${projectId}/backlog/${itemId}`, {
+  /** Удаляет задачу из бэклога с опциональной оптимистичной проверкой версии. */
+  remove(projectId: string, itemId: string, expectedVersion?: number): Promise<void> {
+    const qs = expectedVersion !== undefined
+      ? `?${new URLSearchParams({ expected_version: String(expectedVersion) })}`
+      : ''
+    return apiRequest<void>(`/projects/${projectId}/backlog/${itemId}${qs}`, {
       method: 'DELETE',
     })
   },

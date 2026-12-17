@@ -23,6 +23,24 @@ export type WorkspaceSearchBoxProps = {
   fetchHits?: (projectId: string, query: string, signal: AbortSignal) => Promise<ServerSearchHit[]>
 }
 
+export interface ServerSearchState {
+  projectId: string
+  query: string
+  items: ServerSearchHit[]
+}
+
+/** Возвращает серверные результаты поиска только если они относятся к текущему проекту и запросу. */
+export function selectCurrentServerHits(
+  state: ServerSearchState,
+  projectId: string,
+  trimmedQuery: string,
+): ServerSearchHit[] {
+  if (trimmedQuery.length < 2 || state.projectId !== projectId || state.query !== trimmedQuery) {
+    return []
+  }
+  return state.items
+}
+
 function defaultFetchHits(
   projectId: string,
   query: string,
@@ -61,12 +79,17 @@ export function WorkspaceSearchBox({
   const rootRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const requestIdRef = useRef(0)
   const listboxId = useId()
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [activeIndex, setActiveIndex] = useState(-1)
-  const [serverHits, setServerHits] = useState<ServerSearchHit[]>([])
+  const [serverResult, setServerResult] = useState<ServerSearchState>({
+    projectId,
+    query: '',
+    items: [],
+  })
   const [loading, setLoading] = useState(false)
   const [searchError, setSearchError] = useState(false)
 
@@ -83,9 +106,11 @@ export function WorkspaceSearchBox({
     [trimmedQuery, materials, backlog, sprints, teamReviews],
   )
 
+  const activeServerHits = selectCurrentServerHits(serverResult, projectId, trimmedQuery)
+
   const groups = useMemo(
-    () => mergeAndGroupSearchOptions(localOptions, trimmedQuery.length >= 2 ? serverHits : []),
-    [localOptions, serverHits, trimmedQuery.length],
+    () => mergeAndGroupSearchOptions(localOptions, activeServerHits),
+    [localOptions, activeServerHits],
   )
 
   const flatOptions = useMemo(() => groups.flatMap(group => group.items), [groups])
@@ -98,30 +123,33 @@ export function WorkspaceSearchBox({
   }, [trimmedQuery, flatOptions.length])
 
   useEffect(() => {
+    const requestId = ++requestIdRef.current
     if (!open || trimmedQuery.length < 2) {
-      setServerHits([])
+      setServerResult({ projectId, query: trimmedQuery, items: [] })
       setLoading(false)
       setSearchError(false)
       return
     }
     const controller = new AbortController()
+    setServerResult({ projectId, query: trimmedQuery, items: [] })
     setLoading(true)
     setSearchError(false)
     const timer = window.setTimeout(() => {
       void fetchHits(projectId, trimmedQuery, controller.signal)
         .then(items => {
-          if (controller.signal.aborted) return
-          setServerHits(items)
+          if (controller.signal.aborted || requestIdRef.current !== requestId) return
+          setServerResult({ projectId, query: trimmedQuery, items })
           setLoading(false)
         })
         .catch(() => {
-          if (controller.signal.aborted) return
-          setServerHits([])
+          if (controller.signal.aborted || requestIdRef.current !== requestId) return
+          setServerResult({ projectId, query: trimmedQuery, items: [] })
           setLoading(false)
           setSearchError(true)
         })
     }, 180)
     return () => {
+      requestIdRef.current += 1
       window.clearTimeout(timer)
       controller.abort()
     }
@@ -275,7 +303,7 @@ export function WorkspaceSearchBox({
               aria-label="Очистить поиск"
               onClick={() => {
                 setQuery('')
-                setServerHits([])
+                setServerResult({ projectId, query: '', items: [] })
                 setOpen(true)
                 inputRef.current?.focus()
               }}
