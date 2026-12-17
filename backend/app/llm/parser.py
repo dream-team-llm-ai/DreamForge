@@ -928,7 +928,16 @@ def _validate_domain_draft(
         backlog_patch.duplicate_warnings = find_duplicate_title_warnings(
             backlog_patch.items, existing_items
         )
-        draft.patch = backlog_patch.model_dump(mode="json")
+        dumped_patch = backlog_patch.model_dump(mode="json")
+        dumped_patch["items"] = [
+            (
+                {**item.model_dump(mode="json", exclude_unset=True), "id": item.id}
+                if item.id is not None
+                else item.model_dump(mode="json")
+            )
+            for item in backlog_patch.items
+        ]
+        draft.patch = dumped_patch
         return
 
     if expected_kind == "sprint":
@@ -1190,6 +1199,9 @@ def _validate_draft(
     draft: DraftPayload,
     requested_mode: TrainerMode,
     current_artifact_data: dict[str, Any],
+    *,
+    active_field: str | None = None,
+    expected_target_id: str | None = None,
 ) -> None:
     """Проверяет согласованность черновика с режимом, target_kind, схемой и diff-гардом."""
     if draft.artifact_type != requested_mode:
@@ -1227,6 +1239,25 @@ def _validate_draft(
         )
 
     if expected_kind != "artifact":
+        norm_expected_target_id = (
+            expected_target_id.strip()
+            if isinstance(expected_target_id, str) and expected_target_id.strip()
+            else None
+        )
+        if (
+            expected_kind in {"sprint", "team_review"}
+            and norm_expected_target_id is not None
+            and draft.target_id != norm_expected_target_id
+        ):
+            raise AppError(
+                code="LLM_INVALID_JSON",
+                message="Поле target_id в черновике не совпадает с целевым объектом хода",
+                status_code=502,
+                details={
+                    "reason": "target_id_mismatch",
+                    "violations": ["TARGET_ID_MISMATCH"],
+                },
+            )
         _validate_domain_draft(
             draft,
             expected_kind,
@@ -1235,6 +1266,26 @@ def _validate_draft(
         return
 
     artifact_module = cast(ArtifactModule, draft.artifact_type)
+    norm_active_field = (
+        active_field.strip() if isinstance(active_field, str) and active_field.strip() else None
+    )
+    if (
+        artifact_module == "smarter"
+        and norm_active_field is not None
+        and (draft.scope != "field" or draft.target_field != norm_active_field)
+    ):
+        raise AppError(
+            code="LLM_INVALID_JSON",
+            message=(
+                "Для выбранного поля SMARTER черновик должен использовать scope='field' "
+                "и совпадающий target_field"
+            ),
+            status_code=502,
+            details={
+                "reason": "active_field_scope_mismatch",
+                "violations": ["ACTIVE_FIELD_SCOPE_MISMATCH"],
+            },
+        )
     if artifact_module == "research_analysis":
         draft.patch = _normalize_research_analysis_patch(draft.patch)
     allowed_keys = ARTIFACT_TOP_LEVEL_KEYS[artifact_module]
@@ -1413,12 +1464,22 @@ def _validate_research_analysis_sources(
                 and old_findings_by_id[item_id] == _canonical_json(item)
             ):
                 continue
-            for raw_code in item.get("cited_source_ids") or ():
-                if not isinstance(raw_code, str):
-                    continue
-                norm = raw_code.strip().upper()
-                if norm:
-                    referenced_codes.add(norm)
+            item_codes = [
+                norm
+                for raw_code in (item.get("cited_source_ids") or ())
+                if isinstance(raw_code, str) and (norm := raw_code.strip().upper())
+            ]
+            if not item_codes:
+                raise AppError(
+                    code="SOURCE_NOT_IN_PROJECT",
+                    message=(
+                        "Новый или изменённый вывод анализа должен ссылаться "
+                        "на проведённый источник"
+                    ),
+                    status_code=400,
+                    details={"violations": ["MISSING_FINDING_SOURCE"]},
+                )
+            referenced_codes.update(item_codes)
 
     new_verdicts = draft.patch.get("hypothesis_verdicts")
     if isinstance(new_verdicts, list):
@@ -1564,9 +1625,14 @@ def parse_and_validate_envelope(
     turn_nonce: str = "",
     functions_state_ids: Iterable[str] = (),
     untrusted_urls: Iterable[str] = (),
+    active_field: str | None = None,
+    expected_target_id: str | None = None,
+    allowed_result_urls: Iterable[str] = (),
 ) -> AIEnvelope:
     """Разбирает сырой ответ LLM, валидирует конверт, источники, цитаты и черновик."""
-    allowed_urls = _extract_allowed_backlog_result_urls(requested_mode, current_artifact_data)
+    allowed_urls = _extract_allowed_backlog_result_urls(requested_mode, current_artifact_data) | {
+        norm_url for url in allowed_result_urls if (norm_url := _normalize_url_token(url))
+    }
     try:
         cleaned = _extract_json_candidate(
             raw_text,
@@ -1671,7 +1737,13 @@ def parse_and_validate_envelope(
     _validate_evidence_quotes(envelope, read_source_slices)
 
     if envelope.draft is not None:
-        _validate_draft(envelope.draft, requested_mode, current_artifact_data)
+        _validate_draft(
+            envelope.draft,
+            requested_mode,
+            current_artifact_data,
+            active_field=active_field,
+            expected_target_id=expected_target_id,
+        )
         if requested_mode == "research_analysis":
             _validate_research_analysis_sources(
                 envelope.draft,

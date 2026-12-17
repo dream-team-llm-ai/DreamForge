@@ -467,6 +467,78 @@ def _extract_confirmed_smarter(project_artifacts: list[Artifact]) -> dict[str, A
     return None
 
 
+def _extract_confirmed_research_analysis(
+    project_artifacts: list[Artifact],
+) -> dict[str, Any] | None:
+    """Возвращает компактный 0-PII снимок сохранённого анализа исследований без мутации ORM."""
+    for art in project_artifacts:
+        if art.module_type != "research_analysis":
+            continue
+        raw_ver: Any = art.current_version
+        if (
+            not isinstance(raw_ver, int)
+            or isinstance(raw_ver, bool)
+            or raw_ver <= 0
+            or art.status not in {"in_progress", "done"}
+        ):
+            return None
+        raw_data: Any = art.data_json
+        raw = raw_data if isinstance(raw_data, dict) else {}
+        raw_summary = raw.get("summary")
+        summary = raw_summary.strip()[:600] if isinstance(raw_summary, str) else ""
+
+        findings: list[dict[str, Any]] = []
+        raw_findings = raw.get("findings")
+        if isinstance(raw_findings, list):
+            for item in raw_findings[:8]:
+                if not isinstance(item, dict):
+                    continue
+                raw_text = item.get("text")
+                raw_id = item.get("id")
+                text = raw_text.strip()[:300] if isinstance(raw_text, str) else ""
+                item_id = raw_id.strip()[:64] if isinstance(raw_id, str) else ""
+                sources = [
+                    s.strip().upper()[:32]
+                    for s in (item.get("cited_source_ids") or [])
+                    if isinstance(s, str) and s.strip()
+                ][:10]
+                if text or sources:
+                    findings.append({"id": item_id, "text": text, "cited_source_ids": sources})
+
+        verdicts: list[dict[str, str]] = []
+        raw_verdicts = raw.get("hypothesis_verdicts")
+        if isinstance(raw_verdicts, list):
+            for item in raw_verdicts[:8]:
+                if not isinstance(item, dict):
+                    continue
+                raw_hyp = item.get("hypothesis")
+                raw_verdict = item.get("verdict")
+                raw_evidence = item.get("evidence")
+                hyp = raw_hyp.strip()[:200] if isinstance(raw_hyp, str) else ""
+                verdict = raw_verdict.strip()[:32] if isinstance(raw_verdict, str) else ""
+                evidence = raw_evidence.strip()[:200] if isinstance(raw_evidence, str) else ""
+                if hyp or verdict or evidence:
+                    verdicts.append({"hypothesis": hyp, "verdict": verdict, "evidence": evidence})
+
+        actions: list[str] = []
+        raw_actions = raw.get("next_actions")
+        if isinstance(raw_actions, list):
+            for item in raw_actions[:6]:
+                if isinstance(item, str) and item.strip():
+                    actions.append(item.strip()[:200])
+
+        if not (summary or findings or verdicts or actions):
+            return None
+        return {
+            "version": int(raw_ver),
+            "summary": summary,
+            "findings": findings,
+            "hypothesis_verdicts": verdicts,
+            "next_actions": actions,
+        }
+    return None
+
+
 async def _validate_project_materials(
     session: AsyncSession,
     project_id: str,
@@ -1412,6 +1484,7 @@ async def _execute_locked_turn(
                     snapshots,
                     exclude_mode=norm_mode,
                 )
+                is_canvas_full = norm_mode == "canvas" and norm_active_field is None
                 confirmed_ikr = (
                     _extract_confirmed_ikr(project_artifacts)
                     if norm_mode in {"research_plan", "smarter"}
@@ -1419,6 +1492,16 @@ async def _execute_locked_turn(
                 )
                 confirmed_smarter = (
                     _extract_confirmed_smarter(project_artifacts) if norm_mode == "canvas" else None
+                )
+                canvas_context = (
+                    {
+                        "ikr": _extract_confirmed_ikr(project_artifacts),
+                        "research_analysis": _extract_confirmed_research_analysis(
+                            project_artifacts
+                        ),
+                    }
+                    if is_canvas_full
+                    else None
                 )
                 (
                     resolved_target_id,
@@ -1526,6 +1609,23 @@ async def _execute_locked_turn(
                     if norm_mode == "smarter"
                     else None
                 )
+                raw_result_urls = list(
+                    (
+                        await session.scalars(
+                            select(BacklogItem.result_url).where(
+                                BacklogItem.project_id == project_id,
+                                BacklogItem.result_url.is_not(None),
+                            )
+                        )
+                    ).all()
+                )
+                allowed_result_urls = tuple(
+                    dict.fromkeys(
+                        cleaned
+                        for raw_url in raw_result_urls
+                        if isinstance(raw_url, str) and (cleaned := raw_url.strip())
+                    )
+                )
 
                 llm_request = LLMRequest(
                     project_id=project_id,
@@ -1541,12 +1641,14 @@ async def _execute_locked_turn(
                     related_artifacts_summary=related_artifacts_summary,
                     confirmed_ikr=confirmed_ikr,
                     confirmed_smarter=confirmed_smarter,
+                    canvas_context=canvas_context,
                     history=history,
                     project_title=project.title,
                     project_description=project.description,
                     onboarding=copy.deepcopy(project.onboarding_json),
                     smarter_consecutive_turns=smarter_turns,
                     style=payload.style,
+                    allowed_result_urls=allowed_result_urls,
                 )
     except asyncio.CancelledError:
         await _abort_turn(
@@ -1813,6 +1915,40 @@ async def _execute_locked_turn(
 
             draft_row: AiDraft | None = None
             if envelope.draft is not None and draft_id is not None:
+                draft_base_revisions = copy.deepcopy(base_revisions)
+                if norm_mode == "research_analysis":
+                    material_codes = sorted(
+                        {
+                            code.strip().upper()
+                            for code in (
+                                set(turn_result.read_source_codes) | set(envelope.cited_source_ids)
+                            )
+                            if code and code.strip()
+                        }
+                    )
+                    if material_codes:
+                        mat_rows = list(
+                            (
+                                await session.scalars(
+                                    select(Material).where(
+                                        Material.project_id == project_id,
+                                        Material.code.in_(material_codes),
+                                    )
+                                )
+                            ).all()
+                        )
+                        mat_by_code = {row.code.strip().upper(): row for row in mat_rows}
+                        draft_base_revisions["materials"] = {
+                            code: (
+                                {
+                                    "status": mat_by_code[code].status,
+                                    "updated_at": mat_by_code[code].updated_at.isoformat(),
+                                }
+                                if code in mat_by_code
+                                else {"status": "missing", "updated_at": None}
+                            )
+                            for code in material_codes
+                        }
                 draft_row = AiDraft(
                     id=draft_id,
                     project_id=project_id,
@@ -1833,7 +1969,7 @@ async def _execute_locked_turn(
                     target_field=envelope.draft.target_field,
                     target_label=envelope.draft.target_label,
                     summary=envelope.draft.summary,
-                    base_revisions_json=copy.deepcopy(base_revisions),
+                    base_revisions_json=draft_base_revisions,
                     patch_json=copy.deepcopy(envelope.draft.patch),
                     cited_source_ids_json=list(envelope.cited_source_ids),
                     status="pending",

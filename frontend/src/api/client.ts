@@ -3,6 +3,7 @@ import type { ErrorCode, ErrorResponse, JsonObject } from './types'
 export const API_BASE = '/api/v1'
 export const API_TIMEOUT_MS = 90_000
 export const TOKEN_STORAGE_KEY = 'dreamforge.auth.token.v1'
+export const PENDING_INVITE_ROUTE_KEY = 'df_pending_invite_route'
 
 let cachedToken: string | null | undefined
 let unauthorizedHandler: ((failedToken: string | null) => void) | null = null
@@ -38,12 +39,62 @@ function writeTokenToStorage(token: string | null): void {
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('storage', (event: StorageEvent) => {
-    if (event.key === TOKEN_STORAGE_KEY) {
-      cachedToken = event.newValue && event.newValue.trim() ? event.newValue : null
-    } else if (event.key === null) {
-      cachedToken = null
+    if (event.key === TOKEN_STORAGE_KEY || event.key === null) {
+      cachedToken = readTokenFromStorage()
     }
   })
+}
+
+/** Читает актуальный JWT-токен из localStorage, обновляет кэш памяти и не модифицирует хранилище. */
+export function readStoredAccessToken(): string | null {
+  cachedToken = readTokenFromStorage()
+  return cachedToken
+}
+
+function isPendingInviteRoute(path: string): boolean {
+  const hashIndex = path.indexOf('#')
+  if (hashIndex <= 0) return false
+  const pathname = path.slice(0, hashIndex).replace(/\/+$/, '') || '/'
+  const fragment = path.slice(hashIndex + 1)
+  return pathname === '/invite' && fragment.length > 0 && fragment !== 'login' && fragment !== 'register'
+}
+
+/** Сохраняет маршрут приглашения с fragment в sessionStorage на время входа/регистрации. */
+export function savePendingInviteRoute(path: string): void {
+  if (!isPendingInviteRoute(path)) return
+  try {
+    if (typeof sessionStorage !== 'undefined' && typeof sessionStorage.setItem === 'function') {
+      sessionStorage.setItem(PENDING_INVITE_ROUTE_KEY, path)
+    }
+  } catch {
+    // Игнорируем ограничения доступа к sessionStorage в приватных/SSR-средах.
+  }
+}
+
+/** Читает сохранённый маршрут приглашения из sessionStorage без его удаления. */
+export function readPendingInviteRoute(): string | null {
+  try {
+    if (typeof sessionStorage === 'undefined' || typeof sessionStorage.getItem !== 'function') {
+      return null
+    }
+    const value = sessionStorage.getItem(PENDING_INVITE_ROUTE_KEY)
+    return value && isPendingInviteRoute(value) ? value : null
+  } catch {
+    return null
+  }
+}
+
+/** Возвращает сохранённый маршрут приглашения и сразу очищает ключ в sessionStorage. */
+export function consumePendingInviteRoute(): string | null {
+  const value = readPendingInviteRoute()
+  try {
+    if (typeof sessionStorage !== 'undefined' && typeof sessionStorage.removeItem === 'function') {
+      sessionStorage.removeItem(PENDING_INVITE_ROUTE_KEY)
+    }
+  } catch {
+    // Игнорируем ограничения доступа к sessionStorage в приватных/SSR-средах.
+  }
+  return value
 }
 
 /** Возвращает текущий JWT-токен из кэша памяти или localStorage. */

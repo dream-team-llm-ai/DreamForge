@@ -253,11 +253,13 @@ export function TrainerPanel() {
               className="text-button"
               disabled={!canTriggerTrainerRetry(pendingDialog, draft, state.canRetrySend)}
               onClick={() => {
-                if (draft.trim()) {
-                  void actions.send(draft)
+                if (state.canRetrySend) {
+                  void actions.retryLastSend()
                   return
                 }
-                void actions.retryLastSend()
+                if (draft.trim()) {
+                  void actions.send(draft)
+                }
               }}
             >
               {trainerMode === 'research_analysis' ? 'Повторить анализ' : 'Повторить'}

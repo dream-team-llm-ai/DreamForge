@@ -22,7 +22,12 @@ from app.schemas.backlog import (
     BacklogStatus,
     compute_backlog_cycle_time,
 )
-from app.schemas.sprint import SprintItemCapacityInput, TeamAvailability, compute_sprint_capacity
+from app.schemas.sprint import (
+    CapacityUnit,
+    SprintItemCapacityInput,
+    TeamAvailability,
+    compute_sprint_capacity,
+)
 from app.services.membership import get_accessible_project, is_project_member
 from app.storage.database import begin_immediate
 from app.storage.models import Artifact, BacklogItem, Sprint, SprintItem, utc_now
@@ -114,14 +119,46 @@ async def _has_completed_sprint(session: AsyncSession, item_id: str) -> bool:
     return completed_sprint_id is not None
 
 
-async def _ensure_sprint_capacity_for_estimate(
+async def ensure_sprint_constraints_for_backlog_updates(
     session: AsyncSession,
-    item: BacklogItem,
-    new_estimate_hours: float | None,
+    updated_items: Sequence[tuple[BacklogItem, float | None, int | None]],
 ) -> None:
-    """Проверяет ёмкость связанных draft/active спринтов при увеличении estimate_hours."""
-    if new_estimate_hours is None or float(new_estimate_hours) <= (item.estimate_hours or 0.0):
+    """Проверяет запрет правки оценок в completed-спринте и ёмкость активных/плановых спринтов."""
+    changed_updates = [
+        (item, next_hours, next_sp)
+        for item, next_hours, next_sp in updated_items
+        if next_hours != item.estimate_hours or next_sp != item.story_points
+    ]
+    if not changed_updates:
         return
+
+    changed_ids = [item.id for item, _h, _sp in changed_updates]
+    completed_item_id = await session.scalar(
+        select(SprintItem.backlog_item_id)
+        .join(Sprint, Sprint.id == SprintItem.sprint_id)
+        .where(
+            SprintItem.backlog_item_id.in_(changed_ids),
+            Sprint.status == "completed",
+        )
+        .limit(1)
+    )
+    if completed_item_id is not None:
+        raise AppError(
+            code="SPRINT_COMPLETED",
+            message="Нельзя изменить оценку задачи из завершённого спринта",
+            status_code=409,
+            details={"item_id": completed_item_id},
+        )
+
+    override_by_id: dict[str, tuple[float | None, int | None]] = {
+        item.id: (next_hours, next_sp) for item, next_hours, next_sp in updated_items
+    }
+    changed_hours_ids = {
+        item.id for item, next_hours, _sp in changed_updates if next_hours != item.estimate_hours
+    }
+    changed_sp_ids = {
+        item.id for item, _h, next_sp in changed_updates if next_sp != item.story_points
+    }
 
     sprints = list(
         (
@@ -129,38 +166,50 @@ async def _ensure_sprint_capacity_for_estimate(
                 select(Sprint)
                 .join(SprintItem, SprintItem.sprint_id == Sprint.id)
                 .where(
-                    SprintItem.backlog_item_id == item.id,
+                    SprintItem.backlog_item_id.in_(changed_ids),
                     Sprint.status.in_(("active", "draft", "planned")),
-                    Sprint.capacity_unit == "hours",
-                    Sprint.capacity_limit > 0.0,
                 )
+                .distinct()
+                .order_by(Sprint.number.asc(), Sprint.id.asc())
             )
         ).all()
     )
     if not sprints:
         return
 
-    for sprint in sprints:
-        sprint_items = list(
-            (
-                await session.scalars(
-                    select(BacklogItem)
-                    .join(SprintItem, SprintItem.backlog_item_id == BacklogItem.id)
-                    .where(SprintItem.sprint_id == sprint.id)
-                )
-            ).all()
+    sprint_ids = [sprint.id for sprint in sprints]
+    rows = (
+        await session.execute(
+            select(SprintItem.sprint_id, BacklogItem)
+            .join(BacklogItem, BacklogItem.id == SprintItem.backlog_item_id)
+            .where(SprintItem.sprint_id.in_(sprint_ids))
         )
+    ).all()
+    items_by_sprint: dict[str, list[BacklogItem]] = {}
+    for sprint_id, row in rows:
+        items_by_sprint.setdefault(sprint_id, []).append(row)
+
+    for sprint in sprints:
+        sprint_items = items_by_sprint.get(sprint.id, [])
+        unit = cast(CapacityUnit, sprint.capacity_unit)
+        relevant_ids = changed_hours_ids if unit == "hours" else changed_sp_ids
+        if not any(row.id in relevant_ids for row in sprint_items):
+            continue
         summary = compute_sprint_capacity(
-            capacity_unit="hours",
+            capacity_unit=unit,
             capacity_limit=sprint.capacity_limit,
             team_availability=TeamAvailability.model_validate(sprint.team_availability_json or {}),
             items=[
                 SprintItemCapacityInput(
                     id=row.id,
                     estimate_hours=(
-                        new_estimate_hours if row.id == item.id else row.estimate_hours
+                        override_by_id[row.id][0]
+                        if row.id in override_by_id
+                        else row.estimate_hours
                     ),
-                    story_points=row.story_points,
+                    story_points=(
+                        override_by_id[row.id][1] if row.id in override_by_id else row.story_points
+                    ),
                 )
                 for row in sprint_items
             ],
@@ -417,15 +466,15 @@ async def update_backlog_item(
             item.executor = payload.executor
         if "executor_reason" in fields and payload.executor_reason is not None:
             item.executor_reason = payload.executor_reason
-        if "estimate_hours" in fields and payload.estimate_hours != item.estimate_hours:
-            if await _has_completed_sprint(session, item.id):
-                raise AppError(
-                    code="SPRINT_COMPLETED",
-                    message="Нельзя изменить оценку задачи из завершённого спринта",
-                    status_code=409,
-                    details={"item_id": item.id},
-                )
-            await _ensure_sprint_capacity_for_estimate(session, item, payload.estimate_hours)
+        next_estimate_hours = (
+            payload.estimate_hours if "estimate_hours" in fields else item.estimate_hours
+        )
+        next_story_points = payload.story_points if "story_points" in fields else item.story_points
+        await ensure_sprint_constraints_for_backlog_updates(
+            session,
+            [(item, next_estimate_hours, next_story_points)],
+        )
+        if "estimate_hours" in fields:
             item.estimate_hours = payload.estimate_hours
         if "story_points" in fields:
             item.story_points = payload.story_points

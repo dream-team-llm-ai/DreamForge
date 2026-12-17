@@ -1,5 +1,18 @@
 import { useEffect, useState } from 'react'
+import {
+  PENDING_INVITE_ROUTE_KEY,
+  consumePendingInviteRoute,
+  readPendingInviteRoute,
+  savePendingInviteRoute,
+} from './api/client'
 import type { LegalDocument } from './Legal'
+
+export {
+  PENDING_INVITE_ROUTE_KEY,
+  consumePendingInviteRoute,
+  readPendingInviteRoute,
+  savePendingInviteRoute,
+}
 
 export type Route =
   | { name: 'login' }
@@ -19,7 +32,24 @@ export type Route =
   | { name: 'unknown'; path: string }
 
 type Listener = () => void
+type PopstateFlushHandler = () => Promise<void> | void
 const listeners = new Set<Listener>()
+const popstateFlushHandlers = new Set<PopstateFlushHandler>()
+let navigationEpoch = 0
+
+/** Регистрирует обработчик сброса отложенных правок при переходе по истории браузера (popstate). */
+export function registerPopstateFlush(handler: PopstateFlushHandler): () => void {
+  popstateFlushHandlers.add(handler)
+  return () => {
+    popstateFlushHandlers.delete(handler)
+  }
+}
+
+/** Выполняет все зарегистрированные сбросы перед применением маршрута popstate. */
+export async function flushBeforePopstate(): Promise<void> {
+  if (popstateFlushHandlers.size === 0) return
+  await Promise.allSettled([...popstateFlushHandlers].map(handler => Promise.resolve().then(handler)))
+}
 
 function normalizePath(pathname: string): string {
   if (!pathname || pathname === '/') return '/'
@@ -104,6 +134,7 @@ export function routePath(route: Exclude<Route, { name: 'unknown' }>): string {
 }
 
 export function navigate(path: string, options?: { replace?: boolean }): void {
+  navigationEpoch += 1
   const current = window.location.pathname + window.location.search + window.location.hash
   if (current !== path) {
     if (options?.replace) window.history.replaceState(null, '', path)
@@ -116,13 +147,26 @@ export function useRoute(): [Route, typeof navigate] {
   const [route, setRoute] = useState<Route>(() => parseRoute())
 
   useEffect(() => {
-    const sync = () => setRoute(parseRoute())
+    const sync = () => {
+      navigationEpoch += 1
+      setRoute(parseRoute())
+    }
+    const onPopstate = () => {
+      if (popstateFlushHandlers.size === 0) {
+        sync()
+        return
+      }
+      const epoch = ++navigationEpoch
+      void flushBeforePopstate().finally(() => {
+        if (navigationEpoch === epoch) setRoute(parseRoute())
+      })
+    }
     listeners.add(sync)
-    window.addEventListener('popstate', sync)
+    window.addEventListener('popstate', onPopstate)
     window.addEventListener('hashchange', sync)
     return () => {
       listeners.delete(sync)
-      window.removeEventListener('popstate', sync)
+      window.removeEventListener('popstate', onPopstate)
       window.removeEventListener('hashchange', sync)
     }
   }, [])

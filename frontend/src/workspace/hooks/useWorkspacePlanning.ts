@@ -8,6 +8,7 @@ import type {
   BacklogListResponse,
   ProjectMemberOut,
   SprintDetailOut,
+  TeamAvailability,
   TeamReviewOut,
 } from '../../api/types'
 import type { SprintsSubtab } from '../Sprints'
@@ -60,6 +61,18 @@ function mergeSprintConflict(
   return merged
 }
 
+/** Отфильтровывает из доступности команды ушедших участников, отсутствующих в актуальном списке. */
+export function filterTeamAvailabilityMembers(
+  availability: TeamAvailability,
+  members: readonly Pick<ProjectMemberOut, 'user_id'>[],
+): TeamAvailability {
+  const activeMemberIds = new Set(members.map(member => member.user_id))
+  return {
+    ...availability,
+    members: availability.members.filter(entry => activeMemberIds.has(entry.user_id)),
+  }
+}
+
 function hasActiveFilters(filters: BacklogFilters): boolean {
   return Boolean(
     filters.search.trim() || filters.item_type || filters.priority || filters.status || filters.executor,
@@ -74,6 +87,27 @@ function toBacklogListOptions(filters: BacklogFilters): BacklogListOptions {
     status: filters.status || undefined,
     executor: filters.executor || undefined,
   }
+}
+
+/** Отменяет debounce-таймеры встреч и досылает несохранённые правки при размонтировании без setState. */
+export function flushPendingReviewsOnUnmount(params: {
+  timers: Map<string, number>
+  pending: ReadonlyMap<string, TeamReviewOut>
+  inFlight: ReadonlyMap<TeamReviewOut, Promise<TeamReviewOut>>
+  markUnmounted: () => void
+  persist: (review: TeamReviewOut) => Promise<TeamReviewOut>
+}): number {
+  params.markUnmounted()
+  for (const timer of params.timers.values()) window.clearTimeout(timer)
+  params.timers.clear()
+  let flushed = 0
+  for (const review of params.pending.values()) {
+    if (!params.inFlight.has(review)) {
+      flushed += 1
+      void params.persist(review).catch(() => undefined)
+    }
+  }
+  return flushed
 }
 
 function mergeReviewList(
@@ -282,6 +316,8 @@ export function useWorkspacePlanning(params: {
 
   // --- Участники (5–7 чел.) ---
   const [members, setMembers] = useState<ProjectMemberOut[]>(initialData.members)
+  const membersRef = useRef(members)
+  membersRef.current = members
 
   const addMember = useCallback(
     async (email: string) => {
@@ -342,6 +378,7 @@ export function useWorkspacePlanning(params: {
 
       for (const candidate of next) {
         const prev = confirmedById.get(sprintCreatedIds.current.get(candidate.id) ?? candidate.id)
+        const sanitizedAvailability = filterTeamAvailabilityMembers(candidate.team_availability, membersRef.current)
         if (!prev) {
           mutated = true
           const created = await sprintsApi.create(projectId, {
@@ -349,7 +386,7 @@ export function useWorkspacePlanning(params: {
             goal: candidate.goal,
             start_date: candidate.start_date,
             end_date: candidate.end_date,
-            team_availability: candidate.team_availability,
+            team_availability: sanitizedAvailability,
             capacity_unit: candidate.capacity_unit,
             capacity_limit: candidate.capacity_limit,
             implementation_plan: candidate.implementation_plan,
@@ -371,7 +408,7 @@ export function useWorkspacePlanning(params: {
             goal: candidate.goal,
             start_date: candidate.start_date,
             end_date: candidate.end_date,
-            team_availability: candidate.team_availability,
+            team_availability: sanitizedAvailability,
             capacity_unit: candidate.capacity_unit,
             capacity_limit: candidate.capacity_limit,
             implementation_plan: candidate.implementation_plan,
@@ -449,14 +486,20 @@ export function useWorkspacePlanning(params: {
       await sprintEditor.flush()
       try {
         await sprintEditor.serialize(async () => {
-          const updated = await sprintsApi.start(projectId, sprintId)
+          const currentVersion = sprintEditor.confirmed.current.find(sprint => sprint.id === sprintId)?.version
+          const updated = await sprintsApi.start(projectId, sprintId, currentVersion)
           sprintEditor.syncFromServer(
             sprintEditor.confirmed.current.map(sprint => (sprint.id === updated.id ? updated : sprint)),
           )
           onSaved()
         })
       } catch (error) {
-        if (error instanceof ApiError && error.code === 'ACTIVE_SPRINT_EXISTS') {
+        if (
+          error instanceof ApiError &&
+          (error.code === 'ACTIVE_SPRINT_EXISTS' ||
+            error.code === 'SPRINT_VERSION_CONFLICT' ||
+            error.code === 'VERSION_CONFLICT')
+        ) {
           void sprintEditor.reloadFromLatest()
         }
         throw error
@@ -468,13 +511,24 @@ export function useWorkspacePlanning(params: {
   const completeSprint = useCallback(
     async (sprintId: string) => {
       await sprintEditor.flush()
-      await sprintEditor.serialize(async () => {
-        const updated = await sprintsApi.complete(projectId, sprintId)
-        sprintEditor.syncFromServer(
-          sprintEditor.confirmed.current.map(sprint => (sprint.id === updated.id ? updated : sprint)),
-        )
-        onSaved()
-      })
+      try {
+        await sprintEditor.serialize(async () => {
+          const currentVersion = sprintEditor.confirmed.current.find(sprint => sprint.id === sprintId)?.version
+          const updated = await sprintsApi.complete(projectId, sprintId, currentVersion)
+          sprintEditor.syncFromServer(
+            sprintEditor.confirmed.current.map(sprint => (sprint.id === updated.id ? updated : sprint)),
+          )
+          onSaved()
+        })
+      } catch (error) {
+        if (
+          error instanceof ApiError &&
+          (error.code === 'SPRINT_VERSION_CONFLICT' || error.code === 'VERSION_CONFLICT')
+        ) {
+          void sprintEditor.reloadFromLatest()
+        }
+        throw error
+      }
     },
     [onSaved, projectId, sprintEditor],
   )
@@ -503,12 +557,29 @@ export function useWorkspacePlanning(params: {
   const reviewInFlightRef = useRef(new Map<TeamReviewOut, Promise<TeamReviewOut>>())
   const [reviewConflict, setReviewConflict] = useState<{ id: string; pending: TeamReviewOut } | null>(null)
   const [teamReviewsError, setTeamReviewsError] = useState<{ id: string; message: string } | null>(null)
+  const planningMountedRef = useRef(true)
+  const isPlanningMounted = useCallback(
+    () => Boolean(mountedRef.current && planningMountedRef.current),
+    [mountedRef],
+  )
+
+  const flushReviewsOnUnmountRef = useRef<() => void>(() => undefined)
+  flushReviewsOnUnmountRef.current = () => {
+    flushPendingReviewsOnUnmount({
+      timers: reviewTimersRef.current,
+      pending: reviewPendingEditsRef.current,
+      inFlight: reviewInFlightRef.current,
+      markUnmounted: () => {
+        planningMountedRef.current = false
+      },
+      persist: review => persistTrackedReview(review),
+    })
+  }
 
   useEffect(() => {
-    const timers = reviewTimersRef.current
+    planningMountedRef.current = true
     return () => {
-      for (const timer of timers.values()) window.clearTimeout(timer)
-      timers.clear()
+      flushReviewsOnUnmountRef.current()
     }
   }, [])
 
@@ -543,7 +614,7 @@ export function useWorkspacePlanning(params: {
           reviewsConfirmed.current = latestBase.some(review => review.id === saved.id)
             ? latestBase.map(review => (review.id === saved.id ? saved : review))
             : [saved, ...latestBase]
-          if (!mountedRef.current) return saved
+          if (!isPlanningMounted()) return saved
           setTeamReviews(reviewsConfirmed.current)
           setReviewEdits(current => {
             if (current[next.id] !== next) return current
@@ -557,7 +628,7 @@ export function useWorkspacePlanning(params: {
           return saved
         })
       } catch (error) {
-        if (mountedRef.current) {
+        if (isPlanningMounted()) {
           if (error instanceof ApiError && error.code === 'REVIEW_VERSION_CONFLICT') {
             setReviewConflict({ id: next.id, pending: next })
           }
@@ -566,7 +637,7 @@ export function useWorkspacePlanning(params: {
         throw error
       }
     },
-    [enqueue, mountedRef, onSaved, projectId, unmountAbortRef],
+    [enqueue, isPlanningMounted, onSaved, projectId, unmountAbortRef],
   )
 
   const persistTrackedReview = useCallback((next: TeamReviewOut, refreshConfirmed = false) => {

@@ -1,15 +1,27 @@
 """Сервисный слой членства в проекте (5–7 человек) и единой авторизации доступа."""
 
+import copy
+from collections import Counter
+from collections.abc import Sequence
 from typing import Literal, cast
 
-from sqlalchemy import case, delete, func, select, update
+from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.errors import AppError
 from app.schemas.membership import ProjectMemberAddRequest, ProjectMemberOut
 from app.storage.database import begin_immediate
-from app.storage.models import BacklogItem, Project, ProjectMember, ProjectWorkspace, User, utc_now
+from app.storage.models import (
+    BacklogItem,
+    Project,
+    ProjectMember,
+    ProjectWorkspace,
+    Sprint,
+    TeamReview,
+    User,
+    utc_now,
+)
 
 MAX_PROJECT_MEMBERS = 7
 
@@ -67,6 +79,35 @@ async def is_project_member(session: AsyncSession, project_id: str, user_id: str
         )
     )
     return member_id is not None
+
+
+def collect_new_member_references(
+    new_pairs: Sequence[tuple[str, str | None]],
+    old_pairs: Sequence[tuple[str, str | None]],
+) -> set[str]:
+    """Возвращает user_id новых назначений, не присутствовавших в прежних элементах."""
+    matched_old_indices: set[int] = set()
+    unmatched_new: list[tuple[str, str]] = []
+    for idx, (label, uid) in enumerate(new_pairs):
+        if uid is None:
+            continue
+        if idx < len(old_pairs) and old_pairs[idx][1] == uid:
+            matched_old_indices.add(idx)
+        else:
+            unmatched_new.append((label, uid))
+    remaining_old: Counter[tuple[str, str]] = Counter(
+        (label, uid)
+        for idx, (label, uid) in enumerate(old_pairs)
+        if idx not in matched_old_indices and uid is not None
+    )
+    candidates: set[str] = set()
+    for label, uid in unmatched_new:
+        key = (label, uid)
+        if remaining_old[key] > 0:
+            remaining_old[key] -= 1
+        else:
+            candidates.add(uid)
+    return candidates
 
 
 async def list_project_members(
@@ -200,3 +241,75 @@ async def remove_project_member(
         if affected_items > 0:
             project.backlog_version += 1
             project.updated_at = now
+
+        sprints = list(
+            (
+                await session.scalars(
+                    select(Sprint).where(
+                        Sprint.project_id == project_id,
+                        Sprint.status != "completed",
+                    )
+                )
+            ).all()
+        )
+        for sprint in sprints:
+            sprint_changed = False
+            avail = copy.deepcopy(sprint.team_availability_json or {})
+            raw_members = avail.get("members")
+            if isinstance(raw_members, list):
+                filtered_members = [
+                    entry
+                    for entry in raw_members
+                    if not (isinstance(entry, dict) and entry.get("user_id") == target_user_id)
+                ]
+                if len(filtered_members) != len(raw_members):
+                    avail["members"] = filtered_members
+                    sprint.team_availability_json = avail
+                    sprint_changed = True
+
+            plan = copy.deepcopy(sprint.implementation_plan_json or [])
+            if isinstance(plan, list):
+                plan_changed = False
+                for step in plan:
+                    if isinstance(step, dict) and step.get("assignee_user_id") == target_user_id:
+                        step["assignee_user_id"] = None
+                        plan_changed = True
+                if plan_changed:
+                    sprint.implementation_plan_json = plan
+                    sprint_changed = True
+
+            if sprint_changed:
+                sprint.version += 1
+                sprint.updated_at = now
+
+        reviews = list(
+            (
+                await session.scalars(
+                    select(TeamReview)
+                    .outerjoin(Sprint, Sprint.id == TeamReview.sprint_id)
+                    .where(
+                        TeamReview.project_id == project_id,
+                        or_(
+                            TeamReview.sprint_id.is_(None),
+                            Sprint.id.is_(None),
+                            Sprint.status != "completed",
+                        ),
+                    )
+                )
+            ).all()
+        )
+        for review in reviews:
+            data = copy.deepcopy(review.data_json or {})
+            items_obj = data.get("items")
+            improvements = items_obj.get("improvements") if isinstance(items_obj, dict) else None
+            if not isinstance(improvements, list):
+                continue
+            review_changed = False
+            for imp in improvements:
+                if isinstance(imp, dict) and imp.get("owner_user_id") == target_user_id:
+                    imp["owner_user_id"] = None
+                    review_changed = True
+            if review_changed:
+                review.data_json = data
+                review.version += 1
+                review.updated_at = now
