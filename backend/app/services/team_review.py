@@ -14,7 +14,7 @@ from app.schemas.team_review import (
     TeamReviewOut,
     TeamReviewUpdate,
 )
-from app.services.membership import get_accessible_project
+from app.services.membership import collect_new_member_references, get_accessible_project
 from app.storage.database import begin_immediate
 from app.storage.models import ProjectMember, Sprint, TeamReview, utc_now
 
@@ -62,15 +62,12 @@ async def _validate_sprint_belongs_to_project(
         )
 
 
-async def _validate_improvement_owners(
+async def _validate_improvement_owner_ids(
     session: AsyncSession,
     project_id: str,
-    items: TeamReviewItemsData,
+    owner_ids: set[str],
 ) -> None:
-    """Проверяет, что все непустые owner_user_id улучшений входят в состав участников проекта."""
-    owner_ids = {
-        item.owner_user_id for item in items.improvements if item.owner_user_id is not None
-    }
+    """Проверяет, что указанные owner_user_id улучшений входят в состав участников проекта."""
     if not owner_ids:
         return
     member_ids = set(
@@ -91,6 +88,18 @@ async def _validate_improvement_owners(
             status_code=422,
             details={"owner_user_ids": missing},
         )
+
+
+async def _validate_improvement_owners(
+    session: AsyncSession,
+    project_id: str,
+    items: TeamReviewItemsData,
+) -> None:
+    """Проверяет, что все непустые owner_user_id улучшений входят в состав участников проекта."""
+    owner_ids = {
+        item.owner_user_id for item in items.improvements if item.owner_user_id is not None
+    }
+    await _validate_improvement_owner_ids(session, project_id, owner_ids)
 
 
 async def _validate_improvement_verified_reviews(
@@ -254,16 +263,18 @@ async def update_team_review(
             if "summary" in fields and payload.summary is not None
             else (existing_summary if isinstance(existing_summary, str) else "")
         )
-        # Проверяем owner_user_id только при явной передаче items, чтобы ушедший участник
-        # не блокировал редактирование summary/review_date/sprint_id.
+        existing_items = TeamReviewItemsData.model_validate(existing_data.get("items") or {})
+        # Разрешаем неизменённые исторические ссылки, но отклоняем 422 любое новое назначение.
         if "items" in fields and payload.items is not None:
-            await _validate_improvement_owners(session, project_id, payload.items)
+            new_owner_ids = collect_new_member_references(
+                [(imp.action, imp.owner_user_id) for imp in payload.items.improvements],
+                [(imp.action, imp.owner_user_id) for imp in existing_items.improvements],
+            )
+            await _validate_improvement_owner_ids(session, project_id, new_owner_ids)
             await _validate_improvement_verified_reviews(session, project_id, payload.items)
             items_dict = payload.items.model_dump(mode="json")
         else:
-            items_dict = TeamReviewItemsData.model_validate(
-                existing_data.get("items") or {}
-            ).model_dump(mode="json")
+            items_dict = existing_items.model_dump(mode="json")
 
         review.data_json = {"summary": summary, "items": items_dict}
         review.version += 1

@@ -3,10 +3,25 @@ import type { AuthTokenResponse, LoginRequest, RegisterRequest, UserOut } from '
 
 export type Profile = UserOut
 
-async function updateSession(path: string, method: 'PATCH' | 'POST', body: object) {
+export interface AccountSessionCheck {
+  expectedUserId?: string
+  expectedToken?: string | null
+}
+
+async function updateSession(
+  path: string,
+  method: 'PATCH' | 'POST',
+  body: object,
+  check?: AccountSessionCheck,
+) {
   const tokenBefore = getAccessToken()
   const session = await apiRequest<AuthTokenResponse>(path, { method, body })
-  if (getAccessToken() === tokenBefore) {
+  const expectedToken = check?.expectedToken !== undefined ? check.expectedToken : tokenBefore
+  if (
+    expectedToken !== null &&
+    getAccessToken() === expectedToken &&
+    (!check?.expectedUserId || session.user.id === check.expectedUserId)
+  ) {
     setAccessToken(session.access_token)
   }
   return session
@@ -68,12 +83,15 @@ export const accountApi = {
     return Boolean(getAccessToken())
   },
 
-  updateProfile(patch: { name: string; email?: string; username?: string | null; avatar_url?: string | null; current_password?: string }) {
-    return updateSession('/auth/me', 'PATCH', patch)
+  updateProfile(
+    patch: { name: string; email?: string; username?: string | null; avatar_url?: string | null; current_password?: string },
+    check?: AccountSessionCheck,
+  ) {
+    return updateSession('/auth/me', 'PATCH', patch, check)
   },
 
-  changePassword(body: { current_password: string; new_password: string }) {
-    return updateSession('/auth/me/password', 'POST', body)
+  changePassword(body: { current_password: string; new_password: string }, check?: AccountSessionCheck) {
+    return updateSession('/auth/me/password', 'POST', body, check)
   },
 
   requestPasswordReset(email: string, signal?: AbortSignal) {
@@ -95,9 +113,9 @@ export const accountApi = {
     })
   },
 
-  confirmEmailCode(code: string, change = false) {
+  confirmEmailCode(code: string, change = false, check?: AccountSessionCheck) {
     const action = change ? 'email-change' : 'email-verification'
-    return updateSession(`/auth/me/${action}/confirm`, 'POST', { code })
+    return updateSession(`/auth/me/${action}/confirm`, 'POST', { code }, check)
   },
 
   deleteAccount(body: { current_password: string }): Promise<void> {

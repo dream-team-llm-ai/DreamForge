@@ -97,6 +97,7 @@ services:
         VITE_OPERATOR_CONTACT: ${VITE_OPERATOR_CONTACT:-}
         VITE_SITE_URL: ${VITE_SITE_URL:-}
         DREAMFORGE_DOMAIN: ${DREAMFORGE_DOMAIN:-}
+        VITE_ALLOWED_EMAIL_DOMAINS: ${REGISTRATION_ALLOWED_EMAIL_DOMAINS:-}
     networks:
       dreamforge_net:
         ipv4_address: 172.28.0.10

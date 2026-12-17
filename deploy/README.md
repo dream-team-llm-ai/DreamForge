@@ -97,24 +97,51 @@ docker run --rm --network none -e "DREAMFORGE_DOMAIN=${CADDY_DOMAIN}" "${CADDY_T
 # 3. Остановка backend, онлайн-бэкап SQLite (вынос из /data на хост + ротация 7 копий), миграции и старт
 $COMPOSE stop backend
 install -d -m 700 "${BACKUP_DIR}"
-if $COMPOSE run --rm --no-deps backend test -f /data/dreamforge.sqlite; then
-  BACKUP_CID="dreamforge-backup-${TS}"
-  trap 'docker rm -f "${BACKUP_CID}" >/dev/null 2>&1 || true' EXIT
-  $COMPOSE run --name "${BACKUP_CID}" --no-deps -e TMP_BACKUP="${TMP_BACKUP}" backend python -c "
-import os, sqlite3
-with sqlite3.connect('/data/dreamforge.sqlite') as src, sqlite3.connect(os.environ['TMP_BACKUP']) as dst:
-    src.backup(dst)
-"
-  docker cp "${BACKUP_CID}:${TMP_BACKUP}" "${BACKUP_PATH}"
-  chmod 600 "${BACKUP_PATH}"
-  docker rm -f "${BACKUP_CID}" >/dev/null
-  trap - EXIT
-  $COMPOSE run --rm --no-deps -e TMP_BACKUP="${TMP_BACKUP}" backend rm -f "${TMP_BACKUP}"
-fi
-mapfile -t OLD_BACKUPS < <(find "${BACKUP_DIR}" -maxdepth 1 -type f -name 'dreamforge.backup-*.sqlite' | sort -r | tail -n +8)
-if [ "${#OLD_BACKUPS[@]}" -gt 0 ]; then
-  rm -f "${OLD_BACKUPS[@]}"
-fi
+BACKUP_CID="dreamforge-backup-${TS}"
+trap 'docker rm -f "${BACKUP_CID}" >/dev/null 2>&1 || true' EXIT
+BACKUP_STATUS=$($COMPOSE run -T --name "${BACKUP_CID}" --no-deps -e TMP_BACKUP="${TMP_BACKUP}" backend python -c "
+import os, sqlite3, stat
+db, tmp = '/data/dreamforge.sqlite', os.environ['TMP_BACKUP']
+try:
+    st = os.stat(db)
+except FileNotFoundError:
+    print('NO_DB')
+else:
+    if not stat.S_ISREG(st.st_mode):
+        raise RuntimeError(f'Unexpected path type: {db}')
+    try:
+        with sqlite3.connect(db) as src, sqlite3.connect(tmp) as dst:
+            src.backup(dst)
+    except Exception:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+    print('OK')
+")
+case "${BACKUP_STATUS}" in
+  OK)
+    docker cp "${BACKUP_CID}:${TMP_BACKUP}" "${BACKUP_PATH}"
+    chmod 600 "${BACKUP_PATH}"
+    docker rm -f "${BACKUP_CID}" >/dev/null
+    trap - EXIT
+    $COMPOSE run --rm --no-deps -e TMP_BACKUP="${TMP_BACKUP}" backend rm -f "${TMP_BACKUP}"
+    ;;
+  NO_DB)
+    echo "NO_DB: /data/dreamforge.sqlite не найден (свежая установка), бэкап пропущен."
+    docker rm -f "${BACKUP_CID}" >/dev/null
+    trap - EXIT
+    ;;
+  *)
+    echo "Неожиданный статус бэкапа: ${BACKUP_STATUS}" >&2
+    exit 1
+    ;;
+esac
+for pattern in 'dreamforge.backup-*.sqlite' 'dreamforge.before-restore-*.sqlite'; do
+  mapfile -t OLD_BACKUPS < <(find "${BACKUP_DIR}" -maxdepth 1 -type f -name "${pattern}" | sort -r | tail -n +8)
+  if [ "${#OLD_BACKUPS[@]}" -gt 0 ]; then
+    rm -f "${OLD_BACKUPS[@]}"
+  fi
+done
 $COMPOSE run --rm --no-deps backend alembic upgrade head
 $COMPOSE run --rm --no-deps backend alembic check
 $COMPOSE up --wait --wait-timeout 120
@@ -123,6 +150,9 @@ $COMPOSE ps
 
 ### Откат при сбое
 
+> [!WARNING]
+> При откате БД до раннего снимка возвращается старый `auth_version`, а также восстанавливаются учётные записи, удалённые или заблокированные после создания снимка. Поэтому перед запуском контейнеров обязательна ротация `JWT_SECRET` в `/etc/dreamforge/prod.env` (чтобы отозванные JWT-сессии не ожили), а сразу после отката проведите ручной аудит и повторно заблокируйте/удалите такие учётные записи.
+
 ```bash
 set -euo pipefail
 source "${HOME}/.dreamforge-rollback.env"
@@ -130,8 +160,9 @@ test -f "${BACKUP_PATH}"
 docker image inspect "${ROLLBACK_BACKEND}" "${ROLLBACK_CADDY}" >/dev/null
 COMPOSE="docker compose -p dreamforge --env-file ${ENV_FILE} -f deploy/docker-compose.yml"
 $COMPOSE stop backend
+BACKUP_DIR="/var/backups/dreamforge"
 RESTORE_TS=$(date -u +%Y%m%dT%H%M%SZ)
-BEFORE_HOST="/var/backups/dreamforge/dreamforge.before-restore-${RESTORE_TS}.sqlite"
+BEFORE_HOST="${BACKUP_DIR}/dreamforge.before-restore-${RESTORE_TS}.sqlite"
 TMP_RESTORE="/data/.dreamforge.restore-${RESTORE_TS}.sqlite"
 TMP_BEFORE="/data/.dreamforge.before-restore-${RESTORE_TS}.sqlite"
 RESTORE_CID="dreamforge-restore-${RESTORE_TS}"
@@ -157,6 +188,25 @@ chmod 600 "${BEFORE_HOST}"
 docker rm -f "${RESTORE_CID}" >/dev/null
 trap - EXIT
 $COMPOSE run --rm --no-deps -e TMP_BEFORE="${TMP_BEFORE}" backend rm -f "${TMP_BEFORE}"
+for pattern in 'dreamforge.backup-*.sqlite' 'dreamforge.before-restore-*.sqlite'; do
+  mapfile -t OLD_BACKUPS < <(find "${BACKUP_DIR}" -maxdepth 1 -type f -name "${pattern}" | sort -r | tail -n +8)
+  if [ "${#OLD_BACKUPS[@]}" -gt 0 ]; then
+    for f in "${OLD_BACKUPS[@]}"; do
+      if [ "${f}" != "${BACKUP_PATH}" ] && [ "${f}" != "${BEFORE_HOST}" ]; then
+        rm -f "${f}"
+      fi
+    done
+  fi
+done
+# Обязательная ротация JWT_SECRET до поднятия контейнеров, чтобы отозванные после бэкапа JWT-сессии не ожили
+python3 - "${ENV_FILE}" <<'PY'
+import pathlib, re, secrets, sys
+p = pathlib.Path(sys.argv[1])
+updated, n = re.subn(r'(?m)^JWT_SECRET=.*$', f'JWT_SECRET={secrets.token_hex(32)}', p.read_text(encoding='utf-8'))
+if n != 1:
+    raise SystemExit(f'JWT_SECRET rotation failed in {p}: matched {n} lines')
+p.write_text(updated, encoding='utf-8')
+PY
 docker tag "${ROLLBACK_BACKEND}" "${BACKEND_TAG}"
 docker tag "${ROLLBACK_CADDY}" "${CADDY_TAG}"
 $COMPOSE up --no-build --force-recreate --wait --wait-timeout 120 backend caddy

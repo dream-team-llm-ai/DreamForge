@@ -646,6 +646,7 @@ export const materialsApi = {
     patch: MaterialUpdate,
   ): Promise<MaterialOut> {
     const body: MaterialUpdate = {}
+    if (patch.expected_updated_at !== undefined) body.expected_updated_at = patch.expected_updated_at
     if (patch.title !== undefined && patch.title !== null) body.title = patch.title.trim()
     if (patch.kind !== undefined && patch.kind !== null) body.kind = patch.kind
     if (patch.status !== undefined && patch.status !== null) body.status = patch.status

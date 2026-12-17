@@ -41,6 +41,7 @@ import type {
   TrainerMode,
   TrainerStyle,
 } from '../api/types'
+import { registerPopstateFlush } from '../router'
 import type { Ikr as IkrValue, ResearchPlan, SmarterDraft } from '../api/artifacts'
 import type { Dialog, DraftOperation } from '../api/trainer'
 import type { ResearchSubtab } from './Research'
@@ -54,7 +55,7 @@ import { useWorkspaceArtifacts } from './hooks/useWorkspaceArtifacts'
 import type { WorkspaceInitialData } from './hooks/useWorkspaceData'
 import { useWorkspaceLayout, useWorkspaceSync } from './hooks/useWorkspaceLayout'
 import { useWorkspacePlanning } from './hooks/useWorkspacePlanning'
-import { useWorkspaceTrainer, type StaleDraftInfo } from './hooks/useWorkspaceTrainer'
+import { useWorkspaceTrainer, type SendOverride, type StaleDraftInfo } from './hooks/useWorkspaceTrainer'
 import { restoreWorkspace } from './workspaceStorage'
 
 export interface WorkspaceProps {
@@ -217,7 +218,13 @@ export interface WorkspaceActions {
   selectDialog: (id?: string) => void
   setDraft: (value: string) => void
   setMaterialIds: (ids: string[]) => void
-  send: (text: string, topic?: PromptId, quickReplySourceIds?: string[]) => Promise<void> | void
+  send: (
+    text: string,
+    topic?: PromptId,
+    quickReplySourceIds?: string[],
+    useOriginalSources?: boolean,
+    override?: SendOverride,
+  ) => Promise<void> | void
   retryLastSend: () => Promise<void>
   applyDraft: (dialogId: string, draft: DraftOut, rationale?: string) => Promise<void>
   dismissDraft: (dialogId: string, draft: DraftOut) => Promise<void>
@@ -612,8 +619,7 @@ export function WorkspaceProvider({
     return () => window.removeEventListener('beforeunload', confirmUnload)
   }, [])
 
-  async function flushAllEditors() {
-    if (hasUnsavedMaterial()) throw new Error('Дождитесь сохранения материала перед выходом из проекта.')
+  async function flushPendingAutosaves() {
     do {
       const results = await Promise.allSettled([
         artifacts.flushArtifacts(),
@@ -625,6 +631,17 @@ export function WorkspaceProvider({
       if (failed) throw failed.reason
     } while (hasPendingAutosaves())
   }
+
+  async function flushAllEditors() {
+    if (hasUnsavedMaterial()) throw new Error('Дождитесь сохранения материала перед выходом из проекта.')
+    await flushPendingAutosaves()
+  }
+
+  const flushForPopstateRef = useRef(flushPendingAutosaves)
+  flushForPopstateRef.current = flushPendingAutosaves
+  useEffect(() => {
+    return registerPopstateFlush(() => flushForPopstateRef.current())
+  }, [])
 
   function guardNavigation<Args extends unknown[]>(
     action?: (...args: Args) => void,

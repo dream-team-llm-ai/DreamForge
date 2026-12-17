@@ -25,8 +25,8 @@ from app.schemas.sprint import (
     TeamAvailability,
     compute_sprint_capacity,
 )
-from app.services.membership import get_accessible_project
-from app.storage.database import begin_immediate
+from app.services.membership import collect_new_member_references, get_accessible_project
+from app.storage.database import begin_immediate, begin_read_snapshot
 from app.storage.models import BacklogItem, ProjectMember, Sprint, SprintItem, utc_now
 
 _AUTO_CAPACITY_EPSILON = 1e-9
@@ -252,51 +252,53 @@ def _resolve_patch_capacity_limit(
 
 
 async def list_sprints(
-    session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
     project_id: str,
     user_id: str,
 ) -> list[SprintOut]:
-    """Возвращает спринты проекта в порядке убывания номера."""
-    await get_accessible_project(session, project_id, user_id)
-    sprints = list(
-        (
-            await session.scalars(
-                select(Sprint)
-                .where(Sprint.project_id == project_id)
-                .order_by(Sprint.number.desc(), Sprint.id.desc())
+    """Возвращает спринты проекта в порядке убывания номера в едином WAL-снимке."""
+    async with begin_read_snapshot(session_factory) as session:
+        await get_accessible_project(session, project_id, user_id)
+        sprints = list(
+            (
+                await session.scalars(
+                    select(Sprint)
+                    .where(Sprint.project_id == project_id)
+                    .order_by(Sprint.number.desc(), Sprint.id.desc())
+                )
+            ).all()
+        )
+        if not sprints:
+            return []
+
+        sprint_ids = [sprint.id for sprint in sprints]
+        rows = (
+            await session.execute(
+                select(SprintItem.sprint_id, BacklogItem)
+                .join(BacklogItem, BacklogItem.id == SprintItem.backlog_item_id)
+                .where(SprintItem.sprint_id.in_(sprint_ids))
+                .order_by(SprintItem.position.asc(), SprintItem.id.asc())
             )
         ).all()
-    )
-    if not sprints:
-        return []
+        items_by_sprint: dict[str, list[BacklogItem]] = {}
+        for sprint_id, item in rows:
+            items_by_sprint.setdefault(sprint_id, []).append(item)
 
-    sprint_ids = [sprint.id for sprint in sprints]
-    rows = (
-        await session.execute(
-            select(SprintItem.sprint_id, BacklogItem)
-            .join(BacklogItem, BacklogItem.id == SprintItem.backlog_item_id)
-            .where(SprintItem.sprint_id.in_(sprint_ids))
-            .order_by(SprintItem.position.asc(), SprintItem.id.asc())
-        )
-    ).all()
-    items_by_sprint: dict[str, list[BacklogItem]] = {}
-    for sprint_id, item in rows:
-        items_by_sprint.setdefault(sprint_id, []).append(item)
-
-    return [_to_sprint_out(sprint, items_by_sprint.get(sprint.id, [])) for sprint in sprints]
+        return [_to_sprint_out(sprint, items_by_sprint.get(sprint.id, [])) for sprint in sprints]
 
 
 async def get_sprint_detail(
-    session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
     project_id: str,
     user_id: str,
     sprint_id: str,
 ) -> SprintDetailOut:
-    """Возвращает детальную карточку спринта с составом задач и сводкой ёмкости."""
-    await get_accessible_project(session, project_id, user_id)
-    sprint = await _load_project_sprint(session, project_id, sprint_id)
-    items = await _load_sprint_items(session, sprint.id)
-    return _to_sprint_detail_out(sprint, items)
+    """Возвращает детальную карточку спринта с составом задач в едином WAL-снимке."""
+    async with begin_read_snapshot(session_factory) as session:
+        await get_accessible_project(session, project_id, user_id)
+        sprint = await _load_project_sprint(session, project_id, sprint_id)
+        items = await _load_sprint_items(session, sprint.id)
+        return _to_sprint_detail_out(sprint, items)
 
 
 async def create_sprint(
@@ -408,13 +410,25 @@ async def update_sprint(
             )
 
         fields = set(payload.model_fields_set)
-        team_to_check = payload.team_availability if "team_availability" in fields else None
-        plan_to_check = payload.implementation_plan if "implementation_plan" in fields else None
-        await _validate_project_members(
-            session,
-            project_id,
-            _collect_candidate_member_ids(team_to_check, plan_to_check),
-        )
+        old_availability = _parse_team_availability(sprint.team_availability_json)
+        old_plan = _parse_implementation_plan(sprint.implementation_plan_json)
+
+        candidate_member_ids: set[str] = set()
+        if "team_availability" in fields and payload.team_availability is not None:
+            preserved_avail_ids = {member.user_id for member in old_availability.members}
+            candidate_member_ids.update(
+                member.user_id
+                for member in payload.team_availability.members
+                if member.user_id not in preserved_avail_ids
+            )
+        if "implementation_plan" in fields and payload.implementation_plan is not None:
+            candidate_member_ids.update(
+                collect_new_member_references(
+                    [(step.action, step.assignee_user_id) for step in payload.implementation_plan],
+                    [(step.action, step.assignee_user_id) for step in old_plan],
+                )
+            )
+        await _validate_project_members(session, project_id, candidate_member_ids)
 
         effective_start_date = payload.start_date if "start_date" in fields else sprint.start_date
         effective_end_date = payload.end_date if "end_date" in fields else sprint.end_date
@@ -435,7 +449,6 @@ async def update_sprint(
             if "capacity_unit" in fields and payload.capacity_unit is not None
             else sprint.capacity_unit,
         )
-        old_availability = _parse_team_availability(sprint.team_availability_json)
         effective_availability = (
             payload.team_availability
             if "team_availability" in fields and payload.team_availability is not None
@@ -563,11 +576,20 @@ async def start_sprint(
     project_id: str,
     user_id: str,
     sprint_id: str,
+    expected_version: int | None = None,
 ) -> SprintDetailOut:
-    """Переводит спринт из draft в active, проверяя отсутствие другого active и перегруза."""
+    """Переводит спринт из draft в active, проверяя версию, отсутствие другого active и перегруз."""
     async with begin_immediate(session_factory) as session:
         await get_accessible_project(session, project_id, user_id)
         sprint = await _load_project_sprint(session, project_id, sprint_id)
+
+        if expected_version is not None and sprint.version != expected_version:
+            raise AppError(
+                code="VERSION_CONFLICT",
+                message="Версия спринта устарела, обновите данные перед запуском",
+                status_code=409,
+                details={"current_version": sprint.version},
+            )
 
         if sprint.status != "draft":
             raise AppError(
@@ -631,11 +653,20 @@ async def complete_sprint(
     project_id: str,
     user_id: str,
     sprint_id: str,
+    expected_version: int | None = None,
 ) -> SprintDetailOut:
     """Переводит активный спринт в завершённый (completed, строго read-only)."""
     async with begin_immediate(session_factory) as session:
         await get_accessible_project(session, project_id, user_id)
         sprint = await _load_project_sprint(session, project_id, sprint_id)
+
+        if expected_version is not None and sprint.version != expected_version:
+            raise AppError(
+                code="VERSION_CONFLICT",
+                message="Версия спринта устарела, обновите данные перед завершением",
+                status_code=409,
+                details={"current_version": sprint.version},
+            )
 
         if sprint.status != "active":
             raise AppError(

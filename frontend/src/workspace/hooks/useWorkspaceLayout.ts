@@ -352,6 +352,23 @@ export function shouldFlushWorkspaceImmediately(
   return previousStyle !== nextStyle
 }
 
+/** Сбрасывает таймер и досылает несохранённое состояние workspace при размонтировании без setState. */
+export function flushPendingWorkspaceOnUnmount(params: {
+  hasChanges: boolean
+  hasInFlight: boolean
+  clearTimer: () => void
+  markUnmounted: () => void
+  flush: () => Promise<void>
+}): boolean {
+  params.markUnmounted()
+  params.clearTimer()
+  if (params.hasChanges && !params.hasInFlight) {
+    void params.flush().catch(() => undefined)
+    return true
+  }
+  return false
+}
+
 /** Синхронизирует раскладку workspace (PUT /workspace) и просмотренную теорию (PUT /users/me/preferences). */
 export function useWorkspaceSync(params: {
   projectId: string
@@ -391,6 +408,7 @@ export function useWorkspaceSync(params: {
   const confirmedTheorySeenRef = useRef(mergeMonotonicTools([], initialTheorySeenTools))
   const inFlight = useRef<Promise<void> | null>(null)
   const workspaceTimerRef = useRef<number | null>(null)
+  const mountedRef = useRef(true)
   const enqueueRef = useRef(enqueue)
   enqueueRef.current = enqueue
   const [workspaceError, setWorkspaceError] = useState('')
@@ -444,9 +462,9 @@ export function useWorkspaceSync(params: {
             confirmed.current = await persist(fresh)
           }
           localBaseline.current = local
-          setWorkspaceError('')
+          if (mountedRef.current) setWorkspaceError('')
         } catch (error) {
-          if (!(error instanceof ApiError && error.status === 401)) {
+          if (mountedRef.current && !(error instanceof ApiError && error.status === 401)) {
             setWorkspaceError(errorMessage(error, 'Не удалось сохранить рабочее пространство и черновики.'))
           }
           throw error
@@ -499,12 +517,26 @@ export function useWorkspaceSync(params: {
     return clearTimer
   }, [fingerprint, projectId, trainerStyle])
 
+  const hasChangesRef = useRef(hasChanges)
+  hasChangesRef.current = hasChanges
   const flushRef = useRef(flush)
   flushRef.current = flush
   useEffect(() => {
+    mountedRef.current = true
     const retry = () => { void flushRef.current().catch(() => undefined) }
     window.addEventListener('online', retry)
-    return () => window.removeEventListener('online', retry)
+    return () => {
+      window.removeEventListener('online', retry)
+      flushPendingWorkspaceOnUnmount({
+        hasChanges: hasChangesRef.current(),
+        hasInFlight: inFlight.current !== null,
+        clearTimer,
+        markUnmounted: () => {
+          mountedRef.current = false
+        },
+        flush: () => flushRef.current(),
+      })
+    }
   }, [])
   return { workspaceError, flush, hasUnsaved: () => hasChanges() || inFlight.current !== null }
 }

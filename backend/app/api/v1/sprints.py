@@ -1,8 +1,10 @@
 """Маршруты спринтов и расчёта доступной ёмкости команды."""
 
-from fastapi import APIRouter, status
+from typing import Annotated
 
-from app.api.deps import DbSessionDep, SessionFactoryDep, SettingsDep
+from fastapi import APIRouter, Query, status
+
+from app.api.deps import SessionFactoryDep, SettingsDep
 from app.core.errors import COMMON_ERROR_RESPONSES
 from app.core.security import CurrentUserDep
 from app.schemas.sprint import (
@@ -29,11 +31,11 @@ router = APIRouter(prefix="/api/v1", tags=["sprints"], responses=COMMON_ERROR_RE
 async def get_sprints(
     project_id: str,
     current_user: CurrentUserDep,
-    session: DbSessionDep,
+    session_factory: SessionFactoryDep,
 ) -> list[SprintOut]:
     """Возвращает список спринтов проекта в порядке убывания номера."""
     return await list_sprints(
-        session=session,
+        session_factory=session_factory,
         project_id=project_id,
         user_id=current_user.id,
     )
@@ -62,11 +64,11 @@ async def get_sprint(
     project_id: str,
     sprint_id: str,
     current_user: CurrentUserDep,
-    session: DbSessionDep,
+    session_factory: SessionFactoryDep,
 ) -> SprintDetailOut:
     """Возвращает детальную карточку спринта с задачами и сводкой ёмкости."""
     return await get_sprint_detail(
-        session=session,
+        session_factory=session_factory,
         project_id=project_id,
         user_id=current_user.id,
         sprint_id=sprint_id,
@@ -115,6 +117,7 @@ async def post_sprint_start(
     sprint_id: str,
     current_user: CurrentUserDep,
     session_factory: SessionFactoryDep,
+    expected_version: Annotated[int | None, Query(ge=1)] = None,
 ) -> SprintDetailOut:
     """Запускает черновик спринта (draft -> active), проверяя перегруз и активные спринты."""
     return await start_sprint(
@@ -122,6 +125,7 @@ async def post_sprint_start(
         project_id=project_id,
         user_id=current_user.id,
         sprint_id=sprint_id,
+        expected_version=expected_version,
     )
 
 
@@ -131,6 +135,7 @@ async def post_sprint_complete(
     sprint_id: str,
     current_user: CurrentUserDep,
     session_factory: SessionFactoryDep,
+    expected_version: Annotated[int | None, Query(ge=1)] = None,
 ) -> SprintDetailOut:
     """Завершает активный спринт (active -> completed), переводя его в режим только чтения."""
     return await complete_sprint(
@@ -138,4 +143,5 @@ async def post_sprint_complete(
         project_id=project_id,
         user_id=current_user.id,
         sprint_id=sprint_id,
+        expected_version=expected_version,
     )
