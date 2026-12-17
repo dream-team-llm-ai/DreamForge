@@ -17,6 +17,7 @@ import type {
   TeamReviewOut,
 } from '../api/types'
 import { TeamReviews } from './TeamReviews'
+import { formatArtifactSaveStatus, type SaveStatus } from './useSaveQueue'
 import './artifact.css'
 import './sprints.css'
 
@@ -42,6 +43,44 @@ export function getSprintStartBlockers(
   return reasons
 }
 
+function checkActiveSprintOverload(
+  sprint: SprintDetailOut,
+  summary: SprintDetailOut['capacity_summary'],
+): string {
+  const worsenedOverload =
+    sprint.status === 'active' &&
+    summary.over_capacity &&
+    (!sprint.capacity_summary.over_capacity ||
+      summary.remaining_capacity < sprint.capacity_summary.remaining_capacity)
+  return worsenedOverload
+    ? 'Активный спринт нельзя перегрузить: уменьшите состав задач или увеличьте доступную ёмкость.'
+    : ''
+}
+
+/** Выполняет асинхронную операцию над задачей спринта с блокировкой повторного клика и форматированием ошибки. */
+export async function runSprintItemMutation(params: {
+  itemId: string
+  isPending: (id: string) => boolean
+  markPending: (id: string, pending: boolean) => void
+  setError: (message: string) => void
+  mutate: () => Promise<void>
+  fallbackError: string
+}): Promise<boolean> {
+  const { itemId, isPending, markPending, setError, mutate, fallbackError } = params
+  if (isPending(itemId)) return false
+  markPending(itemId, true)
+  setError('')
+  try {
+    await mutate()
+    return true
+  } catch (err) {
+    setError(formatSprintError(err, fallbackError))
+    return false
+  } finally {
+    markPending(itemId, false)
+  }
+}
+
 const MAX_SPRINT_TEXT = 2000
 const MAX_PLAN_ACTION = 500
 const MAX_PLAN_ITEMS = 50
@@ -63,6 +102,9 @@ export function Sprints({
   members,
   onSelectSprint,
   onChangeSprints,
+  saveStatus,
+  onAddSprintItem,
+  onRemoveSprintItem,
   onCreateSprint,
   onStartSprint,
   onCompleteSprint,
@@ -83,6 +125,9 @@ export function Sprints({
   members: ProjectMemberOut[]
   onSelectSprint: (id: string) => void
   onChangeSprints: (next: SprintDetailOut[]) => void
+  saveStatus?: SaveStatus
+  onAddSprintItem?: (sprintId: string, item: BacklogItemOut) => Promise<void>
+  onRemoveSprintItem?: (sprintId: string, itemId: string) => Promise<void>
   onCreateSprint: () => Promise<void>
   onStartSprint?: (sprintId: string) => Promise<void>
   onCompleteSprint?: (sprintId: string) => Promise<void>
@@ -105,7 +150,16 @@ export function Sprints({
   const [draftPlanRow, setDraftPlanRow] = useState<ImplementationPlanItem | null>(null)
   const [planError, setPlanError] = useState('')
   const [draftValues, setDraftValues] = useState<Record<string, string>>({})
+  const [pendingItemIds, setPendingItemIds] = useState<ReadonlySet<string>>(() => new Set())
+  const pendingItemIdsRef = useRef(new Set<string>())
   const planActionInputRef = useRef<HTMLInputElement>(null)
+  const statusInfo = formatArtifactSaveStatus(saveStatus, error)
+
+  function setItemPending(itemId: string, pending: boolean) {
+    if (pending) pendingItemIdsRef.current.add(itemId)
+    else pendingItemIdsRef.current.delete(itemId)
+    setPendingItemIds(new Set(pendingItemIdsRef.current))
+  }
 
   useEffect(() => {
     if (draftPlanRow) {
@@ -205,6 +259,13 @@ export function Sprints({
         <header className="sprints-header">
           <h1>Планирование спринта</h1>
           <div className="sprints-header-controls">
+            <span
+              className={`artifact-save-status artifact-save-status--${statusInfo.tone}`}
+              role="status"
+              aria-live="polite"
+            >
+              {statusInfo.label}
+            </span>
             {subtabsBar}
           </div>
         </header>
@@ -261,14 +322,9 @@ export function Sprints({
       const invalidDates = Boolean(
         updated.start_date && updated.end_date && updated.end_date < updated.start_date,
       )
-      const worsenedOverload =
-        updated.status === 'active' &&
-        summary.over_capacity &&
-        (!sprint.capacity_summary.over_capacity ||
-          summary.remaining_capacity < sprint.capacity_summary.remaining_capacity)
-      if (worsenedOverload) {
-        rejectedReason =
-          'Активный спринт нельзя перегрузить: уменьшите состав задач или увеличьте доступную ёмкость.'
+      const overloadError = checkActiveSprintOverload(updated, summary)
+      if (overloadError) {
+        rejectedReason = overloadError
         return sprint
       }
       if (updated.status === 'active' && invalidDates) {
@@ -401,21 +457,57 @@ export function Sprints({
     }
   }
 
-  function handleAddBacklogItem(item: BacklogItemOut) {
-    if (isCompleted) return
+  async function handleAddBacklogItem(item: BacklogItemOut) {
+    if (isCompleted || pendingItemIdsRef.current.has(item.id)) return
     if (currentSprint.items.some(existing => existing.id === item.id)) return
-    updateCurrentSprint(sprint => ({
-      ...sprint,
-      items: [...sprint.items, item],
-    }))
+    if (!onAddSprintItem) {
+      updateCurrentSprint(sprint => ({
+        ...sprint,
+        items: [...sprint.items, item],
+      }))
+      return
+    }
+    const nextItems = [...currentSprint.items, item]
+    const nextSummary = computeSprintCapacity({
+      capacity_unit: currentSprint.capacity_unit,
+      capacity_limit: currentSprint.capacity_limit,
+      team_availability: currentSprint.team_availability,
+      items: nextItems,
+    })
+    const overloadError = checkActiveSprintOverload(currentSprint, nextSummary)
+    if (overloadError) {
+      setActionError(overloadError)
+      return
+    }
+    const sprintId = currentSprint.id
+    await runSprintItemMutation({
+      itemId: item.id,
+      isPending: id => pendingItemIdsRef.current.has(id),
+      markPending: setItemPending,
+      setError: setActionError,
+      mutate: () => onAddSprintItem(sprintId, item),
+      fallbackError: 'Не удалось добавить задачу в спринт.',
+    })
   }
 
-  function handleRemoveSprintItem(itemId: string) {
-    if (isCompleted) return
-    updateCurrentSprint(sprint => ({
-      ...sprint,
-      items: sprint.items.filter(item => item.id !== itemId),
-    }))
+  async function handleRemoveSprintItem(itemId: string) {
+    if (isCompleted || pendingItemIdsRef.current.has(itemId)) return
+    if (!onRemoveSprintItem) {
+      updateCurrentSprint(sprint => ({
+        ...sprint,
+        items: sprint.items.filter(item => item.id !== itemId),
+      }))
+      return
+    }
+    const sprintId = currentSprint.id
+    await runSprintItemMutation({
+      itemId,
+      isPending: id => pendingItemIdsRef.current.has(id),
+      markPending: setItemPending,
+      setError: setActionError,
+      mutate: () => onRemoveSprintItem(sprintId, itemId),
+      fallbackError: 'Не удалось убрать задачу из спринта.',
+    })
   }
 
   function handleUpdatePlanRow(index: number, patch: Partial<ImplementationPlanItem>) {
@@ -472,6 +564,13 @@ export function Sprints({
       <header className="sprints-header">
         <h1>Планирование спринта</h1>
         <div className="sprints-header-controls">
+          <span
+            className={`artifact-save-status artifact-save-status--${statusInfo.tone}`}
+            role="status"
+            aria-live="polite"
+          >
+            {statusInfo.label}
+          </span>
           {subtabsBar}
           <select
             className="sprints-selector"
@@ -964,6 +1063,7 @@ export function Sprints({
                         ? `${item.story_points} SP`
                         : 'Нет оценки'
 
+                  const itemPending = pendingItemIds.has(item.id)
                   return (
                     <tr key={item.id}>
                       <td>{item.title}</td>
@@ -977,10 +1077,11 @@ export function Sprints({
                           type="button"
                           className="sprints-remove-btn"
                           aria-label={`Убрать «${item.title}» из спринта`}
-                          disabled={isCompleted}
-                          onClick={() => handleRemoveSprintItem(item.id)}
+                          aria-busy={itemPending || undefined}
+                          disabled={isCompleted || itemPending}
+                          onClick={() => void handleRemoveSprintItem(item.id)}
                         >
-                          ✕
+                          {itemPending ? '…' : '✕'}
                         </button>
                       </td>
                     </tr>
@@ -1027,28 +1128,33 @@ export function Sprints({
               </p>
             ) : (
               <div className="sprints-picker-list">
-                {availableBacklogItems.map(item => (
-                  <div key={item.id} className="sprints-picker-item">
-                    <div>
-                      <div>{item.title}</div>
-                      <div className="sprints-picker-meta">
-                        <span>{BACKLOG_PRIORITY_LABELS[item.priority]}</span>
-                        <span>{BACKLOG_EXECUTOR_LABELS[item.executor]}</span>
-                        <span>
-                          {item.estimate_hours !== null ? `${item.estimate_hours} ч` : '— ч'} /{' '}
-                          {item.story_points !== null ? `${item.story_points} SP` : '— SP'}
-                        </span>
+                {availableBacklogItems.map(item => {
+                  const itemPending = pendingItemIds.has(item.id)
+                  return (
+                    <div key={item.id} className="sprints-picker-item">
+                      <div>
+                        <div>{item.title}</div>
+                        <div className="sprints-picker-meta">
+                          <span>{BACKLOG_PRIORITY_LABELS[item.priority]}</span>
+                          <span>{BACKLOG_EXECUTOR_LABELS[item.executor]}</span>
+                          <span>
+                            {item.estimate_hours !== null ? `${item.estimate_hours} ч` : '— ч'} /{' '}
+                            {item.story_points !== null ? `${item.story_points} SP` : '— SP'}
+                          </span>
+                        </div>
                       </div>
+                      <button
+                        type="button"
+                        className="sprints-secondary-btn"
+                        disabled={itemPending}
+                        aria-busy={itemPending || undefined}
+                        onClick={() => void handleAddBacklogItem(item)}
+                      >
+                        {itemPending ? 'Добавляем…' : 'Добавить'}
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      className="sprints-secondary-btn"
-                      onClick={() => handleAddBacklogItem(item)}
-                    >
-                      Добавить
-                    </button>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             )}
           </div>

@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react'
-import { smarterCriteria, type SmarterDraft } from '../api/artifacts'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { smarterCriteria, type CriterionId, type SmarterDraft } from '../api/artifacts'
 import { errorMessage } from '../api/client'
 import { OVERVIEW_MODULE_TITLES, type ProjectOverviewModuleKey } from '../api/projects'
 import { Icon } from './Icon'
@@ -42,6 +42,29 @@ export function criterionState(text?: string | null): 'empty' | 'incomplete' | '
   return 'filled'
 }
 
+const smarterCriterionIds = new Set<string>(smarterCriteria.map(criterion => criterion.id))
+
+/** Определяет раскрытый критерий SMARTER с учётом переключения поля из ИИ-тренера. */
+export function resolveSmarterExpanded(
+  valueExpanded: CriterionId | null,
+  activeField?: string | null,
+): CriterionId | null {
+  if (activeField && smarterCriterionIds.has(activeField)) {
+    return activeField as CriterionId
+  }
+  return valueExpanded
+}
+
+/** Вычисляет подавленное activeField после ручного клика по критерию SMARTER. */
+export function resolveCollapsedActiveField(
+  id: CriterionId,
+  expanded: boolean,
+  activeField?: string | null,
+): string | null {
+  if (expanded) return activeField === id ? id : null
+  return activeField && activeField !== id ? activeField : null
+}
+
 const stateLabels: Record<'empty' | 'incomplete' | 'filled', string> = {
   empty: 'Пусто',
   incomplete: 'Нужно уточнить',
@@ -52,6 +75,7 @@ export function Smarter({
   value,
   onChange,
   error,
+  activeField,
   onFieldFocus,
   decisionTrail,
   needsReview = false,
@@ -59,6 +83,7 @@ export function Smarter({
   onConfirmReviewed,
 }: {
   value: SmarterDraft
+  activeField?: string | null
   onFieldFocus?: (field: string) => void
   onChange: (value: SmarterDraft) => void
   error: string
@@ -67,13 +92,39 @@ export function Smarter({
   reviewTrigger?: string | null
   onConfirmReviewed?: () => Promise<void> | void
 }) {
+  const containerRef = useRef<HTMLDivElement>(null)
   const [confirming, setConfirming] = useState(false)
   const [confirmError, setConfirmError] = useState('')
+  const [prevActiveField, setPrevActiveField] = useState(activeField)
+  const [collapsedActiveField, setCollapsedActiveField] = useState<string | null>(null)
+  if (prevActiveField !== activeField) {
+    setPrevActiveField(activeField)
+    setCollapsedActiveField(null)
+  }
+  const effectiveActiveField =
+    activeField && collapsedActiveField === activeField ? null : activeField
+  const activeExpanded = resolveSmarterExpanded(value.expanded, effectiveActiveField)
   const reviewBanner = getSmarterReviewBanner(needsReview, reviewTrigger)
 
   useEffect(() => {
     if (!needsReview) setConfirmError('')
   }, [needsReview])
+
+  useEffect(() => {
+    if (!activeField || !smarterCriterionIds.has(activeField)) return
+    const rafId = requestAnimationFrame(() => {
+      const target = containerRef.current?.querySelector<HTMLElement>(
+        `[data-search-field="smarter:${activeField}"]`,
+      )
+      if (!target || typeof target.scrollIntoView !== 'function') return
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      target.scrollIntoView({ block: 'nearest', behavior: reducedMotion ? 'auto' : 'smooth' })
+    })
+    return () => cancelAnimationFrame(rafId)
+  }, [activeField])
 
   async function handleConfirmReviewed() {
     if (!onConfirmReviewed || confirming) return
@@ -98,7 +149,7 @@ export function Smarter({
       : 'Качество цели проверяет команда (заполненность ≠ оценка)'
 
   return (
-    <div className="artifact smarter">
+    <div ref={containerRef} className="artifact smarter">
       <header className="smarter-header">
         <h1>SMARTER-цель проекта</h1>
         <div className="smarter-status-bar" aria-live="polite">
@@ -170,7 +221,7 @@ export function Smarter({
       </details>
       <div className="smarter-criteria">
         {smarterCriteria.map(({ id, letter, name, label, prompt }, index) => {
-          const expanded = value.expanded === id
+          const expanded = activeExpanded === id
           const state = states[index]
           const hasText = state !== 'empty'
           return (
@@ -180,8 +231,11 @@ export function Smarter({
               className={expanded ? 'smarter-criterion smarter-criterion--open' : 'smarter-criterion'}>
               <button type="button" className="smarter-criterion-toggle" id={`smarter-toggle-${id}`}
                 aria-expanded={expanded} aria-controls={`smarter-field-${id}`}
-                onFocus={() => onFieldFocus?.(id)}
-                onClick={() => onChange({ ...value, expanded: expanded ? null : id })}>
+                onClick={() => {
+                  setCollapsedActiveField(resolveCollapsedActiveField(id, expanded, activeField))
+                  if (!expanded) onFieldFocus?.(id)
+                  onChange({ ...value, expanded: expanded ? null : id })
+                }}>
                 <span className="smarter-letter" aria-hidden="true">{letter}</span>
                 <span className="smarter-criterion-copy">
                   <span>{label} <small lang="en">{name}</small></span>
