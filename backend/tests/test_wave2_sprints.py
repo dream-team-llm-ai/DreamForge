@@ -486,28 +486,48 @@ async def test_sprints_version_conflict_idor_and_membership_patch(
     assert foreign_items_put.status_code == 404
     assert ErrorResponse.model_validate(foreign_items_put.json()).error.code == "NOT_FOUND"
 
-    # 6. Удаляем member_id из проекта: PATCH только goal не должен падать на старом member_id!
+    # 6. Удаляем member_id из проекта: незавершённый спринт очищается и получает version == 2.
     del_member = await client.delete(
         f"/api/v1/projects/{project_id}/members/{member_id}",
         headers=headers,
     )
     assert del_member.status_code == 204
 
+    after_del = await client.get(
+        f"/api/v1/projects/{project_id}/sprints/{sprint_id}",
+        headers=headers,
+    )
+    assert after_del.status_code == 200, after_del.text
+    after_del_data = after_del.json()
+    assert after_del_data["version"] == 2
+    assert [m["user_id"] for m in after_del_data["team_availability"]["members"]] == [owner_id]
+    assert after_del_data["implementation_plan"][0]["assignee_user_id"] is None
+
+    stale_after_del = await client.patch(
+        f"/api/v1/projects/{project_id}/sprints/{sprint_id}",
+        headers=headers,
+        json={"expected_version": 1, "goal": "Устаревшая версия после удаления"},
+    )
+    assert stale_after_del.status_code == 409
+    assert (
+        ErrorResponse.model_validate(stale_after_del.json()).error.code == "SPRINT_VERSION_CONFLICT"
+    )
+
     patch_goal = await client.patch(
         f"/api/v1/projects/{project_id}/sprints/{sprint_id}",
         headers=headers,
-        json={"expected_version": 1, "goal": "Обновлённая цель после ухода участника"},
+        json={"expected_version": 2, "goal": "Обновлённая цель после ухода участника"},
     )
     assert patch_goal.status_code == 200, patch_goal.text
     assert patch_goal.json()["goal"] == "Обновлённая цель после ухода участника"
-    assert patch_goal.json()["version"] == 2
+    assert patch_goal.json()["version"] == 3
 
     # Но явная передача удалённого member_id в team_availability или implementation_plan -> 422.
     patch_removed_avail = await client.patch(
         f"/api/v1/projects/{project_id}/sprints/{sprint_id}",
         headers=headers,
         json={
-            "expected_version": 2,
+            "expected_version": 3,
             "team_availability": {"members": [{"user_id": member_id, "hours": 8}]},
         },
     )
@@ -518,7 +538,7 @@ async def test_sprints_version_conflict_idor_and_membership_patch(
         f"/api/v1/projects/{project_id}/sprints/{sprint_id}",
         headers=headers,
         json={
-            "expected_version": 2,
+            "expected_version": 3,
             "implementation_plan": [{"action": "Шаг", "assignee_user_id": member_id}],
         },
     )

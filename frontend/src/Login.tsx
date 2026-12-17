@@ -5,7 +5,7 @@ import { PasswordReset } from './PasswordReset'
 import { accountApi } from './api/account'
 import { errorMessage } from './api/client'
 import type { AuthTokenResponse } from './api/types'
-import { navigate } from './router'
+import { navigate, parseRoute, routePath, savePendingInviteRoute } from './router'
 import { Field, PrimaryButton } from './ui'
 
 export function Login({ onComplete }: { onComplete: (session: AuthTokenResponse) => void }) {
@@ -83,6 +83,10 @@ export function Login({ onComplete }: { onComplete: (session: AuthTokenResponse)
         Нет аккаунта? <a className="text-button" href="/register" onClick={event => {
           event.preventDefault()
           attempt.current?.abort()
+          const currentRoute = parseRoute()
+          if (currentRoute.name === 'invite' && currentRoute.token) {
+            savePendingInviteRoute(routePath(currentRoute))
+          }
           navigate('/register')
         }}>Зарегистрироваться</a>
       </p>

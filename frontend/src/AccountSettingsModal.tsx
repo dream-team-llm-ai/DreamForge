@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type Key
 import eyeIcon from '../registration-eye.svg'
 import { EmailCodeForm } from './EmailCodeForm'
 import { accountApi, type Profile } from './api/account'
-import { errorMessage } from './api/client'
+import { errorMessage, getAccessToken } from './api/client'
 import type { AuthTokenResponse } from './api/types'
 import { Field } from './ui'
 import { LegalLinks } from './Legal'
@@ -134,6 +134,16 @@ function AccountSettingsContent({
   const [deleteError, setDeleteError] = useState('')
 
   const anyBusy = avatarBusy || profileBusy || passwordBusy || deleteBusy || emailBusy
+  const mountedRef = useRef(true)
+  const profileIdRef = useRef(profile.id)
+  profileIdRef.current = profile.id
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     onBusyChange(anyBusy)
@@ -183,6 +193,8 @@ function AccountSettingsContent({
       setProfileError('Имя должно содержать от 1 до 200 символов.')
       return
     }
+    const requestUserId = profile.id
+    const requestToken = getAccessToken()
     setProfileBusy(true)
     setProfileError('')
     setProfileNotice('')
@@ -194,7 +206,15 @@ function AccountSettingsContent({
           username: username.trim().toLowerCase() || null,
           current_password: profilePassword,
         } : {}),
-      })
+      }, { expectedUserId: requestUserId, expectedToken: requestToken })
+      if (
+        !mountedRef.current ||
+        profileIdRef.current !== requestUserId ||
+        updated.user.id !== requestUserId ||
+        getAccessToken() !== updated.access_token
+      ) {
+        return
+      }
       setName(updated.user.name)
       setEmail(updated.user.email)
       setUsername(updated.user.username ?? '')
@@ -202,9 +222,11 @@ function AccountSettingsContent({
       onProfileChange?.(updated)
       setProfileNotice('Профиль обновлён.')
     } catch (error) {
-      setProfileError(errorMessage(error, 'Не удалось сохранить профиль.'))
+      if (mountedRef.current && profileIdRef.current === requestUserId) {
+        setProfileError(errorMessage(error, 'Не удалось сохранить профиль.'))
+      }
     } finally {
-      setProfileBusy(false)
+      if (mountedRef.current) setProfileBusy(false)
     }
   }
 
@@ -223,6 +245,8 @@ function AccountSettingsContent({
       setPasswordError('Новые пароли не совпадают.')
       return
     }
+    const requestUserId = profile.id
+    const requestToken = getAccessToken()
     setPasswordBusy(true)
     setPasswordError('')
     setPasswordNotice('')
@@ -230,32 +254,54 @@ function AccountSettingsContent({
       const updated = await accountApi.changePassword({
         current_password: currentPassword,
         new_password: newPassword,
-      })
+      }, { expectedUserId: requestUserId, expectedToken: requestToken })
+      if (
+        !mountedRef.current ||
+        profileIdRef.current !== requestUserId ||
+        updated.user.id !== requestUserId ||
+        getAccessToken() !== updated.access_token
+      ) {
+        return
+      }
       setCurrentPassword('')
       setNewPassword('')
       setConfirmPassword('')
       onProfileChange?.(updated)
       setPasswordNotice('Пароль обновлён.')
     } catch (error) {
-      setPasswordError(errorMessage(error, 'Не удалось изменить пароль.'))
+      if (mountedRef.current && profileIdRef.current === requestUserId) {
+        setPasswordError(errorMessage(error, 'Не удалось изменить пароль.'))
+      }
     } finally {
-      setPasswordBusy(false)
+      if (mountedRef.current) setPasswordBusy(false)
     }
   }
 
   async function handleDeleteSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (anyBusy || !confirmed || !deletePassword) return
+    const requestUserId = profile.id
+    const requestToken = getAccessToken()
     setDeleteBusy(true)
     setDeleteError('')
     try {
       await accountApi.deleteAccount({ current_password: deletePassword })
+      if (
+        !mountedRef.current ||
+        profileIdRef.current !== requestUserId ||
+        !requestToken ||
+        getAccessToken() !== requestToken
+      ) {
+        return
+      }
       onClose()
       onAccountDeleted?.()
     } catch (error) {
-      setDeleteError(errorMessage(error, 'Не удалось удалить аккаунт.'))
+      if (mountedRef.current && profileIdRef.current === requestUserId) {
+        setDeleteError(errorMessage(error, 'Не удалось удалить аккаунт.'))
+      }
     } finally {
-      setDeleteBusy(false)
+      if (mountedRef.current) setDeleteBusy(false)
     }
   }
 
@@ -381,11 +427,27 @@ function AccountSettingsContent({
             <p>{profile.email} · {profile.email_verified ? 'Подтверждена' : 'Ожидает подтверждения'}</p>
             {!emailChanging && !profile.email_verified && <EmailCodeForm address={profile.email}
               onBusyChange={setEmailBusy} onComplete={updated => {
+                if (
+                  !mountedRef.current ||
+                  profileIdRef.current !== profile.id ||
+                  updated.user.id !== profile.id ||
+                  getAccessToken() !== updated.access_token
+                ) {
+                  return
+                }
                 onProfileChange?.(updated)
                 setEmailNotice('Почта подтверждена.')
               }} />}
             {emailChanging && <EmailCodeForm key={profile.email} address={profile.email} change
               onBusyChange={setEmailBusy} onComplete={updated => {
+                if (
+                  !mountedRef.current ||
+                  profileIdRef.current !== profile.id ||
+                  updated.user.id !== profile.id ||
+                  getAccessToken() !== updated.access_token
+                ) {
+                  return
+                }
                 setEmail(updated.user.email)
                 onProfileChange?.(updated)
                 setEmailChanging(false)
@@ -562,6 +624,7 @@ export function AccountSettingsModal({
     >
       {open && (
         <AccountSettingsContent
+          key={profile.id}
           profile={profile}
           onClose={onClose}
           onBusyChange={handleBusyChange}

@@ -22,7 +22,7 @@ import type {
   MaterialOut,
 } from '../api/types'
 import { PrimaryButton } from '../ui'
-import { formatStaleRevisions, type StaleDraftInfo } from './hooks/useWorkspaceTrainer'
+import { formatStaleRevisions, type SendOverride, type StaleDraftInfo } from './hooks/useWorkspaceTrainer'
 import { Icon, IconButton } from './Icon'
 import { renderTrainerMarkdown } from './trainerMarkdown'
 import './trainer.css'
@@ -202,8 +202,10 @@ const SMARTER_CONTEXT_MODIFIER =
 const SMARTER_FIELD_CONTEXT_TARGET =
   String.raw`(?:${SMARTER_CONTEXT_MODIFIER}\s+){0,2}(?:[:«„“"'()]\s*)*` +
   String.raw`(?<![\p{L}\p{N}_])(?:${SMARTER_FIELD_NAMES.map(([, names]) => names).join('|')})(?![\p{L}\p{N}_])(?:\s*[»”“"'()]+)?`
+const SMARTER_TARGET_MARKER =
+  String.raw`(?<![\p{L}\p{N}_])(?:только|именно|черновик|вариант|формулировк[\p{L}\p{N}_]*|правк[\p{L}\p{N}_]*|обновлен[\p{L}\p{N}_]*|изменен[\p{L}\p{N}_]*|текст)\s+`
 const SMARTER_FIELD_CONTEXT = new RegExp(
-  String.raw`(?<![\p{L}\p{N}_])(?:в|во|к|ко|до|по|из|на\s+основе|с\s+уч[её]том|без|кроме|для|о|об|про|при|ради|исходя\s+из|опираясь\s+на|учитывая)\s+${SMARTER_FIELD_CONTEXT_TARGET}` +
+  String.raw`(?<![\p{L}\p{N}_])(?:в|во|к|ко|до|по|из|на\s+основе|с\s+уч[её]том|без|кроме|(?<!${SMARTER_TARGET_MARKER})для|о|об|про|при|ради|исходя\s+из|опираясь\s+на|учитывая)\s+${SMARTER_FIELD_CONTEXT_TARGET}` +
   String.raw`(?:(?:\s+и\s+|\s*,\s*)${SMARTER_FIELD_CONTEXT_TARGET})*`,
   'giu',
 )
@@ -274,7 +276,13 @@ type TrainerProps = {
   onSwitchField?: (field: string) => void
   onDraft: (value: string) => void
   onMaterialIds: (ids: string[]) => void
-  onSend: (text: string, topic?: PromptId, quickReplySourceIds?: string[], useOriginalSources?: boolean) => void
+  onSend: (
+    text: string,
+    topic?: PromptId,
+    quickReplySourceIds?: string[],
+    useOriginalSources?: boolean,
+    override?: SendOverride,
+  ) => void
   onApplyDraft: (dialogId: string, draft: DraftOut, rationale?: string) => Promise<void>
   onDismissDraft: (dialogId: string, draft: DraftOut) => Promise<void>
   onRebuildDraft?: (draft: DraftOut) => Promise<void> | void
@@ -752,7 +760,13 @@ export function Trainer({
     : starterPrompts
 
   function sendQuickReply(text: string, index: number) {
-    onSend(text, undefined, quickReplySourceIds(dialog?.messages ?? [], index, mode, materials))
+    onSend(
+      text,
+      undefined,
+      quickReplySourceIds(dialog?.messages ?? [], index, mode, materials),
+      true,
+      { preserveComposer: true },
+    )
   }
 
   function handleStyleKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
@@ -996,7 +1010,12 @@ export function Trainer({
               <p className="trainer-message-text">{stage.greeting}</p>
               <div className="trainer-context-prompts">
                 {stage.prompts.map(prompt => (
-                  <button type="button" key={prompt} disabled={busy} onClick={() => onSend(prompt)}>
+                  <button
+                    type="button"
+                    key={prompt}
+                    disabled={busy}
+                    onClick={() => onSend(prompt, undefined, undefined, false, { preserveComposer: true })}
+                  >
                     {prompt}
                   </button>
                 ))}

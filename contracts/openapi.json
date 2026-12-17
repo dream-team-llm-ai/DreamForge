@@ -1773,6 +1773,7 @@
         "type": "object"
       },
       "EvidenceQuote": {
+        "additionalProperties": false,
         "description": "Цитата из проектного материала с привязкой к коду источника.",
         "properties": {
           "quote": {
@@ -8056,7 +8057,7 @@
     },
     "/api/v1/health": {
       "get": {
-        "description": "Проверяет соединение с SQLite, ключевые таблицы схемы и возвращает статус сервиса.",
+        "description": "Проверяет соединение с SQLite, ключевые таблицы, столбцы и ревизию миграций.",
         "operationId": "health_health_check",
         "responses": {
           "200": {
@@ -14163,6 +14164,16 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectMemberOut"
+                }
+              }
+            },
+            "description": "Участник уже состоит в проекте"
+          },
           "201": {
             "content": {
               "application/json": {
@@ -15899,6 +15910,23 @@
               "title": "Sprint Id",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "expected_version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Version"
+            }
           }
         ],
         "responses": {
@@ -16258,6 +16286,23 @@
             "schema": {
               "title": "Sprint Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected_version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Version"
             }
           }
         ],

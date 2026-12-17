@@ -6,6 +6,7 @@ import {
   apiRequest,
   errorMessage,
   getAccessToken,
+  readStoredAccessToken,
   setUnauthorizedHandler,
 } from './api/client'
 import { projectApi } from './api/projects'
@@ -19,7 +20,13 @@ import { ProjectCreation } from './ProjectCreation'
 import { ProjectInvite } from './ProjectInvite'
 import { ProjectsListCard, type ProjectSortMode } from './ProjectsList'
 import { Registration } from './Registration'
-import { routePath, useRoute } from './router'
+import {
+  consumePendingInviteRoute,
+  readPendingInviteRoute,
+  routePath,
+  savePendingInviteRoute,
+  useRoute,
+} from './router'
 import { applyDocumentSeo, resolveRouteSeo } from './seo'
 import { AppHeader, BackLink, SkipLink, SupportPageLayout } from './ui'
 import './projectActions.css'
@@ -45,12 +52,31 @@ export function resolveAuthStorageAction(
   return nextToken ? 'reload' : 'logout'
 }
 
+export { readStoredAccessToken }
+
+/** Проверяет, принадлежит ли завершённый запрос профиля/удаления активному поколению и пользователю. */
+export function canApplySessionMutation(params: {
+  boundEpoch: number
+  currentEpoch: number
+  boundUserId: string | undefined
+  currentUserId: string | undefined
+  nextUserId?: string
+  hasToken: boolean
+}): boolean {
+  if (!params.hasToken) return false
+  if (params.boundEpoch !== params.currentEpoch) return false
+  if (!params.boundUserId || !params.currentUserId || params.currentUserId !== params.boundUserId) return false
+  if (params.nextUserId !== undefined && params.nextUserId !== params.boundUserId) return false
+  return true
+}
+
 export function App() {
   const [route, go] = useRoute()
   const [sessionUser, setSessionUser] = useState<Profile | null>(null)
   const [authLoading, setAuthLoading] = useState(() => accountApi.hasToken())
   const [authError, setAuthError] = useState('')
   const [authEpoch, setAuthEpoch] = useState(0)
+  const authEpochRef = useRef(0)
   const [loaded, setLoaded] = useState<ProjectLoad>()
   const [demoBusy, setDemoBusy] = useState(false)
   const [demoError, setDemoError] = useState('')
@@ -62,12 +88,15 @@ export function App() {
   const clearSession = useCallback(() => {
     try {
       accountApi.clearSession()
+      consumePendingInviteRoute()
     } finally {
+      authEpochRef.current += 1
+      sessionUserRef.current = null
       setSessionUser(null)
       setAuthLoading(false)
       setAuthError('')
       setLoaded(undefined)
-      setAuthEpoch(epoch => epoch + 1)
+      setAuthEpoch(authEpochRef.current)
       go('/login', { replace: true })
     }
   }, [go])
@@ -75,12 +104,15 @@ export function App() {
   const handleLogout = useCallback(() => {
     try {
       void accountApi.logout()
+      consumePendingInviteRoute()
     } finally {
+      authEpochRef.current += 1
+      sessionUserRef.current = null
       setSessionUser(null)
       setAuthLoading(false)
       setAuthError('')
       setLoaded(undefined)
-      setAuthEpoch(epoch => epoch + 1)
+      setAuthEpoch(authEpochRef.current)
       go('/login', { replace: true })
     }
   }, [go])
@@ -89,11 +121,13 @@ export function App() {
     (failedToken: string | null) => {
       const currentToken = getAccessToken()
       if (currentToken && failedToken && currentToken !== failedToken) {
+        authEpochRef.current += 1
+        sessionUserRef.current = null
         setSessionUser(null)
         setAuthLoading(true)
         setAuthError('')
         setLoaded(undefined)
-        setAuthEpoch(epoch => epoch + 1)
+        setAuthEpoch(authEpochRef.current)
         return
       }
       clearSession()
@@ -110,13 +144,15 @@ export function App() {
     function onStorage(event: StorageEvent) {
       const action = resolveAuthStorageAction(event)
       if (action === 'ignore') return
-      if (action === 'logout') {
-        accountApi.clearSession()
+      const storedToken = readStoredAccessToken()
+      authEpochRef.current += 1
+      sessionUserRef.current = null
+      if (action === 'logout' && !storedToken) {
         setSessionUser(null)
         setAuthLoading(false)
         setAuthError('')
         setLoaded(undefined)
-        setAuthEpoch(epoch => epoch + 1)
+        setAuthEpoch(authEpochRef.current)
         go('/login', { replace: true })
         return
       }
@@ -124,7 +160,7 @@ export function App() {
       setAuthLoading(true)
       setAuthError('')
       setLoaded(undefined)
-      setAuthEpoch(epoch => epoch + 1)
+      setAuthEpoch(authEpochRef.current)
     }
 
     window.addEventListener('storage', onStorage)
@@ -133,6 +169,7 @@ export function App() {
 
   useEffect(() => {
     if (!accountApi.hasToken()) {
+      sessionUserRef.current = null
       setSessionUser(null)
       setAuthLoading(false)
       setAuthError('')
@@ -144,19 +181,36 @@ export function App() {
     }
 
     const controller = new AbortController()
+    const requestEpoch = authEpochRef.current
+    const requestToken = getAccessToken()
     setAuthLoading(true)
     setAuthError('')
 
     void accountApi
       .me(controller.signal)
       .then(user => {
-        if (controller.signal.aborted || !accountApi.hasToken()) return
+        if (
+          controller.signal.aborted ||
+          authEpochRef.current !== requestEpoch ||
+          getAccessToken() !== requestToken ||
+          !accountApi.hasToken()
+        ) {
+          return
+        }
+        sessionUserRef.current = user
         setSessionUser(user)
         setAuthLoading(false)
         setAuthError('')
       })
       .catch(error => {
-        if (controller.signal.aborted || !accountApi.hasToken()) return
+        if (
+          controller.signal.aborted ||
+          authEpochRef.current !== requestEpoch ||
+          getAccessToken() !== requestToken ||
+          !accountApi.hasToken()
+        ) {
+          return
+        }
         if (error instanceof ApiError && error.status === 401) return
         setAuthError(errorMessage(error, 'Не удалось проверить авторизацию.'))
         setAuthLoading(false)
@@ -249,6 +303,12 @@ export function App() {
   }, [go, route])
 
   useEffect(() => {
+    if (route.name === 'invite' && !sessionUser && route.token) {
+      savePendingInviteRoute(routePath(route))
+    }
+  }, [route, sessionUser])
+
+  useEffect(() => {
     if (redirect) go(redirect, { replace: true })
   }, [go, redirect])
 
@@ -259,21 +319,61 @@ export function App() {
   }, [route, projectId, result, project])
 
   function completeAuthentication(next: AuthTokenResponse) {
+    authEpochRef.current += 1
+    sessionUserRef.current = next.user
+    setAuthEpoch(authEpochRef.current)
     setSessionUser(next.user)
     setAuthLoading(false)
     setAuthError('')
     setLoaded(undefined)
-    if (route.name !== 'invite') go('/projects', { replace: true })
+    if (route.name === 'invite') {
+      consumePendingInviteRoute()
+      return
+    }
+    if (route.name === 'register' && readPendingInviteRoute()) {
+      return
+    }
+    const pendingInvite = consumePendingInviteRoute()
+    go(pendingInvite ?? '/projects', { replace: true })
   }
 
-  function handleProfileChange(next: AuthTokenResponse) {
-    if (!accountApi.hasToken()) return
-    setSessionUser(next.user)
-  }
+  const boundEpoch = authEpochRef.current
+  const boundUserId = sessionUser?.id
 
-  function handleAccountDeleted() {
+  const handleProfileChange = useCallback(
+    (next: AuthTokenResponse) => {
+      if (
+        !canApplySessionMutation({
+          boundEpoch,
+          currentEpoch: authEpochRef.current,
+          boundUserId,
+          currentUserId: sessionUserRef.current?.id,
+          nextUserId: next.user.id,
+          hasToken: accountApi.hasToken(),
+        })
+      ) {
+        return
+      }
+      sessionUserRef.current = next.user
+      setSessionUser(next.user)
+    },
+    [boundEpoch, boundUserId],
+  )
+
+  const handleAccountDeleted = useCallback(() => {
+    if (
+      !canApplySessionMutation({
+        boundEpoch,
+        currentEpoch: authEpochRef.current,
+        boundUserId,
+        currentUserId: sessionUserRef.current?.id,
+        hasToken: accountApi.hasToken(),
+      })
+    ) {
+      return
+    }
     clearSession()
-  }
+  }, [boundEpoch, boundUserId, clearSession])
 
   function openProjects() {
     go('/projects')

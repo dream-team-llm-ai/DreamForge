@@ -37,7 +37,11 @@ from app.schemas.team_review import (
     TeamReviewItemsData,
 )
 from app.services.artifact import persist_artifact_version
-from app.services.backlog import apply_backlog_status_timestamps, initial_backlog_timestamps
+from app.services.backlog import (
+    apply_backlog_status_timestamps,
+    ensure_sprint_constraints_for_backlog_updates,
+    initial_backlog_timestamps,
+)
 from app.services.membership import get_accessible_project
 from app.services.team_review import to_team_review_out
 from app.storage.database import begin_immediate
@@ -45,6 +49,7 @@ from app.storage.models import (
     AiDraft,
     Artifact,
     BacklogItem,
+    Material,
     Project,
     ProjectMember,
     Sprint,
@@ -102,6 +107,49 @@ def _normalize_rationale(rationale: str | None) -> str | None:
         return None
     cleaned = rationale.strip()
     return cleaned or None
+
+
+def _norm_plan_action(action: str) -> str:
+    return " ".join(action.split()).casefold()
+
+
+def _merge_sprint_implementation_plan(
+    patch_json: dict[str, Any],
+    patch_plan: list[ImplementationPlanItem],
+    existing_plan_raw: list[Any] | None,
+) -> list[ImplementationPlanItem]:
+    """Сохраняет прежний план или assignee_user_id при обновлении существующего спринта."""
+    existing_plan = [
+        ImplementationPlanItem.model_validate(step)
+        for step in (existing_plan_raw or [])
+        if isinstance(step, dict)
+    ]
+    if existing_plan and ("implementation_plan" not in patch_json or not patch_plan):
+        return existing_plan
+    if not existing_plan or not patch_plan:
+        return list(patch_plan)
+
+    by_action_order: dict[tuple[str, int], str] = {}
+    action_assignees: dict[str, list[str | None]] = {}
+    for idx, prev_step in enumerate(existing_plan):
+        norm_action = _norm_plan_action(prev_step.action)
+        action_assignees.setdefault(norm_action, []).append(prev_step.assignee_user_id)
+        if prev_step.assignee_user_id is not None:
+            by_action_order[(norm_action, idx)] = prev_step.assignee_user_id
+
+    merged: list[ImplementationPlanItem] = []
+    for idx, step in enumerate(patch_plan):
+        if step.assignee_user_id is None:
+            norm_action = _norm_plan_action(step.action)
+            matched_assignee = by_action_order.get((norm_action, idx))
+            if matched_assignee is None:
+                candidates = action_assignees.get(norm_action) or []
+                if len(candidates) == 1:
+                    matched_assignee = candidates[0]
+            if matched_assignee is not None:
+                step = step.model_copy(update={"assignee_user_id": matched_assignee})
+        merged.append(step)
+    return merged
 
 
 def _build_sprint_detail_out(sprint: Sprint, items: list[BacklogItem]) -> SprintDetailOut:
@@ -260,6 +308,58 @@ async def _apply_artifact_draft(
             },
         )
 
+    base_materials = draft.base_revisions_json.get("materials")
+    if isinstance(base_materials, dict) and base_materials:
+        mat_codes = [str(code).strip().upper() for code in base_materials if str(code).strip()]
+        mat_rows = list(
+            (
+                await session.scalars(
+                    select(Material).where(
+                        Material.project_id == project_id,
+                        Material.code.in_(mat_codes),
+                    )
+                )
+            ).all()
+        )
+        current_by_code = {row.code.strip().upper(): row for row in mat_rows}
+        for raw_code, expected_meta in base_materials.items():
+            code = str(raw_code).strip().upper()
+            row = current_by_code.get(code)
+            expected_status = (
+                expected_meta.get("status") if isinstance(expected_meta, dict) else None
+            )
+            expected_updated_at = (
+                expected_meta.get("updated_at") if isinstance(expected_meta, dict) else None
+            )
+            if (
+                row is None
+                or row.status != "conducted"
+                or expected_status != "conducted"
+                or not isinstance(expected_updated_at, str)
+                or row.updated_at.isoformat() != expected_updated_at
+            ):
+                raise AppError(
+                    code="DRAFT_STALE",
+                    message=(
+                        "Исходные материалы анализа были изменены или удалены "
+                        "после создания черновика"
+                    ),
+                    status_code=409,
+                    details={
+                        "base_revisions": copy.deepcopy(draft.base_revisions_json),
+                        "current_revisions": {
+                            "materials": {
+                                c: (
+                                    {"status": r.status, "updated_at": r.updated_at.isoformat()}
+                                    if (r := current_by_code.get(c)) is not None
+                                    else None
+                                )
+                                for c in mat_codes
+                            }
+                        },
+                    },
+                )
+
     candidate_data = copy.deepcopy(artifact.data_json) if artifact is not None else {}
     candidate_data.update(copy.deepcopy(draft.patch_json))
     if module == "research_analysis" and artifact is not None:
@@ -390,6 +490,25 @@ async def _apply_backlog_draft(
             },
         )
 
+    raw_items = draft.patch_json.get("items")
+    sprint_updates: list[tuple[BacklogItem, float | None, int | None]] = []
+    for idx, item in enumerate(patch.items):
+        if item.id is None:
+            continue
+        raw_item = (
+            raw_items[idx]
+            if isinstance(raw_items, list)
+            and idx < len(raw_items)
+            and isinstance(raw_items[idx], dict)
+            else {}
+        )
+        row = by_id[item.id]
+        next_hours = item.estimate_hours if "estimate_hours" in raw_item else row.estimate_hours
+        next_sp = item.story_points if "story_points" in raw_item else row.story_points
+        sprint_updates.append((row, next_hours, next_sp))
+    if sprint_updates:
+        await ensure_sprint_constraints_for_backlog_updates(session, sprint_updates)
+
     existing_title_rows = [{"id": row.id, "title": row.title} for row in existing_rows]
     duplicate_warnings = find_duplicate_title_warnings(patch.items, existing_title_rows)
 
@@ -398,26 +517,44 @@ async def _apply_backlog_draft(
     updated_ids: list[str] = []
     next_position = len(existing_rows)
 
-    for item in patch.items:
+    for idx, item in enumerate(patch.items):
         if item.id is not None:
+            raw_item = (
+                raw_items[idx]
+                if isinstance(raw_items, list)
+                and idx < len(raw_items)
+                and isinstance(raw_items[idx], dict)
+                else {}
+            )
             row = by_id[item.id]
-            row.title = item.title
-            row.item_type = item.item_type
-            row.priority = item.priority
-            apply_backlog_status_timestamps(row, item.status, now)
-            row.epic = item.epic
+            if "title" in raw_item and item.title is not None:
+                row.title = item.title
+            if "item_type" in raw_item:
+                row.item_type = item.item_type
+            if "priority" in raw_item:
+                row.priority = item.priority
+            if "status" in raw_item:
+                apply_backlog_status_timestamps(row, item.status, now)
+            if "epic" in raw_item:
+                row.epic = item.epic
             # Инвариант 2.2: если модель прислала None, сохраняем прежнее назначение команды.
-            if item.assignee_user_id is not None:
+            if "assignee_user_id" in raw_item and item.assignee_user_id is not None:
                 row.assignee_user_id = item.assignee_user_id
-            row.executor = item.executor
-            row.executor_reason = item.executor_reason
-            row.estimate_hours = item.estimate_hours
-            row.story_points = item.story_points
-            row.acceptance_criteria_json = list(item.acceptance_criteria)
+            if "executor" in raw_item:
+                row.executor = item.executor
+            if "executor_reason" in raw_item:
+                row.executor_reason = item.executor_reason
+            if "estimate_hours" in raw_item:
+                row.estimate_hours = item.estimate_hours
+            if "story_points" in raw_item:
+                row.story_points = item.story_points
+            if "acceptance_criteria" in raw_item:
+                row.acceptance_criteria_json = list(item.acceptance_criteria)
             row.version += 1
             row.updated_at = now
             updated_ids.append(row.id)
         else:
+            assert item.title is not None
             started_at, completed_at = initial_backlog_timestamps(item.status, now)
             new_row = BacklogItem(
                 project_id=project.id,
@@ -680,7 +817,16 @@ async def _apply_sprint_draft(
             details={"capacity_summary": capacity.model_dump(mode="json")},
         )
 
-    plan_json = [step.model_dump(mode="json") for step in patch.implementation_plan]
+    effective_plan = (
+        _merge_sprint_implementation_plan(
+            draft.patch_json,
+            patch.implementation_plan,
+            sprint.implementation_plan_json,
+        )
+        if draft.target_id is not None
+        else patch.implementation_plan
+    )
+    plan_json = [step.model_dump(mode="json") for step in effective_plan]
     avail_json = effective_avail.model_dump(mode="json")
     if draft.target_id is not None:
         sprint.title = patch.sprint_title

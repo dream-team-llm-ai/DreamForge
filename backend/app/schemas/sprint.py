@@ -6,6 +6,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema, field_validator, model_validator
@@ -466,6 +467,12 @@ class SprintItemCapacityInput:
     story_points: int | None
 
 
+def _round2(value: float) -> float:
+    """Округляет число до 2 знаков по правилу ROUND_HALF_UP (1.125 -> 1.13)."""
+    rounded = float(Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    return 0.0 if rounded == 0.0 else rounded
+
+
 def compute_sprint_capacity(
     *,
     capacity_unit: CapacityUnit,
@@ -474,12 +481,12 @@ def compute_sprint_capacity(
     items: Sequence[SprintItemCapacityInput],
 ) -> SprintCapacitySummary:
     """Единый чистый расчёт доступной ёмкости, суммы оценок, перегруза и задач без оценки."""
-    raw_member_hours = round(sum(member.hours for member in team_availability.members), 2)
-    reserve_hours = round(team_availability.reserve_hours, 2)
-    available_hours = round(max(0.0, raw_member_hours - reserve_hours), 2)
+    raw_member_hours = _round2(sum(member.hours for member in team_availability.members))
+    reserve_hours = _round2(team_availability.reserve_hours)
+    available_hours = _round2(max(0.0, raw_member_hours - reserve_hours))
 
     if capacity_limit is not None:
-        effective_limit = round(float(capacity_limit), 2)
+        effective_limit = _round2(float(capacity_limit))
     elif capacity_unit == "hours":
         effective_limit = available_hours
     else:
@@ -494,8 +501,8 @@ def compute_sprint_capacity(
         else:
             planned_raw += float(estimate)
 
-    planned_total = round(planned_raw, 2)
-    remaining_capacity = round(effective_limit - planned_total, 2)
+    planned_total = _round2(planned_raw)
+    remaining_capacity = _round2(effective_limit - planned_total)
     over_capacity = (planned_total - effective_limit) > _CAPACITY_EPSILON
 
     return SprintCapacitySummary(

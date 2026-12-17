@@ -148,15 +148,76 @@ export interface SendOverride {
   targetId?: string | null
   style?: TrainerStyle
   statusNotice?: string
+  preserveComposer?: boolean
+  dialogId?: string
+  clientMessageId?: string
 }
 
-interface FailedSendParams {
+export interface FailedSendSnapshot {
+  text: string
+  mode: TrainerMode
+  activeField: string | null
+  targetId: string | null
+  style: TrainerStyle
+  sourceIds: string[]
+  dialogId: string
+  clientMessageId: string
+  topic?: PromptId
+  preserveComposer?: boolean
+  statusNotice?: string
+}
+
+/** Определяет, должна ли отправка не затрагивать набранный текст и выбранные источники в форме. */
+export function shouldPreserveComposerOnSend(params: {
+  override?: SendOverride
+  quickReplySourceIds?: string[]
+  topic?: PromptId
+}): boolean {
+  if (params.override?.preserveComposer !== undefined) return params.override.preserveComposer
+  return params.override !== undefined || params.quickReplySourceIds !== undefined || params.topic !== undefined
+}
+
+/** Создаёт полный снимок параметров неудачной отправки для независимого повтора. */
+export function buildFailedSendSnapshot(params: FailedSendSnapshot): FailedSendSnapshot {
+  return {
+    text: params.text,
+    mode: params.mode,
+    activeField: params.activeField,
+    targetId: params.targetId,
+    style: params.style,
+    sourceIds: [...params.sourceIds],
+    dialogId: params.dialogId,
+    clientMessageId: params.clientMessageId,
+    topic: params.topic,
+    preserveComposer: params.preserveComposer,
+    statusNotice: params.statusNotice,
+  }
+}
+
+/** Преобразует снимок неудачной отправки в аргументы вызова send() без опоры на текущее состояние UI. */
+export function toRetrySendArgs(snapshot: FailedSendSnapshot): {
   text: string
   topic?: PromptId
-  quickReplySourceIds?: string[]
-  useOriginalSources: boolean
-  override?: SendOverride
-  mode: TrainerMode
+  quickReplySourceIds: string[]
+  useOriginalSources: true
+  override: SendOverride
+} {
+  return {
+    text: snapshot.text,
+    topic: snapshot.topic,
+    quickReplySourceIds: [...snapshot.sourceIds],
+    useOriginalSources: true,
+    override: {
+      mode: snapshot.mode,
+      activeField: snapshot.activeField,
+      targetId: snapshot.targetId,
+      style: snapshot.style,
+      dialogId: snapshot.dialogId,
+      clientMessageId: snapshot.clientMessageId,
+      preserveComposer: snapshot.preserveComposer,
+      statusNotice: snapshot.statusNotice,
+    },
+  }
 }
 
 /** Сбрасывает id первого диалога только при детерминированной 4xx-ошибке (не 409/429/504/таймауте). */
@@ -385,8 +446,8 @@ export function useWorkspaceTrainer(params: {
   const [pendingDialog, setPendingDialog] = useState<string>()
   const [chatError, setChatError] = useState('')
   const [sendError, setSendError] = useState<{ mode: TrainerMode; details: string }>()
-  const [lastFailedSend, setLastFailedSend] = useState<FailedSendParams | null>(null)
-  const lastFailedSendRef = useRef<FailedSendParams | null>(null)
+  const [lastFailedSend, setLastFailedSend] = useState<FailedSendSnapshot | null>(null)
+  const lastFailedSendRef = useRef<FailedSendSnapshot | null>(null)
   const [chatStatusNotice, setChatStatusNotice] = useState('')
 
   useEffect(() => {
@@ -502,6 +563,15 @@ export function useWorkspaceTrainer(params: {
       const effectiveMode = override?.mode ?? trainerMode
       const effectiveStyle = override?.style ?? trainerStyle
       const effectiveActiveField = override?.activeField !== undefined ? override.activeField : activeField
+      const effectiveTargetId =
+        override?.targetId !== undefined
+          ? override.targetId
+          : effectiveMode === 'sprint'
+            ? targetSprintId
+            : effectiveMode === 'team_review'
+              ? targetReviewId
+              : null
+      const preserveComposer = shouldPreserveComposerOnSend({ override, quickReplySourceIds, topic })
       const hasTooManyMaterials = !useOriginalSources && quickReplySourceIds === undefined && materialIds.length > 20
       if (sendLock.current || content.length < 1 || content.length > 4000 || hasTooManyMaterials) return
       if (!override && !useOriginalSources && quickReplySourceIds === undefined && content === draft.trim() && draftMode !== trainerMode) return
@@ -519,10 +589,13 @@ export function useWorkspaceTrainer(params: {
               dialogs.find(dialog => dialog.module_type === (override.mode === 'general' ? null : override.mode)))
         : trainerDialogSummary
 
-      const isFirst =
-        !effectiveDialogSummary || !persistedDialogIdsRef.current.has(effectiveDialogSummary.id)
+      const isFirst = override?.dialogId
+        ? !persistedDialogIdsRef.current.has(override.dialogId)
+        : !effectiveDialogSummary || !persistedDialogIdsRef.current.has(effectiveDialogSummary.id)
       let targetDialogId: string
-      if (!isFirst && effectiveDialogSummary) {
+      if (override?.dialogId) {
+        targetDialogId = override.dialogId
+      } else if (!isFirst && effectiveDialogSummary) {
         targetDialogId = effectiveDialogSummary.id
       } else {
         const existingPendingId = pendingNewDialogIdRef.current.get(effectiveDialogScope)
@@ -537,18 +610,21 @@ export function useWorkspaceTrainer(params: {
       const { payload: context, key } = trainerTurnPayload(
         targetDialogId, content, effectiveMode, effectiveActiveField,
         {
-          sprint: override?.targetId !== undefined ? override.targetId : targetSprintId,
-          team_review: override?.targetId !== undefined ? override.targetId : targetReviewId,
+          sprint: effectiveTargetId,
+          team_review: effectiveTargetId,
         },
         materialIds, quickReplySourceIds, useOriginalSources, effectiveStyle,
       )
       const sentMaterialIds = context.material_ids
-      if (!override && (!draft.trim() || quickReplySourceIds !== undefined)) changeDraft(text)
-      if (!override && quickReplySourceIds !== undefined) {
-        setMaterialIds(sentMaterialIds)
-      }
       const seq = ++sendSeqRef.current
-      const pending = pendingClientMessageIdRef.current.get(key) ?? { id: crypto.randomUUID(), accepted: false, seq }
+      const pending = pendingClientMessageIdRef.current.get(key) ?? {
+        id: override?.clientMessageId ?? crypto.randomUUID(),
+        accepted: false,
+        seq,
+      }
+      if (override?.clientMessageId && pending.id !== override.clientMessageId) {
+        pending.id = override.clientMessageId
+      }
       pending.seq = seq
       pendingClientMessageIdRef.current.set(key, pending)
       const clientMessageId = pending.id
@@ -679,14 +755,19 @@ export function useWorkspaceTrainer(params: {
           return { ...previous, [resolvedScope]: detail.id }
         })
         if (matchingTurn.run_status === 'failed') {
-          const failedParams: FailedSendParams = {
+          const failedParams = buildFailedSendSnapshot({
             text,
-            topic,
-            quickReplySourceIds,
-            useOriginalSources,
-            override,
             mode: effectiveMode,
-          }
+            activeField: effectiveActiveField,
+            targetId: effectiveTargetId,
+            style: effectiveStyle,
+            sourceIds: sentMaterialIds,
+            dialogId: targetDialogId,
+            clientMessageId,
+            topic,
+            preserveComposer,
+            statusNotice: override?.statusNotice,
+          })
           lastFailedSendRef.current = failedParams
           setLastFailedSend(failedParams)
           setSendError({ mode: effectiveMode, details: 'Предыдущий ход завершился ошибкой.' })
@@ -694,7 +775,7 @@ export function useWorkspaceTrainer(params: {
         }
         lastFailedSendRef.current = null
         setLastFailedSend(null)
-        if (!override) {
+        if (!preserveComposer) {
           setDraft(previous =>
             previous === text || (lastFailedDraftRef.current && previous.trim() === lastFailedDraftRef.current)
               ? ''
@@ -717,15 +798,20 @@ export function useWorkspaceTrainer(params: {
           return
         }
         if (seq !== sendSeqRef.current) return
-        if (!override) lastFailedDraftRef.current = content
-        const failedParams: FailedSendParams = {
+        if (!preserveComposer) lastFailedDraftRef.current = content
+        const failedParams = buildFailedSendSnapshot({
           text,
-          topic,
-          quickReplySourceIds,
-          useOriginalSources,
-          override,
           mode: effectiveMode,
-        }
+          activeField: effectiveActiveField,
+          targetId: effectiveTargetId,
+          style: effectiveStyle,
+          sourceIds: sentMaterialIds,
+          dialogId: targetDialogId,
+          clientMessageId,
+          topic,
+          preserveComposer,
+          statusNotice: override?.statusNotice,
+        })
         lastFailedSendRef.current = failedParams
         setLastFailedSend(failedParams)
         if (isFirst && shouldResetFailedFirstDialog(error)) {
@@ -956,12 +1042,13 @@ export function useWorkspaceTrainer(params: {
   const retryLastSend = useCallback(async () => {
     const saved = lastFailedSendRef.current
     if (!saved || saved.mode !== trainerMode) return
+    const args = toRetrySendArgs(saved)
     await send(
-      saved.text,
-      saved.topic,
-      saved.quickReplySourceIds,
-      saved.useOriginalSources,
-      saved.override,
+      args.text,
+      args.topic,
+      args.quickReplySourceIds,
+      args.useOriginalSources,
+      args.override,
     )
   }, [send, trainerMode])
 

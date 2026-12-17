@@ -1076,8 +1076,12 @@ def validate_draft(
     turn_nonce: str,
     functions_state_ids: Iterable[str] = (),
     untrusted_urls: Iterable[str] = (),
+    active_field: str | None = None,
+    expected_target_id: str | None = None,
+    allowed_result_urls: Iterable[str] = (),
 ) -> AIEnvelope:
     """Локально проверяет JSON-конверт, точные slice-цитаты, diff-гард и Output Guard."""
+    allowed_urls = tuple(allowed_result_urls)
     envelope = parse_and_validate_envelope(
         raw_text=raw_text,
         requested_mode=requested_mode,
@@ -1087,12 +1091,16 @@ def validate_draft(
         turn_nonce=turn_nonce,
         functions_state_ids=functions_state_ids,
         untrusted_urls=untrusted_urls,
+        active_field=active_field,
+        expected_target_id=expected_target_id,
+        allowed_result_urls=allowed_urls,
     )
     check_output_security(
         envelope,
         turn_nonce=turn_nonce,
         functions_state_ids=functions_state_ids,
         untrusted_urls=untrusted_urls,
+        allowed_urls=allowed_urls,
         current_artifact_data=current_artifact_data,
     )
     return envelope
