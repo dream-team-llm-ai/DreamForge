@@ -100,34 +100,56 @@ const TRAINER_SOURCE = new RegExp(
 const TRAINER_ITEM_TITLE =
   /(?<![\p{L}\p{N}_])((?:задач|карточк|пункт|шаг|гипотез|вопрос|элемент|названи)[\p{L}\p{N}_]*)\s*(?:«[^»]{1,160}»|„[^“]{1,160}“|“[^”]{1,160}”|"[^"]{1,160}"|'[^']{1,160}')/giu
 const TRAINER_NEGATED_OBJECT = /^\s*(?:(?:а|но)\s+)?не(?![\p{L}\p{N}_])/iu
+const TRAINER_CHUNK_SPLIT = /\s+(?:и|или)\s+|\s*,\s*/iu
+
+function collectActionTargets<T extends string>(
+  text: string,
+  options: {
+    quotedTitle: RegExp
+    action: RegExp
+    context: RegExp
+    chunkSplit: RegExp
+    targets: ReadonlyArray<{ key: T; pattern: RegExp }>
+  },
+): T[] {
+  const found = new Set<T>()
+  for (const clause of text.replace(options.quotedTitle, '$1 ').split(/[.!?;…\n]/u)) {
+    const actions = [...clause.matchAll(options.action)]
+    for (const [index, actionMatch] of actions.entries()) {
+      if (actionMatch[1]) continue
+      const object = clause
+        .slice(actionMatch.index + actionMatch[0].length, actions[index + 1]?.index)
+        .replace(options.context, ' ')
+      for (const chunk of object.split(options.chunkSplit)) {
+        if (TRAINER_NEGATED_OBJECT.test(chunk)) continue
+        let firstKey: T | undefined
+        let firstIndex = chunk.length
+        for (const { key, pattern } of options.targets) {
+          const match = pattern.exec(chunk)
+          if (match && match.index < firstIndex) {
+            firstKey = key
+            firstIndex = match.index
+          }
+        }
+        if (firstKey) found.add(firstKey)
+      }
+    }
+  }
+  return [...found]
+}
+
+const TRAINER_MODE_TARGETS = TRAINER_TARGETS.map(({ mode, pattern }) => ({ key: mode, pattern }))
 
 /** Собирает цели действий в порядке упоминания, исключая ссылки на источники. */
 export function detectTrainerMultiTargets(text: string, currentMode: TrainerMode): TrainerMode[] {
   if (currentMode === 'general') return []
-
-  const targets = new Set<TrainerMode>()
-  for (const clause of text.replace(TRAINER_ITEM_TITLE, '$1 ').split(/[.!?;…\n]/u)) {
-    const actions = [...clause.matchAll(TRAINER_ACTION)]
-    for (const [index, action] of actions.entries()) {
-      if (action[1]) continue
-      const object = clause.slice(action.index + action[0].length, actions[index + 1]?.index)
-        .replace(TRAINER_SOURCE, ' ')
-      for (const chunk of object.split(/\s+(?:и|или)\s+|\s*,\s*/iu)) {
-        if (TRAINER_NEGATED_OBJECT.test(chunk)) continue
-        let firstMode: TrainerMode | undefined
-        let firstIndex = chunk.length
-        for (const { mode, pattern } of TRAINER_TARGETS) {
-          const target = pattern.exec(chunk)
-          if (target && target.index < firstIndex) {
-            firstMode = mode
-            firstIndex = target.index
-          }
-        }
-        if (firstMode) targets.add(firstMode)
-      }
-    }
-  }
-  return [...targets]
+  return collectActionTargets(text, {
+    quotedTitle: TRAINER_ITEM_TITLE,
+    action: TRAINER_ACTION,
+    context: TRAINER_SOURCE,
+    chunkSplit: TRAINER_CHUNK_SPLIT,
+    targets: TRAINER_MODE_TARGETS,
+  })
 }
 
 function singleTrainerModeConflict(targets: TrainerMode[], currentMode: TrainerMode): TrainerMode | null {
@@ -138,6 +160,72 @@ function singleTrainerModeConflict(targets: TrainerMode[], currentMode: TrainerM
 
 export function detectTrainerModeConflict(text: string, currentMode: TrainerMode): TrainerMode | null {
   return singleTrainerModeConflict(detectTrainerMultiTargets(text, currentMode), currentMode)
+}
+
+const SMARTER_FIELD_ACTION_FORMS = [
+  ...TRAINER_ACTION_FORMS,
+  '(?:по|из|за|под)?мен(?:я(?:й(?:те)?|ть|ем|ешь|ете)|и(?:те|ть|м|шь)?)|меня(?:й(?:те)?|ть)',
+  '(?:ис|по)прав(?:ь(?:те)?|ить|им|ишь|ите|ляй(?:те)?|лять)',
+  'перенес(?:и(?:те)?|ти|[её]м|[её]шь|[её]те)|перенос(?:и(?:те)?|ить)',
+  'сдвин(?:ь(?:те)?|уть|ем|ешь|ете)|сдвига(?:й(?:те)?|ть)',
+  'уточн(?:и(?:те|ть|м|шь)?|яй(?:те)?|ять)',
+  '(?:пере|до)пиш(?:и(?:те)?|ем|ешь|ете)|(?:пере|до)писать',
+  '(?:от)?редактиру(?:й(?:те)?|ем|ешь|ете)|(?:от)?редактировать',
+  '(?:с)?корректиру(?:й(?:те)?|ем|ешь|ете)|(?:с)?корректировать',
+  'передела(?:й(?:те)?|ть|ем|ешь|ете)',
+  'добав(?:ь(?:те)?|ить|им|ишь|ите|ляй(?:те)?|лять)',
+  'укаж(?:и(?:те)?|ем|ешь|ете)|указать|указыва(?:й(?:те)?|ть)',
+  'постав(?:ь(?:те)?|ить|им|ишь|ите)',
+  'зада(?:й(?:те)?|ть|дим|шь|дите|вай(?:те)?|вать)',
+  'пересмотр(?:и(?:те|ть|м|шь)?|еть)',
+]
+const SMARTER_FIELD_ACTION = new RegExp(
+  String.raw`(?<![\p{L}\p{N}_])(не\s+(?:(?:надо|нужно|стоит)\s+)?)?(?:${SMARTER_FIELD_ACTION_FORMS.join('|')})(?![\p{L}\p{N}_])`,
+  'giu',
+)
+const SMARTER_FIELD_NAMES = [
+  ['specific', String.raw`specific|конкретност[\p{L}\p{N}_]*|конкретик[\p{L}\p{N}_]*|специфичност[\p{L}\p{N}_]*|суть\s+цели|(?:блок|пол[ея]|критери[йяю]|пункт)\s+s|s\s*[—–-]\s*конкретност[\p{L}\p{N}_]*`],
+  ['measurable', String.raw`measurable|измеримост[\p{L}\p{N}_]*|метрик[\p{L}\p{N}_]*|целев[\p{L}\p{N}_]+\s+показател[\p{L}\p{N}_]*|порог[\p{L}\p{N}_]*|(?:блок|пол[ея]|критери[йяю]|пункт)\s+m|m\s*[—–-]\s*измеримост[\p{L}\p{N}_]*`],
+  ['achievable', String.raw`achievable|достижимост[\p{L}\p{N}_]*|реализуемост[\p{L}\p{N}_]*|реалистичност[\p{L}\p{N}_]*|ресурс[\p{L}\p{N}_]*|(?:блок|пол[ея]|критери[йяю]|пункт)\s+a|a\s*[—–-]\s*достижимост[\p{L}\p{N}_]*`],
+  ['relevant', String.raw`relevant|значимост[\p{L}\p{N}_]*|релевантност[\p{L}\p{N}_]*|актуальност[\p{L}\p{N}_]*|ценност[\p{L}\p{N}_]*\s+(?:цели|для\s+проекта)|r\s*[—–-]\s*(?:значимост|релевантност|актуальност)[\p{L}\p{N}_]*`],
+  ['time_bound', String.raw`time_bound|time[\s-]*bound|срок[\p{L}\p{N}_]*|дедлайн[\p{L}\p{N}_]*|дат[ауые](?!\s+(?:следующ[\p{L}\p{N}_]*\s+)?пересмотр[\p{L}\p{N}_]*)|ограниченност[\p{L}\p{N}_]*\s+(?:во\s+)?времен[\p{L}\p{N}_]*|временн[\p{L}\p{N}_]+\s+рамк[\p{L}\p{N}_]*|(?:блок|пол[ея]|критери[йяю]|пункт)\s+t|t\s*[—–-]\s*срок[\p{L}\p{N}_]*`],
+  ['evaluate', String.raw`evaluate|оценк[\p{L}\p{N}_]*|оценивани[\p{L}\p{N}_]*|оценива[\p{L}\p{N}_]*|(?:критери[йяю]|способ|регламент)\s+оценк[\p{L}\p{N}_]*|(?:блок|пол[ея]|критери[йяю]|пункт)\s+e|e\s*[—–-]\s*оценк[\p{L}\p{N}_]*`],
+  ['reevaluate', String.raw`reevaluate|re-evaluate|re\s+evaluate|пересмотр(?:а|у|ом|е|ы|ов|ам|ами|ах)?|регулярн[\p{L}\p{N}_]+\s+пересмотр[\p{L}\p{N}_]*|корректировк[\p{L}\p{N}_]*\s+цел[\p{L}\p{N}_]*|переоценк[\p{L}\p{N}_]*|r\s*[—–-]\s*пересмотр[\p{L}\p{N}_]*`],
+] as const
+const SMARTER_FIELD_TARGETS = SMARTER_FIELD_NAMES.map(([key, names]) => ({
+  key,
+  pattern: new RegExp(String.raw`(?<![\p{L}\p{N}_])(?:${names})(?![\p{L}\p{N}_])`, 'iu'),
+}))
+const SMARTER_FIELD_KEYS = new Set<string>(SMARTER_FIELD_NAMES.map(([key]) => key))
+const SMARTER_CONTEXT_MODIFIER =
+  String.raw`(?:${TRAINER_SOURCE_MODIFIER}|нов[\p{L}\p{N}_]*|указанн[\p{L}\p{N}_]*|выбранн[\p{L}\p{N}_]*|заданн[\p{L}\p{N}_]*|общ[\p{L}\p{N}_]*|блок[\p{L}\p{N}_]*|пол[\p{L}\p{N}_]*|критери[\p{L}\p{N}_]*|это[йм]|эт[иу]|сво[ейю]|так[\p{L}\p{N}_]*)`
+const SMARTER_FIELD_CONTEXT_TARGET =
+  String.raw`(?:${SMARTER_CONTEXT_MODIFIER}\s+){0,2}(?:[:«„“"'()]\s*)*` +
+  String.raw`(?<![\p{L}\p{N}_])(?:${SMARTER_FIELD_NAMES.map(([, names]) => names).join('|')})(?![\p{L}\p{N}_])(?:\s*[»”“"'()]+)?`
+const SMARTER_FIELD_CONTEXT = new RegExp(
+  String.raw`(?<![\p{L}\p{N}_])(?:в|во|к|ко|до|по|из|на\s+основе|с\s+уч[её]том|без|кроме|для|о|об|про|при|ради|исходя\s+из|опираясь\s+на|учитывая)\s+${SMARTER_FIELD_CONTEXT_TARGET}` +
+  String.raw`(?:(?:\s+и\s+|\s*,\s*)${SMARTER_FIELD_CONTEXT_TARGET})*`,
+  'giu',
+)
+const SMARTER_QUOTED_TITLE =
+  /(?<![\p{L}\p{N}_])((?:задач|карточк|пункт|шаг|гипотез|вопрос|элемент|названи|текст|формулировк|пример|фраз|описани|цитат)[\p{L}\p{N}_]*)\s*(?:«[^»]{1,160}»|„[^“]{1,160}“|“[^”]{1,160}”|"[^"]{1,160}"|'[^']{1,160}')/giu
+const SMARTER_CHUNK_SPLIT = /\s+(?:и|или)\s+|\s*,\s*|\s+(?=(?:а|но)\s+не(?![\p{L}\p{N}_]))/iu
+
+/** Определяет явный запрос на правку другого критерия SMARTER при открытом активном поле. */
+export function detectTrainerFieldConflict(
+  text: string,
+  mode: TrainerMode,
+  activeField: string | null,
+): string | null {
+  if (mode !== 'smarter' || !activeField || !SMARTER_FIELD_KEYS.has(activeField)) return null
+  const targets = collectActionTargets(text, {
+    quotedTitle: SMARTER_QUOTED_TITLE,
+    action: SMARTER_FIELD_ACTION,
+    context: SMARTER_FIELD_CONTEXT,
+    chunkSplit: SMARTER_CHUNK_SPLIT,
+    targets: SMARTER_FIELD_TARGETS,
+  })
+  return targets.length === 1 && targets[0] !== activeField ? targets[0] : null
 }
 
 export const TRAINER_STYLES: ReadonlyArray<{
@@ -183,6 +271,7 @@ type TrainerProps = {
   onClearField?: () => void
   onStyleChange?: (next: TrainerStyle) => void
   onSwitchMode?: (targetMode: TrainerMode) => void
+  onSwitchField?: (field: string) => void
   onDraft: (value: string) => void
   onMaterialIds: (ids: string[]) => void
   onSend: (text: string, topic?: PromptId, quickReplySourceIds?: string[], useOriginalSources?: boolean) => void
@@ -633,6 +722,7 @@ export function Trainer({
   onClearField,
   onStyleChange,
   onSwitchMode,
+  onSwitchField,
   onDraft,
   onMaterialIds,
   onSend,
@@ -647,6 +737,10 @@ export function Trainer({
   const modeLabel = TRAINER_MODE_LABELS[mode]
   const multiTargets = detectTrainerMultiTargets(draft, mode)
   const conflictMode = singleTrainerModeConflict(multiTargets, mode)
+  const conflictField =
+    conflictMode === null && multiTargets.length <= 1
+      ? detectTrainerFieldConflict(draft, mode, activeField ?? null)
+      : null
   const activeStyle = TRAINER_STYLES.find(item => item.id === style) ?? TRAINER_STYLES[1]
   const styleRefs = useRef<Array<HTMLButtonElement | null>>([])
   const end = useRef<HTMLDivElement>(null)
@@ -996,6 +1090,18 @@ export function Trainer({
             {onSwitchMode && (
               <button type="button" className="text-button trainer-context-conflict-btn" onClick={() => onSwitchMode(conflictMode)}>
                 Переключить на {TRAINER_MODE_LABELS[conflictMode]}
+              </button>
+            )}
+          </div>
+        )}
+        {conflictMode === null && multiTargets.length <= 1 && conflictField !== null && activeField && (
+          <div className="trainer-context-conflict" role="status">
+            <span>
+              Запрос про «{PATCH_FIELD_LABELS[conflictField] ?? conflictField}», а сейчас открыто поле «{PATCH_FIELD_LABELS[activeField] ?? activeField}».
+            </span>
+            {onSwitchField && (
+              <button type="button" className="text-button trainer-context-conflict-btn" onClick={() => onSwitchField(conflictField)}>
+                Переключить на {PATCH_FIELD_LABELS[conflictField] ?? conflictField}
               </button>
             )}
           </div>

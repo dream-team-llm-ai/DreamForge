@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.errors import AppError
+from app.core.pii import redact_pii
 from app.llm.parser import check_output_security, parse_and_validate_envelope
 from app.llm.prompts import scan_untrusted_inputs, wrap_untrusted_data
 from app.schemas.artifact import ArtifactModule
@@ -331,14 +332,15 @@ async def _get_materials_handler(
         if ctx.remaining_material_chars < _MIN_MATERIAL_ALLOWANCE:
             break
         allowance = min(per_source_cap, ctx.remaining_material_chars)
-        snippet = raw_prefix[:allowance]
-        truncated = len(raw_prefix) > allowance
+        redacted_prefix = redact_pii(raw_prefix)
+        snippet = redacted_prefix[:allowance]
+        truncated = len(raw_prefix) > allowance or len(redacted_prefix) > allowance
 
         ctx.remaining_material_chars -= len(snippet)
         ctx.read_source_codes.add(code)
         ctx.read_source_slices[code] = snippet
         loaded_codes.append(code)
-        scan_samples.append(str(title or ""))
+        scan_samples.append(redact_pii(str(title or "")))
         scan_samples.append(snippet)
 
         materials_out.append(
@@ -1091,5 +1093,6 @@ def validate_draft(
         turn_nonce=turn_nonce,
         functions_state_ids=functions_state_ids,
         untrusted_urls=untrusted_urls,
+        current_artifact_data=current_artifact_data,
     )
     return envelope

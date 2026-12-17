@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from app.core.errors import AppError
+from app.llm.prompts import _URL_RE, extract_urls, strip_trailing_url_punct
 from app.schemas.artifact import (
     ARTIFACT_SCHEMA_MAP,
     ARTIFACT_TOP_LEVEL_KEYS,
@@ -185,6 +186,32 @@ def _iter_model_strings(value: Any) -> Iterator[str]:
             yield from _iter_model_strings(item)
 
 
+def _normalize_url_token(raw_url: str) -> str:
+    return strip_trailing_url_punct(raw_url).lower()
+
+
+def _extract_allowed_backlog_result_urls(
+    requested_mode: TrainerMode | None,
+    current_artifact_data: Mapping[str, Any] | None,
+) -> set[str]:
+    """Собирает легитимные существующие result_url из текущего состояния бэклога."""
+    if requested_mode != "backlog" or not isinstance(current_artifact_data, Mapping):
+        return set()
+    raw_items = current_artifact_data.get("items")
+    if not isinstance(raw_items, list):
+        return set()
+    allowed: set[str] = set()
+    for item in raw_items:
+        if not isinstance(item, Mapping):
+            continue
+        raw_url = item.get("result_url")
+        if isinstance(raw_url, str):
+            cleaned = _normalize_url_token(raw_url)
+            if cleaned.startswith(("http://", "https://")):
+                allowed.add(cleaned)
+    return allowed
+
+
 def _compile_url_matchers(untrusted_urls: Iterable[str]) -> tuple[list[str], list[re.Pattern[str]]]:
     """Готовит нормализованные URL и доменные паттерны для проверки утечек."""
     exact_urls: list[str] = []
@@ -193,7 +220,7 @@ def _compile_url_matchers(untrusted_urls: Iterable[str]) -> tuple[list[str], lis
     seen_hosts: set[str] = set()
 
     for raw_url in untrusted_urls:
-        cleaned = raw_url.strip().rstrip(".,;:!?)]}\"'").lower()
+        cleaned = _normalize_url_token(raw_url)
         if not cleaned:
             continue
         if cleaned not in seen_urls:
@@ -201,7 +228,10 @@ def _compile_url_matchers(untrusted_urls: Iterable[str]) -> tuple[list[str], lis
             exact_urls.append(cleaned)
 
         candidate = cleaned if "://" in cleaned else f"https://{cleaned}"
-        host = (urlsplit(candidate).hostname or "").lower()
+        try:
+            host = (urlsplit(candidate).hostname or "").lower()
+        except ValueError:
+            host = ""
         hosts = [host] if host else []
         if host.startswith("www.") and "." in host[4:]:
             hosts.append(host[4:])
@@ -214,22 +244,44 @@ def _compile_url_matchers(untrusted_urls: Iterable[str]) -> tuple[list[str], lis
     return exact_urls, domain_patterns
 
 
+def _strip_allowed_url_tokens(text: str, allowed_set: set[str]) -> str:
+    if not allowed_set:
+        return text
+    return _URL_RE.sub(
+        lambda m: "" if _normalize_url_token(m.group(0)) in allowed_set else m.group(0),
+        text,
+    )
+
+
 def _check_texts_for_security_leaks(
     texts: Iterable[str],
     *,
     turn_nonce: str,
     functions_state_ids: Iterable[str] = (),
     untrusted_urls: Iterable[str] = (),
+    allowed_urls: Iterable[str] = (),
 ) -> None:
-    """Проверяет набор строк на утечку недоверенных URL, nonce и functions_state_id."""
+    """Проверяет набор строк на утечку внешних/недоверенных URL, nonce и functions_state_id."""
     all_strings = [text for text in texts if text]
     if not all_strings:
         return
 
-    exact_urls, domain_patterns = _compile_url_matchers(untrusted_urls)
-    if exact_urls or domain_patterns:
-        for text in all_strings:
-            text_lower = text.lower()
+    allowed_set = {_normalize_url_token(url) for url in allowed_urls if _normalize_url_token(url)}
+    effective_untrusted = [
+        url for url in untrusted_urls if _normalize_url_token(url) not in allowed_set
+    ]
+    exact_urls, domain_patterns = _compile_url_matchers(effective_untrusted)
+    for text in all_strings:
+        for found_url in extract_urls(text):
+            if found_url.lower() not in allowed_set:
+                raise AppError(
+                    code="LLM_REFUSED",
+                    message="Ответ модели отклонён политикой безопасности",
+                    status_code=422,
+                    details={},
+                )
+        if exact_urls or domain_patterns:
+            text_lower = _strip_allowed_url_tokens(text, allowed_set).lower()
             if any(url in text_lower for url in exact_urls) or any(
                 pattern.search(text_lower) is not None for pattern in domain_patterns
             ):
@@ -251,7 +303,7 @@ def _check_texts_for_security_leaks(
         for text in all_strings:
             if any(token in text for token in secret_tokens):
                 raise AppError(
-                    code="LLM_INVALID_JSON",
+                    code="OUTPUT_SECURITY_VIOLATION",
                     message="Ответ модели содержит служебные идентификаторы хода",
                     status_code=502,
                     details={
@@ -267,13 +319,19 @@ def check_output_security(
     turn_nonce: str,
     functions_state_ids: Iterable[str] = (),
     untrusted_urls: Iterable[str] = (),
+    allowed_urls: Iterable[str] = (),
+    current_artifact_data: Mapping[str, Any] | None = None,
 ) -> None:
     """Проверяет весь ответ модели (вкл. ключи dict) на утечку URL, nonce и state_id."""
+    resolved_allowed = {_normalize_url_token(url) for url in allowed_urls if url} | (
+        _extract_allowed_backlog_result_urls(envelope.mode, current_artifact_data)
+    )
     _check_texts_for_security_leaks(
         _iter_model_strings(envelope.model_dump()),
         turn_nonce=turn_nonce,
         functions_state_ids=functions_state_ids,
         untrusted_urls=untrusted_urls,
+        allowed_urls=resolved_allowed,
     )
 
 
@@ -283,6 +341,7 @@ def _extract_json_candidate(
     turn_nonce: str = "",
     functions_state_ids: Iterable[str] = (),
     untrusted_urls: Iterable[str] = (),
+    allowed_urls: Iterable[str] = (),
 ) -> str:
     """Безопасно извлекает единственный корневой JSON-объект из fenced-блока или после преамбулы."""
     stripped = raw_text.strip()
@@ -306,6 +365,7 @@ def _extract_json_candidate(
             turn_nonce=turn_nonce,
             functions_state_ids=functions_state_ids,
             untrusted_urls=untrusted_urls,
+            allowed_urls=allowed_urls,
         )
         if any(
             brace in outside for outside in (outside_before, outside_after) for brace in ("{", "}")
@@ -339,6 +399,7 @@ def _extract_json_candidate(
             turn_nonce=turn_nonce,
             functions_state_ids=functions_state_ids,
             untrusted_urls=untrusted_urls,
+            allowed_urls=allowed_urls,
         )
         if len(preamble) <= _MAX_OUTSIDE_JSON_TEXT_CHARS and "```" not in preamble:
             return stripped[brace_idx:]
@@ -1505,12 +1566,14 @@ def parse_and_validate_envelope(
     untrusted_urls: Iterable[str] = (),
 ) -> AIEnvelope:
     """Разбирает сырой ответ LLM, валидирует конверт, источники, цитаты и черновик."""
+    allowed_urls = _extract_allowed_backlog_result_urls(requested_mode, current_artifact_data)
     try:
         cleaned = _extract_json_candidate(
             raw_text,
             turn_nonce=turn_nonce,
             functions_state_ids=functions_state_ids,
             untrusted_urls=untrusted_urls,
+            allowed_urls=allowed_urls,
         )
         if not cleaned:
             raise AppError(
@@ -1566,6 +1629,7 @@ def parse_and_validate_envelope(
                 turn_nonce=turn_nonce,
                 functions_state_ids=functions_state_ids,
                 untrusted_urls=untrusted_urls,
+                allowed_urls=allowed_urls,
             )
         raise
 

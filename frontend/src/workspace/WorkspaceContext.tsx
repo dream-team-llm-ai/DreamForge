@@ -246,7 +246,40 @@ export interface WorkspaceContextValue {
 export const CANVAS_FULL_ASSEMBLE_PROMPT =
   'Собери все 9 блоков Lean Canvas по материалам и артефактам проекта, сохранив уже заполненные тезисы.'
 
-const WorkspaceContext = createContext<WorkspaceContextValue | null>(null)
+export const WorkspaceContext = createContext<WorkspaceContextValue | null>(null)
+
+/** Оборачивает навигацию в сброс несохранённых правок; при bestEffort выход не блокируется сбоем сохранения. */
+export function createGuardedNavigation<Args extends unknown[]>(params: {
+  action?: (...args: Args) => void
+  flush: () => Promise<void>
+  isMounted: () => boolean
+  isLeaving: () => boolean
+  setLeaving: (value: boolean) => void
+  onError: (message: string) => void
+  bestEffort?: boolean
+}): ((...args: Args) => Promise<void>) | undefined {
+  const { action, flush, isMounted, isLeaving, setLeaving, onError, bestEffort = false } = params
+  if (!action) return undefined
+  return async (...args: Args) => {
+    if (isLeaving()) return
+    setLeaving(true)
+    onError('')
+    try {
+      await flush()
+      if (isMounted()) action(...args)
+    } catch (error) {
+      if (bestEffort) {
+        if (isMounted()) action(...args)
+        return
+      }
+      if (isMounted() && !(error instanceof ApiError && error.status === 401)) {
+        onError(errorMessage(error, 'Не удалось сохранить изменения перед выходом из проекта.'))
+      }
+    } finally {
+      setLeaving(false)
+    }
+  }
+}
 
 export function useWorkspaceContext(): WorkspaceContextValue {
   const ctx = use(WorkspaceContext)
@@ -593,23 +626,21 @@ export function WorkspaceProvider({
     } while (hasPendingAutosaves())
   }
 
-  function guardNavigation<Args extends unknown[]>(action?: (...args: Args) => void) {
-    if (!action) return undefined
-    return async (...args: Args) => {
-      if (leavingRef.current) return
-      leavingRef.current = true
-      setNavigationError('')
-      try {
-        await flushAllEditors()
-        if (mountedRef.current) action(...args)
-      } catch (error) {
-        if (mountedRef.current && !(error instanceof ApiError && error.status === 401)) {
-          setNavigationError(errorMessage(error, 'Не удалось сохранить изменения перед выходом из проекта.'))
-        }
-      } finally {
-        leavingRef.current = false
-      }
-    }
+  function guardNavigation<Args extends unknown[]>(
+    action?: (...args: Args) => void,
+    bestEffort = false,
+  ) {
+    return createGuardedNavigation({
+      action,
+      flush: flushAllEditors,
+      isMounted: () => mountedRef.current,
+      isLeaving: () => leavingRef.current,
+      setLeaving: value => {
+        leavingRef.current = value
+      },
+      onError: setNavigationError,
+      bestEffort,
+    })
   }
 
   const didMountOverviewRef = useRef(false)
@@ -672,12 +703,19 @@ export function WorkspaceProvider({
   )
 
   const deleteBacklogItem = useCallback(
-    (id: string) =>
-      planning.mutateBacklog(() => backlogApi.remove(projectId, id), (_, previous) => ({
-        ...previous,
-        items: previous.items.filter(item => item.id !== id),
-      })),
-    [planning.mutateBacklog, projectId],
+    (id: string, expectedVersion?: number) => {
+      const target =
+        planning.backlog.find(item => item.id === id) ??
+        planning.filteredBacklogItems?.find(item => item.id === id)
+      return planning.mutateBacklog(
+        () => backlogApi.remove(projectId, id, expectedVersion ?? target?.version),
+        (_, previous) => ({
+          ...previous,
+          items: previous.items.filter(item => item.id !== id),
+        }),
+      )
+    },
+    [planning.backlog, planning.filteredBacklogItems, planning.mutateBacklog, projectId],
   )
 
   const reorderBacklog = useCallback(
@@ -804,7 +842,7 @@ export function WorkspaceProvider({
         setTrainerStyle,
         assembleCanvasWithAi,
         onProjects: guardNavigation(onProjects),
-        onLogout: guardNavigation(onLogout),
+        onLogout: guardNavigation(onLogout, true),
         onProfileChange,
         onAccountDeleted,
         onSelectProject: guardNavigation(onSelectProject),

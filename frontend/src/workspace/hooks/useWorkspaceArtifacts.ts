@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   canvasApi,
   getArtifact,
@@ -58,12 +58,19 @@ function useArtifact<M extends ArtifactModule, View>(params: {
   } = params
   type Snapshot = { artifact: NormalizedArtifactOut<M>; view: View }
   const [version, setVersion] = useState(initialArtifact.version)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const editor = useVersionedEditor<View, Snapshot>({
     initial: { artifact: initialArtifact, view: toView(initialArtifact.data) },
     load: async signal => {
       const artifact = await getArtifact(projectId, module, signal)
-      if (!signal?.aborted) setVersion(artifact.version)
+      if (!signal?.aborted && mountedRef.current) setVersion(artifact.version)
       return { artifact, view: toView(artifact.data) }
     },
     toView: (saved, previous) => toView(saved.artifact.data, previous),
@@ -81,8 +88,10 @@ function useArtifact<M extends ArtifactModule, View>(params: {
         expected_version: confirmed.artifact.version,
         data,
       })
-      setVersion(artifact.version)
-      onSaved?.()
+      if (mountedRef.current) {
+        setVersion(artifact.version)
+        onSaved?.()
+      }
       return {
         artifact,
         view: toView(artifact.data, next),
@@ -103,6 +112,7 @@ function useArtifact<M extends ArtifactModule, View>(params: {
         expected_version: current.artifact.version,
         data,
       })
+      if (!mountedRef.current) return
       setVersion(artifact.version)
       editor.syncFromServer({
         artifact,
@@ -213,6 +223,13 @@ export function useWorkspaceArtifacts(params: {
 
   const [materials, setMaterials] = useState<MaterialOut[]>(initialData.materials)
   const [researchTab, setResearchTab] = useState<ResearchSubtab>('plan')
+  const materialsMountedRef = useRef(true)
+  useEffect(() => {
+    materialsMountedRef.current = true
+    return () => {
+      materialsMountedRef.current = false
+    }
+  }, [])
 
   const saveMaterial = useCallback(
     async (id: string | null, payload: MaterialCreate & MaterialUpdate) => {
@@ -221,6 +238,7 @@ export function useWorkspaceArtifacts(params: {
         const saved = id
           ? await materialsApi.updateMaterial(projectId, id, payload)
           : await materialsApi.createMaterial(projectId, payload)
+        if (!materialsMountedRef.current) return saved
         setMaterials(current => (id ? current.map(item => (item.id === id ? saved : item)) : [...current, saved]))
         onSaved()
         return saved

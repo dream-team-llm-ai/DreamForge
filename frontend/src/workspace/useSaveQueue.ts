@@ -33,6 +33,32 @@ export function useSaveQueue(onUnauthorized?: () => void) {
   }
 }
 
+/** Сбрасывает активный debounce-таймер при размонтировании и досылает несохранённые правки без setState. */
+export function runUnmountDebounceFlush(params: {
+  hasTimer: boolean
+  pendingId: number | null
+  reloadEpoch: number
+  hasInFlight: boolean
+  clearTimer: () => void
+  abortLoad: () => void
+  markUnmounted: () => void
+  flushPending: (id: number) => Promise<void>
+}): boolean {
+  params.markUnmounted()
+  params.clearTimer()
+  params.abortLoad()
+  if (
+    params.hasTimer &&
+    params.pendingId !== null &&
+    params.pendingId > params.reloadEpoch &&
+    !params.hasInFlight
+  ) {
+    void params.flushPending(params.pendingId).catch(() => undefined)
+    return true
+  }
+  return false
+}
+
 export interface VersionedEditorOptions<View, Saved> {
   initial: Saved
   load: (signal?: AbortSignal) => Promise<Saved>
@@ -92,9 +118,18 @@ export function useVersionedEditor<View, Saved>({
   useEffect(() => {
     mountedRef.current = true
     return () => {
-      mountedRef.current = false
-      clearTimer()
-      loadAbortRef.current?.abort()
+      runUnmountDebounceFlush({
+        hasTimer: debounceTimer.current !== null,
+        pendingId: unsaved.current,
+        reloadEpoch: reloadEpoch.current,
+        hasInFlight: unsaved.current !== null && saves.current.has(unsaved.current),
+        clearTimer,
+        abortLoad: () => loadAbortRef.current?.abort(),
+        markUnmounted: () => {
+          mountedRef.current = false
+        },
+        flushPending: id => runSave(id, valueRef.current, false, true),
+      })
     }
   }, [])
 
@@ -130,11 +165,12 @@ export function useVersionedEditor<View, Saved>({
           ? (candidate as (saved: Saved) => View)(baseConfirmed)
           : (candidate as View)
         const saved = await persistRef.current(baseConfirmed, proposed, partial => {
-          if (mountedRef.current) confirmed.current = partial
+          confirmed.current = partial
         })
-        if (!mountedRef.current || id <= reloadEpoch.current) return
+        if (id <= reloadEpoch.current) return
         confirmed.current = saved
         if (isFunctional || unsaved.current === id) unsaved.current = null
+        if (!mountedRef.current) return
         if (id === latest.current || isFunctional) {
           latest.current = Math.max(latest.current, id)
           const synced = toViewRef.current(saved, valueRef.current)

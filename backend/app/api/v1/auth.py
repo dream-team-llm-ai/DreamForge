@@ -16,7 +16,7 @@ from app.schemas.auth import (
     UserOut,
 )
 from app.services.accounts import change_password, delete_own_account, update_profile
-from app.services.auth import account_profile, login_user, register_user
+from app.services.auth import account_profile, login_user, logout_user, register_user
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"], responses=COMMON_ERROR_RESPONSES)
 
@@ -68,6 +68,16 @@ async def login(
         locks=locks,
         rate_limiter=rate_limiter,
     )
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(
+    current_user: CurrentUserDep,
+    session_factory: SessionFactoryDep,
+) -> Response:
+    """Завершает сессию и отзывает ранее выданные JWT пользователя инкрементом auth_version."""
+    await logout_user(session_factory=session_factory, user=current_user)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/me")
