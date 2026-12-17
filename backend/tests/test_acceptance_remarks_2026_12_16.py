@@ -483,7 +483,7 @@ async def test_p3_1_ikr_limits_no_draft_reply_to_single_question(tmp_path: Path)
     assert norm_glued.reply == "Кто целевой пользователь?"
     assert norm_glued.questions == []
 
-    # В стиле consultant ответы не усекаются, а с draft != None тоже не трогаются.
+    # В стиле consultant для ИКР без draft ответ тоже усекается, с draft != None не трогается.
     req_consultant = LLMRequest(
         project_id="p1",
         dialog_id="d1",
@@ -491,7 +491,30 @@ async def test_p3_1_ikr_limits_no_draft_reply_to_single_question(tmp_path: Path)
         style="consultant",
         user_message="Сделать навигатор",
     )
-    assert _normalize_smarter_ladder_envelope(multi, req_consultant) == multi
+    norm_consultant = _normalize_smarter_ladder_envelope(multi, req_consultant)
+    assert "?" not in norm_consultant.reply
+    assert norm_consultant.questions == ["Какой результат должен получить студент?"]
+
+    from app.schemas.dialog import DraftPayload
+
+    with_draft = multi.model_copy(
+        update={
+            "draft": DraftPayload(
+                artifact_type="ikr",
+                scope="field",
+                target_field="level_1_self_service",
+                target_label="Уровень 1",
+                summary="Черновик ИКР",
+                patch={
+                    "level_1_self_service": (
+                        "Навигатор сразу ведёт первокурсника в нужную аудиторию."
+                    )
+                },
+            )
+        }
+    )
+    assert _normalize_smarter_ladder_envelope(with_draft, req_coach) == with_draft
+    assert _normalize_smarter_ladder_envelope(with_draft, req_consultant) == with_draft
 
     db_url = f"sqlite+aiosqlite:///{tmp_path / 'p3_1_ikr.sqlite'}"
     engine, session_factory = create_engine_and_factory(db_url)

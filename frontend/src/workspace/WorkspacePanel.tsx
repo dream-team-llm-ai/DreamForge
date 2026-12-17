@@ -112,6 +112,7 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             value={state.smarterEditor.value}
             onChange={state.smarterEditor.change}
             error={state.smarterEditor.error}
+            activeField={state.trainerMode === 'smarter' ? state.activeField : null}
             onFieldFocus={field => actions.setActiveField('smarter', field)}
             needsReview={Boolean(smarterModule?.needs_review)}
             reviewTrigger={smarterModule?.review_trigger ?? null}
@@ -273,6 +274,9 @@ function WorkspacePanelContent({ panel }: { panel: Panel }) {
             members={state.members}
             onSelectSprint={actions.setActiveSprintId}
             onChangeSprints={state.sprintEditor.change}
+            saveStatus={state.sprintSaveStatus}
+            onAddSprintItem={actions.addSprintItem}
+            onRemoveSprintItem={actions.removeSprintItem}
             onCreateSprint={actions.createSprint}
             onStartSprint={actions.startSprint}
             onCompleteSprint={actions.completeSprint}

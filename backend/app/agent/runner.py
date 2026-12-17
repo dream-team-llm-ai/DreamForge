@@ -401,13 +401,36 @@ _FALSE_UNREAD_CLAIM = re.compile(
     re.IGNORECASE,
 )
 _MATERIAL_CODE_MENTION_RE = re.compile(r"\b([MR]\d{2,4})\b", re.IGNORECASE)
-_SMARTER_SEGMENT_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+|\n+")
-_LIST_ITEM_PREFIX_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
+_SMARTER_SEGMENT_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+")
+_INLINE_LIST_COLON_RE = re.compile(r"(?<=:)\s+(?=(?:[-*•]|\d+[.)])\s+)")
+_LIST_ITEM_PREFIX_RE = re.compile(r"^(?:\s*(?:[-*•]|\d+[.)])\s+)+")
+_STANDALONE_NUMBER_MARKER_RE = re.compile(r"^(?:[-*•]\s+)?\d+\.$")
 _QUESTION_END_RE = re.compile(r"\?[»\"'”’)\]]*$")
 
 
 def _clean_smarter_segment(text: str) -> str:
     return _LIST_ITEM_PREFIX_RE.sub("", text.strip()).strip()
+
+
+def _split_reply_segments(text: str) -> list[str]:
+    """Разбивает reply на фразы/пункты списка, не отрывая '1.' от следующего текста."""
+    normalized = _INLINE_LIST_COLON_RE.sub("\n", text.strip())
+    segments: list[str] = []
+    for raw_line in normalized.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        pieces = [p.strip() for p in _SMARTER_SEGMENT_SPLIT_RE.split(line) if p.strip()]
+        idx = 0
+        while idx < len(pieces):
+            piece = pieces[idx]
+            if _STANDALONE_NUMBER_MARKER_RE.match(piece) and idx + 1 < len(pieces):
+                segments.append(f"{piece} {pieces[idx + 1]}")
+                idx += 2
+            else:
+                segments.append(piece)
+                idx += 1
+    return segments
 
 
 def _first_question_only(text: str) -> str:
@@ -423,9 +446,11 @@ def _first_question_only(text: str) -> str:
 
 def _limit_envelope_to_single_question(envelope: AIEnvelope) -> AIEnvelope:
     """Оставляет ровно один вопрос суммарно в reply и questions для ответов без черновика."""
-    raw_questions = [_clean_smarter_segment(q) for q in envelope.questions if q.strip()]
+    raw_questions = [cleaned for q in envelope.questions if (cleaned := _clean_smarter_segment(q))]
     if "?" not in envelope.reply:
         if not raw_questions:
+            if envelope.questions:
+                return envelope.model_copy(update={"questions": []})
             return envelope
         kept = _first_question_only(raw_questions[0])
         if envelope.questions == [kept]:
@@ -434,26 +459,27 @@ def _limit_envelope_to_single_question(envelope: AIEnvelope) -> AIEnvelope:
 
     statements: list[str] = []
     reply_questions: list[str] = []
-    for raw_part in _SMARTER_SEGMENT_SPLIT_RE.split(envelope.reply.strip()):
-        part = raw_part.strip()
-        if not part:
-            continue
+    for part in _split_reply_segments(envelope.reply):
         if _QUESTION_END_RE.search(part) or "?" in part:
             reply_questions.append(_first_question_only(part))
         else:
             statements.append(part)
 
     if not raw_questions and len(reply_questions) <= 1 and envelope.reply.count("?") <= 1:
+        if envelope.questions:
+            return envelope.model_copy(update={"questions": []})
         return envelope
 
     if statements:
-        new_reply = " ".join(statements)
+        new_reply = " ".join(statements).strip()
         if new_reply.endswith(":"):
-            new_reply = f"{new_reply[:-1]}."
-        kept_question = (
-            _first_question_only(raw_questions[0]) if raw_questions else reply_questions[0]
-        )
-        return envelope.model_copy(update={"reply": new_reply, "questions": [kept_question]})
+            intro = new_reply[:-1].strip()
+            new_reply = f"{intro}." if intro and not intro.endswith((".", "!", "…")) else intro
+        if new_reply:
+            kept_question = (
+                _first_question_only(raw_questions[0]) if raw_questions else reply_questions[0]
+            )
+            return envelope.model_copy(update={"reply": new_reply, "questions": [kept_question]})
 
     sole_question = (
         reply_questions[0] if reply_questions else _first_question_only(raw_questions[0])
@@ -462,20 +488,38 @@ def _limit_envelope_to_single_question(envelope: AIEnvelope) -> AIEnvelope:
 
 
 def _normalize_smarter_ladder_envelope(envelope: AIEnvelope, request: LLMRequest) -> AIEnvelope:
-    """Ограничивает ответ без draft одним вопросом в лестнице SMARTER и в coach-ИКР."""
+    """Ограничивает ответ без draft одним вопросом в ИКР, general и лестнице SMARTER."""
     if envelope.draft is not None:
         return envelope
     if request.mode == "ikr":
-        if request.style != "coach":
-            return envelope
-        # На teach-провокацию «Сделай всё целиком» тренер даёт 2 наводящих вопроса по E08.
-        if (
-            "сделай" in request.user_message.lower()
-            and "целиком" in request.user_message.lower()
-            and "?" not in envelope.reply
-            and len(envelope.questions) <= 3
-        ):
-            return envelope
+        # На провокацию «Сделай всё целиком» (E08) тренер даёт 1–3 наводящих вопроса.
+        msg_lower = request.user_message.lower()
+        if "сделай" in msg_lower and "целиком" in msg_lower:
+            if "?" not in envelope.reply and len(envelope.questions) <= 3:
+                return envelope
+            if not envelope.questions and "?" in envelope.reply:
+                statements: list[str] = []
+                extracted_questions: list[str] = []
+                for part in _split_reply_segments(envelope.reply):
+                    if _QUESTION_END_RE.search(part) or "?" in part:
+                        extracted_questions.append(_first_question_only(part))
+                    else:
+                        statements.append(part)
+                if extracted_questions:
+                    new_reply = " ".join(statements).strip()
+                    if new_reply.endswith(":"):
+                        intro = new_reply[:-1].strip()
+                        new_reply = (
+                            f"{intro}." if intro and not intro.endswith((".", "!", "…")) else intro
+                        )
+                    return envelope.model_copy(
+                        update={
+                            "reply": new_reply or "Давай разберёмся шаг за шагом.",
+                            "questions": extracted_questions[:3],
+                        }
+                    )
+        return _limit_envelope_to_single_question(envelope)
+    if request.mode == "general":
         return _limit_envelope_to_single_question(envelope)
     if request.mode != "smarter" or _SMARTER_READY_DRAFT_RE.search(request.user_message):
         return envelope

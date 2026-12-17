@@ -5,6 +5,7 @@ import { formatMemberError, membersApi } from '../../api/members'
 import { computeSprintCapacity, formatSprintError, sprintsApi } from '../../api/sprints'
 import { teamReviewsApi } from '../../api/teamReviews'
 import type {
+  BacklogItemOut,
   BacklogListResponse,
   ProjectMemberOut,
   SprintDetailOut,
@@ -121,6 +122,27 @@ function mergeReviewList(
     if (review.id !== refreshedId && pending.has(review.id)) merged.set(review.id, review)
   }
   return [...merged.values()]
+}
+
+/** Немедленно сбрасывает отложенные правки спринта и сохраняет состав задач без оптимистичного отката. */
+export async function commitSprintItemsChange(params: {
+  sprintEditor: Pick<
+    ReturnType<typeof useVersionedEditor<SprintDetailOut[], SprintDetailOut[]>>,
+    'flush' | 'save'
+  >
+  sprintId: string
+  resolveSprintId?: (id: string) => string
+  updateItems: (items: BacklogItemOut[]) => BacklogItemOut[]
+}): Promise<void> {
+  await params.sprintEditor.flush()
+  const targetId = params.resolveSprintId ? params.resolveSprintId(params.sprintId) : params.sprintId
+  await params.sprintEditor.save(
+    confirmedSprints =>
+      confirmedSprints.map(sprint =>
+        sprint.id === targetId ? { ...sprint, items: params.updateItems(sprint.items) } : sprint,
+      ),
+    false,
+  )
 }
 
 /** Управляет состоянием бэклога (с серверной фильтрацией), спринтов, встреч команды и участников. */
@@ -547,6 +569,28 @@ export function useWorkspacePlanning(params: {
     [sprintEditor],
   )
 
+  const addSprintItem = useCallback(
+    (sprintId: string, item: BacklogItemOut) =>
+      commitSprintItemsChange({
+        sprintEditor,
+        sprintId,
+        resolveSprintId: id => sprintCreatedIds.current.get(id) ?? id,
+        updateItems: items => (items.some(existing => existing.id === item.id) ? items : [...items, item]),
+      }),
+    [sprintEditor],
+  )
+
+  const removeSprintItem = useCallback(
+    (sprintId: string, itemId: string) =>
+      commitSprintItemsChange({
+        sprintEditor,
+        sprintId,
+        resolveSprintId: id => sprintCreatedIds.current.get(id) ?? id,
+        updateItems: items => items.filter(item => item.id !== itemId),
+      }),
+    [sprintEditor],
+  )
+
   // --- Встречи команды (Daily / Demo / Retro) ---
   const [teamReviews, setTeamReviews] = useState<TeamReviewOut[]>(initialData.reviews)
   const [reviewEdits, setReviewEdits] = useState<Record<string, TeamReviewOut>>({})
@@ -759,6 +803,8 @@ export function useWorkspacePlanning(params: {
     formatMemberError,
     sprintEditor,
     sprints,
+    addSprintItem,
+    removeSprintItem,
     sprintsTab,
     setSprintsTab,
     activeSprintId,
