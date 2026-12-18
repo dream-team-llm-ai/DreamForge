@@ -1288,7 +1288,7 @@ class AgentRunner:
         functions_state_ids: list[str] = []
         pending_repair_error: AppError | None = None
         empty_material_read = False
-        last_model_id = self._settings.gigachat_model
+        last_model_id = self._settings.active_llm_model
 
         while True:
             logical_step_index = requests_used

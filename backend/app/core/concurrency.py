@@ -20,6 +20,51 @@ class RuntimeLocks:
     shielded_tasks: set[asyncio.Task[Any]] = field(default_factory=set)
     # Монотонное время (loop.time()), до которого слот провайдера отдыхает после отмены/429.
     llm_cooldown_until: float = 0.0
+    provider_semaphores: dict[str, asyncio.Semaphore] = field(default_factory=dict)
+    provider_cooldown_until: dict[str, float] = field(default_factory=dict)
+
+    def get_provider_semaphore(
+        self,
+        provider_name: str,
+        max_concurrency: int = 1,
+        *,
+        use_legacy_slot: bool = False,
+    ) -> asyncio.Semaphore:
+        """Возвращает семафор конкурентности конкретного провайдера (или legacy llm_semaphore)."""
+        if use_legacy_slot or provider_name == "gigachat":
+            return self.llm_semaphore
+        sem = self.provider_semaphores.get(provider_name)
+        if sem is None:
+            sem = asyncio.Semaphore(max(1, max_concurrency))
+            self.provider_semaphores[provider_name] = sem
+        return sem
+
+    def get_provider_cooldown_until(
+        self,
+        provider_name: str,
+        *,
+        use_legacy_slot: bool = False,
+    ) -> float:
+        """Возвращает время окончания cooldown для указанного провайдера."""
+        if use_legacy_slot or provider_name == "gigachat":
+            return self.llm_cooldown_until
+        return self.provider_cooldown_until.get(provider_name, 0.0)
+
+    def update_provider_cooldown_until(
+        self,
+        provider_name: str,
+        target_until: float,
+        *,
+        use_legacy_slot: bool = False,
+    ) -> None:
+        """Повышает время окончания cooldown для указанного провайдера без уменьшения."""
+        if use_legacy_slot or provider_name == "gigachat":
+            if target_until > self.llm_cooldown_until:
+                self.llm_cooldown_until = target_until
+            return
+        current = self.provider_cooldown_until.get(provider_name, 0.0)
+        if target_until > current:
+            self.provider_cooldown_until[provider_name] = target_until
 
     def get_user_lock(self, user_id: str) -> asyncio.Lock:
         """Возвращает или лениво создаёт блокировку для указанного пользователя."""

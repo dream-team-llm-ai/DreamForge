@@ -88,7 +88,7 @@ async def health_check(session: DbSessionDep, settings: SettingsDep) -> HealthRe
             )
     return HealthResponse(
         status="ok",
-        llm_provider=settings.llm_provider,
+        llm_provider=settings.primary_llm_provider,
         llm_model=settings.active_llm_model,
         build_sha=settings.app_build_sha,
         db="ok",

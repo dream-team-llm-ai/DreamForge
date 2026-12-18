@@ -37,8 +37,7 @@ from app.core.errors import (
 from app.core.logging import configure_logging
 from app.core.rate_limit import RateLimiter
 from app.llm.base import ChatTransport
-from app.llm.gigachat import GigaChatProvider
-from app.llm.mock import MockLLMProvider
+from app.llm.registry import build_llm_transport
 from app.storage.database import (
     begin_immediate,
     configure_sqlite_wal,
@@ -115,11 +114,7 @@ def create_app(
     )
     app_instance.state.rate_limiter = RateLimiter()
     if llm_provider is None:
-        if resolved_settings.llm_provider == "gigachat":
-            resolved_provider: ChatTransport = GigaChatProvider(resolved_settings)
-        else:
-            resolved_provider = MockLLMProvider()
-        app_instance.state.llm_provider = resolved_provider
+        app_instance.state.llm_provider = build_llm_transport(resolved_settings)
     else:
         app_instance.state.llm_provider = llm_provider
 

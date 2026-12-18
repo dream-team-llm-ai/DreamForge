@@ -33,7 +33,7 @@ def test_gigachat_settings_defaults_and_no_max_model_requests() -> None:
     settings = _make_settings()
     assert settings.llm_max_tokens == 2200
     assert settings.gigachat_scope == "GIGACHAT_API_PERS"
-    assert settings.gigachat_model == "GigaChat-2-Pro"
+    assert settings.gigachat_model == "GigaChat-3-Ultra"
     assert settings.gigachat_oauth_url == "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
     assert settings.gigachat_base_url == "https://api.giga.chat/v1"
     assert settings.gigachat_ca_bundle is None
@@ -51,7 +51,7 @@ def test_app_settings_pin_pro_model(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GIGACHAT_MODEL", "GigaChat-2")
     get_settings.cache_clear()
     try:
-        assert get_settings().gigachat_model == "GigaChat-2-Pro"
+        assert get_settings().gigachat_model == "GigaChat-3-Ultra"
     finally:
         get_settings.cache_clear()
 

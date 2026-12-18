@@ -483,7 +483,7 @@ async def test_health_and_settings_build_sha_and_llm_model(
         jwt_secret=base.jwt_secret,
         app_build_sha="a29fa1e",
     )
-    assert gigachat_settings.active_llm_model == "GigaChat-2-Pro"
+    assert gigachat_settings.active_llm_model == "GigaChat-3-Ultra"
     async with app_client_factory(settings=gigachat_settings, db_name="health_meta.sqlite") as (
         _test_app,
         test_client,
@@ -493,7 +493,7 @@ async def test_health_and_settings_build_sha_and_llm_model(
         assert resp.json() == {
             "status": "ok",
             "llm_provider": "gigachat",
-            "llm_model": "GigaChat-2-Pro",
+            "llm_model": "GigaChat-3-Ultra",
             "build_sha": "a29fa1e",
             "db": "ok",
         }
