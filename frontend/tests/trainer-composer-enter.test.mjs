@@ -16,7 +16,7 @@ const vite = await createServer({
 after(() => vite.close())
 
 const trainerMod = await vite.ssrLoadModule('/src/workspace/Trainer.tsx')
-const { Trainer, shouldSubmitTrainerComposerKey } = trainerMod
+const { Trainer, isSingleInsertedLineBreak, shouldSubmitTrainerComposerKey } = trainerMod
 
 function baseKeyEvent(overrides = {}) {
   return {
@@ -87,4 +87,27 @@ test('handleComposerKeyDown предотвращает вставку перев
   assert.ok(preventIdx !== -1, 'event.preventDefault() должен вызываться')
   assert.ok(canSendIdx !== -1, 'if (canSend) должен проверяться')
   assert.ok(preventIdx < canSendIdx, 'event.preventDefault() должен вызываться до проверки canSend')
+})
+
+test('isSingleInsertedLineBreak определяет одиночный перенос строки в конце, середине и начале', () => {
+  assert.equal(isSingleInsertedLineBreak('Проверка Enter', 'Проверка Enter\n'), true)
+  assert.equal(isSingleInsertedLineBreak('ПерваяВторая', 'Первая\nВторая'), true)
+  assert.equal(isSingleInsertedLineBreak('Текст', '\nТекст'), true)
+
+  assert.equal(isSingleInsertedLineBreak('Текст', 'Текст!'), false)
+  assert.equal(isSingleInsertedLineBreak('Текст', 'Текст\n\n'), false)
+  assert.equal(isSingleInsertedLineBreak('Текст\n', 'Текст'), false)
+  assert.equal(isSingleInsertedLineBreak('Текст', 'Текст'), false)
+})
+
+test('Trainer и useWorkspaceTrainer защищают от лишнего переноса и очищают draft по trim', () => {
+  const trainerSource = readFileSync(new URL('../src/workspace/Trainer.tsx', import.meta.url), 'utf8')
+  assert.match(trainerSource, /onBeforeInput=\{handleComposerBeforeInput\}/)
+  assert.match(trainerSource, /isSingleInsertedLineBreak\(draft,\s*nextValue\)/)
+
+  const hookSource = readFileSync(
+    new URL('../src/workspace/hooks/useWorkspaceTrainer.ts', import.meta.url),
+    'utf8',
+  )
+  assert.match(hookSource, /previous\s*===\s*text\s*\|\|\s*previous\.trim\(\)\s*===\s*content/)
 })

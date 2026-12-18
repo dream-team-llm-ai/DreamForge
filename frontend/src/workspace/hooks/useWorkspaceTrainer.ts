@@ -777,7 +777,9 @@ export function useWorkspaceTrainer(params: {
         setLastFailedSend(null)
         if (!preserveComposer) {
           setDraft(previous =>
-            previous === text || (lastFailedDraftRef.current && previous.trim() === lastFailedDraftRef.current)
+            previous === text ||
+            previous.trim() === content ||
+            (lastFailedDraftRef.current && previous.trim() === lastFailedDraftRef.current)
               ? ''
               : previous,
           )
