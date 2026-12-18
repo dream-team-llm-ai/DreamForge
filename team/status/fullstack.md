@@ -69,3 +69,9 @@
 - **Контракты и решения:** `/api/v1` и БД без изменений (`0` миграций).
 - **Проверки:** `ruff` (`125` файлов), `mypy --strict` (`75` файлов `0`), `export_openapi --check`, `482 pytest`, `run_evals --provider gigachat` (`10/10 PASS`), живые проверки `P3-2`/`P4-2` на `GigaChat-2-Pro`, `tsc` (`0`), `191 node --test`, `vite build` (`464.83 kB`), `@evening-verifier APPROVED`, локальный `/browser` (`P3-1`, `P4-1`, `0` console errors/`5xx`), `check-scope.ps1` (`OK`).
 - **Дальше:** PR `dev/fullstack -> main`, синхронизация `dev/*`, безопасная выкладка на VPS (без сброса БД!) и прод-проверка `/browser`.
+
+## 2026-12-18 — Отправка сообщения тренеру по Enter (`Shift+Enter` — новая строка) — Agent: Antigravity
+
+- **Сделано:** в [Trainer.tsx](file:///c:/Users/denis/Documents/antigravity/dream-team-llm-ai/frontend/src/workspace/Trainer.tsx) добавлены `shouldSubmitTrainerComposerKey` (защита от `Shift`/`Ctrl`/`Meta`/`Alt`, `repeat` и IME `isComposing`/`keyCode === 229`), `handleComposerKeyDown`, `enterKeyHint="send"` на `.trainer-input` и `title="Отправить сообщение (Enter)"` + `aria-keyshortcuts="Enter"` на кнопке отправки; добавлены unit-тесты [trainer-composer-enter.test.mjs](file:///c:/Users/denis/Documents/antigravity/dream-team-llm-ai/frontend/tests/trainer-composer-enter.test.mjs).
+- **Проверки:** `tsc --noEmit` (`0`), `node --test tests\*.test.mjs` (`194/194`), `vite build`, `.\scripts\check-scope.ps1`.
+- **Дальше:** коммит в `dev/fullstack`, PR в `main`, синхронизация `dev/*`, деплой на VPS без сброса БД и проверка `/browser` на проде.
