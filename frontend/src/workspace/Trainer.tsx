@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { BACKLOG_TYPE_LABELS } from '../api/backlog'
 import { TEAM_REVIEW_KIND_LABELS } from '../api/teamReviews'
 import {
@@ -727,6 +727,14 @@ export function shouldSubmitTrainerComposerKey(event: TrainerComposerKeyEvent): 
   return true
 }
 
+/** Проверяет, отличается ли next от previous ровно одним вставленным символом '\n'. */
+export function isSingleInsertedLineBreak(previous: string, next: string): boolean {
+  if (next.length !== previous.length + 1) return false
+  let i = 0
+  while (i < previous.length && previous[i] === next[i]) i += 1
+  return next[i] === '\n' && next.slice(i + 1) === previous.slice(i)
+}
+
 export function Trainer({
   dialog,
   draft,
@@ -771,6 +779,8 @@ export function Trainer({
   const activeStyle = TRAINER_STYLES.find(item => item.id === style) ?? TRAINER_STYLES[1]
   const styleRefs = useRef<Array<HTMLButtonElement | null>>([])
   const end = useRef<HTMLDivElement>(null)
+  const suppressNextLineBreakRef = useRef(false)
+  const suppressTimerRef = useRef<number | undefined>(undefined)
   const orderedPrompts = needsIdeaHelp
     ? [
         ...starterPrompts.filter(prompt => prompt.id === 'search'),
@@ -819,8 +829,29 @@ export function Trainer({
   function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (!shouldSubmitTrainerComposerKey(event)) return
     event.preventDefault()
+    suppressNextLineBreakRef.current = true
+    if (suppressTimerRef.current !== undefined) window.clearTimeout(suppressTimerRef.current)
+    suppressTimerRef.current = window.setTimeout(() => {
+      suppressNextLineBreakRef.current = false
+      suppressTimerRef.current = undefined
+    }, 0)
     if (canSend) onSend(draft)
   }
+
+  function handleComposerBeforeInput(event: FormEvent<HTMLTextAreaElement>) {
+    if (!suppressNextLineBreakRef.current) return
+    const native = event.nativeEvent as InputEvent | undefined
+    if (native?.inputType === 'insertLineBreak') {
+      event.preventDefault()
+      suppressNextLineBreakRef.current = false
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      if (suppressTimerRef.current !== undefined) window.clearTimeout(suppressTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'nearest' })
@@ -1173,7 +1204,17 @@ export function Trainer({
             maxLength={4000}
             placeholder="Задайте вопрос или попросите помочь…"
             value={draft}
-            onChange={event => onDraft(event.target.value)}
+            onBeforeInput={handleComposerBeforeInput}
+            onChange={event => {
+              const nextValue = event.target.value
+              if (suppressNextLineBreakRef.current && isSingleInsertedLineBreak(draft, nextValue)) {
+                suppressNextLineBreakRef.current = false
+                event.target.value = draft
+                return
+              }
+              suppressNextLineBreakRef.current = false
+              onDraft(nextValue)
+            }}
             onKeyDown={handleComposerKeyDown}
           />
           <IconButton
