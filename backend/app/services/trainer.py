@@ -1791,7 +1791,7 @@ async def _execute_locked_turn(
         ) from exc
 
     envelope = turn_result.envelope
-    resolved_model_id = turn_result.model_id or telemetry.model_id or settings.gigachat_model
+    resolved_model_id = turn_result.model_id or telemetry.model_id or settings.active_llm_model
     draft_id = generate_uuid() if envelope.draft is not None else None
     if draft_id is not None and envelope.draft is not None:
         sanitized_steps = append_draft_ready_step(

@@ -1,18 +1,72 @@
 """Конфигурация приложения через переменные окружения."""
 
+import json
 import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, Self
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 _FORBIDDEN_SECRET_PREFIXES = ("change-me", "replace-me", "placeholder", "changeme")
 _GIGACHAT_MODEL_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
+_LLM_MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,128}$")
+_PROVIDER_ID_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
+_BUILTIN_PROVIDERS = frozenset({"mock", "gigachat", "cloudru", "openrouter"})
 _BUILD_SHA_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-GIGACHAT_PRO_MODEL = "GigaChat-2-Pro"
+GIGACHAT_PRO_MODEL = "GigaChat-3-Ultra"
+DEFAULT_CLOUDRU_MODEL = "GigaChat/GigaChat-4-708B-A41"
+DEFAULT_OPENROUTER_MODEL = "openrouter/free"
+
+
+class ExtraLLMProviderConfig(BaseModel):
+    """Описание дополнительного OpenAI-совместимого провайдера из LLM_EXTRA_PROVIDERS_JSON."""
+
+    id: str = Field(min_length=1, max_length=32)
+    base_url: str = Field(min_length=1, max_length=512)
+    api_key: SecretStr
+    model: str = Field(min_length=1, max_length=128)
+    max_concurrency: int = Field(default=4, ge=1, le=32)
+    headers: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("id")
+    @classmethod
+    def validate_provider_id(cls, value: str) -> str:
+        """Проверяет безопасный идентификатор провайдера и запрещает перезапись встроенных."""
+        cleaned = value.strip().lower()
+        if not _PROVIDER_ID_RE.fullmatch(cleaned):
+            raise ValueError("id провайдера должен содержать только a-z, 0-9, '-' или '_'")
+        if cleaned in _BUILTIN_PROVIDERS:
+            raise ValueError(f"Идентификатор '{cleaned}' зарезервирован встроенным провайдером")
+        return cleaned
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url(cls, value: str) -> str:
+        """Нормализует base_url дополнительного провайдера."""
+        cleaned = value.strip().rstrip("/")
+        if not cleaned.startswith(("https://", "http://")):
+            raise ValueError("base_url провайдера должен начинаться с http:// или https://")
+        return cleaned
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, value: str) -> str:
+        """Проверяет идентификатор модели дополнительного провайдера."""
+        cleaned = value.strip()
+        if not _LLM_MODEL_RE.fullmatch(cleaned):
+            raise ValueError("model провайдера содержит недопустимые символы")
+        return cleaned
+
+    @field_validator("api_key")
+    @classmethod
+    def validate_api_key(cls, value: SecretStr) -> SecretStr:
+        """Запрещает пустой API-ключ для дополнительного провайдера."""
+        if not value.get_secret_value().strip():
+            raise ValueError("api_key дополнительного провайдера не может быть пустым")
+        return value
 
 
 class Settings(BaseSettings):
@@ -26,11 +80,34 @@ class Settings(BaseSettings):
     )
 
     llm_env: Literal["dev", "prod"] = "dev"
-    llm_provider: Literal["mock", "gigachat"] = "mock"
+    llm_provider: str = Field(default="mock", min_length=1, max_length=32)
+    llm_provider_chain: str | None = Field(default=None, max_length=512)
     app_build_sha: str = Field(default="dev", min_length=1, max_length=64)
     llm_turn_deadline_s: int = Field(default=60, ge=5, le=300)
     llm_queue_wait_cap_s: float = Field(default=10.0, gt=0.0, le=60.0)
     llm_max_tokens: int = Field(default=2200, ge=128, le=8192)
+
+    cloudru_api_key: SecretStr | None = None
+    cloudru_base_url: str = Field(
+        default="https://foundation-models.api.cloud.ru/v1",
+        min_length=1,
+        max_length=512,
+    )
+    cloudru_model: str = Field(default=DEFAULT_CLOUDRU_MODEL, min_length=1, max_length=128)
+    cloudru_max_concurrency: int = Field(default=4, ge=1, le=32)
+
+    openrouter_api_key: SecretStr | None = None
+    openrouter_base_url: str = Field(
+        default="https://openrouter.ai/api/v1",
+        min_length=1,
+        max_length=512,
+    )
+    openrouter_model: str = Field(default=DEFAULT_OPENROUTER_MODEL, min_length=1, max_length=128)
+    openrouter_site_url: str | None = Field(default=None, max_length=512)
+    openrouter_app_title: str = Field(default="DreamForge", min_length=1, max_length=128)
+    openrouter_max_concurrency: int = Field(default=4, ge=1, le=32)
+
+    llm_extra_providers_json: SecretStr | None = None
 
     gigachat_auth_key: str | None = Field(default=None, max_length=2048)
     gigachat_scope: str = Field(default="GIGACHAT_API_PERS", min_length=1, max_length=128)
@@ -103,6 +180,11 @@ class Settings(BaseSettings):
         return value
 
     @field_validator(
+        "llm_provider_chain",
+        "cloudru_api_key",
+        "openrouter_api_key",
+        "openrouter_site_url",
+        "llm_extra_providers_json",
         "daily_turn_limit_per_user",
         "daily_turn_limit_global",
         "registration_invite_code",
@@ -119,6 +201,15 @@ class Settings(BaseSettings):
             stripped = value.strip()
             return stripped if stripped else None
         return value
+
+    @field_validator("llm_provider")
+    @classmethod
+    def normalize_llm_provider(cls, value: str) -> str:
+        """Нормализует идентификатор основного провайдера к нижнему регистру."""
+        cleaned = value.strip().lower()
+        if not _PROVIDER_ID_RE.fullmatch(cleaned):
+            raise ValueError("LLM_PROVIDER содержит недопустимые символы")
+        return cleaned
 
     @field_validator("gigachat_auth_key", mode="before")
     @classmethod
@@ -153,13 +244,18 @@ class Settings(BaseSettings):
             raise ValueError("GIGACHAT_CA_BUNDLE недоступен для чтения") from exc
         return value
 
-    @field_validator("gigachat_oauth_url", "gigachat_base_url")
+    @field_validator(
+        "gigachat_oauth_url",
+        "gigachat_base_url",
+        "cloudru_base_url",
+        "openrouter_base_url",
+    )
     @classmethod
-    def validate_gigachat_urls(cls, value: str) -> str:
-        """Нормализует URL GigaChat и проверяет допустимую схему http/https."""
+    def validate_provider_urls(cls, value: str) -> str:
+        """Нормализует URL провайдеров и проверяет допустимую схему http/https."""
         cleaned = value.strip().rstrip("/")
         if not cleaned.startswith(("https://", "http://")):
-            raise ValueError("URL GigaChat должен начинаться с http:// или https://")
+            raise ValueError("URL провайдера LLM должен начинаться с http:// или https://")
         return cleaned
 
     @field_validator("gigachat_model")
@@ -169,6 +265,15 @@ class Settings(BaseSettings):
         cleaned = value.strip()
         if not _GIGACHAT_MODEL_RE.fullmatch(cleaned):
             raise ValueError("GIGACHAT_MODEL содержит недопустимые символы")
+        return cleaned
+
+    @field_validator("cloudru_model", "openrouter_model")
+    @classmethod
+    def validate_external_llm_model(cls, value: str) -> str:
+        """Проверяет формат идентификатора модели Cloud.ru / OpenRouter."""
+        cleaned = value.strip()
+        if not _LLM_MODEL_RE.fullmatch(cleaned):
+            raise ValueError("Идентификатор модели LLM содержит недопустимые символы")
         return cleaned
 
     @field_validator("cors_origins")
@@ -194,11 +299,18 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
-    def validate_gigachat_prod_security(self) -> Self:
-        """Проверяет TLS и наличие ключа для живого GigaChat в production."""
+    def validate_provider_chain_and_prod_security(self) -> Self:
+        """Проверяет корректность цепочки провайдеров, JSON-расширений и TLS/ключей в prod."""
+        extra_map = self.extra_llm_providers
+        chain = self.resolved_provider_chain
+        if not chain:
+            raise ValueError("Цепочка ИИ-провайдеров не может быть пустой")
+        known = _BUILTIN_PROVIDERS | set(extra_map)
+        unknown = [item for item in chain if item not in known]
+        if unknown:
+            raise ValueError(f"Неизвестные ИИ-провайдеры в конфигурации: {', '.join(unknown)}")
+
         if self.llm_env == "prod":
-            if self.llm_provider == "gigachat" and self.gigachat_auth_key is None:
-                raise ValueError("Для GigaChat в production требуется GIGACHAT_AUTH_KEY")
             if not self.gigachat_verify_ssl:
                 raise ValueError("GIGACHAT_VERIFY_SSL=false запрещён при LLM_ENV=prod")
             if not (
@@ -206,6 +318,36 @@ class Settings(BaseSettings):
                 and self.gigachat_base_url.startswith("https://")
             ):
                 raise ValueError("URL GigaChat обязаны использовать https:// при LLM_ENV=prod")
+            for provider_id in chain:
+                if provider_id == "gigachat":
+                    if self.gigachat_auth_key is None:
+                        raise ValueError("Для GigaChat в production требуется GIGACHAT_AUTH_KEY")
+                elif provider_id == "cloudru":
+                    if (
+                        self.cloudru_api_key is None
+                        or not self.cloudru_api_key.get_secret_value().strip()
+                    ):
+                        raise ValueError("Для Cloud.ru в production требуется CLOUDRU_API_KEY")
+                    if not self.cloudru_base_url.startswith("https://"):
+                        raise ValueError(
+                            "CLOUDRU_BASE_URL обязан использовать https:// при LLM_ENV=prod"
+                        )
+                elif provider_id == "openrouter":
+                    if (
+                        self.openrouter_api_key is None
+                        or not self.openrouter_api_key.get_secret_value().strip()
+                    ):
+                        raise ValueError("Для OpenRouter в production требуется OPENROUTER_API_KEY")
+                    if not self.openrouter_base_url.startswith("https://"):
+                        raise ValueError(
+                            "OPENROUTER_BASE_URL обязан использовать https:// при LLM_ENV=prod"
+                        )
+                elif provider_id in extra_map:
+                    extra_cfg = extra_map[provider_id]
+                    if not extra_cfg.base_url.startswith("https://"):
+                        raise ValueError(
+                            f"base_url провайдера '{provider_id}' обязан использовать https://"
+                        )
         return self
 
     @field_validator("jwt_secret")
@@ -236,9 +378,66 @@ class Settings(BaseSettings):
         return frozenset(domains)
 
     @property
+    def extra_llm_providers(self) -> dict[str, ExtraLLMProviderConfig]:
+        """Разбирает и валидирует дополнительных OpenAI-совместимых провайдеров из JSON."""
+        if self.llm_extra_providers_json is None:
+            return {}
+        raw = self.llm_extra_providers_json.get_secret_value().strip()
+        if not raw:
+            return {}
+        try:
+            loaded = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError("LLM_EXTRA_PROVIDERS_JSON должен содержать валидный JSON") from exc
+        if not isinstance(loaded, list):
+            raise ValueError("LLM_EXTRA_PROVIDERS_JSON должен быть JSON-массивом объектов")
+        result: dict[str, ExtraLLMProviderConfig] = {}
+        for item in loaded:
+            cfg = ExtraLLMProviderConfig.model_validate(item)
+            if cfg.id in result:
+                raise ValueError(f"Дублируется id дополнительного провайдера: '{cfg.id}'")
+            result[cfg.id] = cfg
+        return result
+
+    @property
+    def resolved_provider_chain(self) -> tuple[str, ...]:
+        """Возвращает упорядоченную без дублей цепочку провайдеров (fallback -> llm_provider)."""
+        if self.llm_provider_chain:
+            items: list[str] = []
+            for raw_item in self.llm_provider_chain.split(","):
+                cleaned = raw_item.strip().lower()
+                if not cleaned:
+                    continue
+                if not _PROVIDER_ID_RE.fullmatch(cleaned):
+                    raise ValueError(f"Некорректный идентификатор провайдера: '{cleaned}'")
+                if cleaned not in items:
+                    items.append(cleaned)
+            if not items:
+                raise ValueError("LLM_PROVIDER_CHAIN не содержит ни одного провайдера")
+            return tuple(items)
+        return (self.llm_provider,)
+
+    @property
+    def primary_llm_provider(self) -> str:
+        """Возвращает имя первого (основного) провайдера в активной иерархии."""
+        return self.resolved_provider_chain[0]
+
+    @property
     def active_llm_model(self) -> str:
-        """Возвращает активный идентификатор модели ИИ без утечки секретов."""
-        return "mock" if self.llm_provider == "mock" else self.gigachat_model
+        """Возвращает активный идентификатор модели основного ИИ-провайдера без утечки секретов."""
+        primary = self.primary_llm_provider
+        if primary == "mock":
+            return "mock"
+        if primary == "gigachat":
+            return self.gigachat_model
+        if primary == "cloudru":
+            return self.cloudru_model
+        if primary == "openrouter":
+            return self.openrouter_model
+        extra_cfg = self.extra_llm_providers.get(primary)
+        if extra_cfg is not None:
+            return extra_cfg.model
+        return self.gigachat_model
 
     @property
     def admin_user_id_set(self) -> frozenset[str]:

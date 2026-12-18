@@ -497,7 +497,7 @@ def test_run_evals_gigachat_settings_override(
     monkeypatch.setenv("GIGACHAT_MODEL", "GigaChat-2")
     monkeypatch.delenv("GIGACHAT_CA_BUNDLE", raising=False)
 
-    assert evals_mod._resolve_inprocess_models("gigachat", []) == ["GigaChat-2-Pro"]
+    assert evals_mod._resolve_inprocess_models("gigachat", []) == ["GigaChat-3-Ultra"]
     settings = evals_mod._build_inprocess_settings(
         provider="gigachat",
         db_path=tmp_path / "gc_eval.sqlite",

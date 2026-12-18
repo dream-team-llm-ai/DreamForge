@@ -19,7 +19,9 @@ from app.llm.base import (
 from app.llm.gateway import LLMGateway
 from app.llm.gigachat import GigaChatProvider
 from app.llm.mock import MockLLMProvider
+from app.llm.openai_compat import OpenAICompatibleProvider
 from app.llm.parser import parse_and_validate_envelope
+from app.llm.registry import ProviderChainTransport, ProviderEntry, build_llm_transport
 
 __all__ = [
     "AgentTurnResult",
@@ -37,7 +39,11 @@ __all__ = [
     "MaterialCatalogItem",
     "MockLLMProvider",
     "OnCompletionsHttpHook",
+    "OpenAICompatibleProvider",
+    "ProviderChainTransport",
+    "ProviderEntry",
     "TokenUsage",
     "TurnTelemetry",
+    "build_llm_transport",
     "parse_and_validate_envelope",
 ]
