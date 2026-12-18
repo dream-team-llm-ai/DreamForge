@@ -709,6 +709,24 @@ function ProposalCard({
   )
 }
 
+export type TrainerComposerKeyEvent = Pick<
+  KeyboardEvent<HTMLTextAreaElement>,
+  'key' | 'shiftKey' | 'altKey' | 'ctrlKey' | 'metaKey' | 'repeat'
+> & {
+  isComposing?: boolean
+  keyCode?: number
+  nativeEvent?: { isComposing?: boolean; keyCode?: number }
+}
+
+/** Возвращает true, если нажатие в поле ввода должно отправить сообщение (голый Enter вне IME). */
+export function shouldSubmitTrainerComposerKey(event: TrainerComposerKeyEvent): boolean {
+  if (event.key !== 'Enter') return false
+  if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.repeat) return false
+  if (event.isComposing || event.nativeEvent?.isComposing) return false
+  if (event.keyCode === 229 || event.nativeEvent?.keyCode === 229) return false
+  return true
+}
+
 export function Trainer({
   dialog,
   draft,
@@ -741,6 +759,7 @@ export function Trainer({
 }: TrainerProps) {
   const stage = stagePrompt(mode)
   const valid = draft.trim().length > 0 && draft.trim().length <= 4000
+  const canSend = !busy && valid && (!draftMode || draftMode === mode)
   const availableMaterials = materials.filter(item => !materialIds.includes(item.code))
   const modeLabel = TRAINER_MODE_LABELS[mode]
   const multiTargets = detectTrainerMultiTargets(draft, mode)
@@ -795,6 +814,12 @@ export function Trainer({
     const nextStyle = TRAINER_STYLES[nextIndex]
     onStyleChange?.(nextStyle.id)
     styleRefs.current[nextIndex]?.focus()
+  }
+
+  function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (!shouldSubmitTrainerComposerKey(event)) return
+    event.preventDefault()
+    if (canSend) onSend(draft)
   }
 
   useEffect(() => {
@@ -1069,7 +1094,7 @@ export function Trainer({
         className="trainer-form"
         onSubmit={event => {
           event.preventDefault()
-          if (!busy && valid && (!draftMode || draftMode === mode)) onSend(draft)
+          if (canSend) onSend(draft)
         }}
       >
         {draft.trim() && draftMode && draftMode !== mode && <div className="trainer-attachments">
@@ -1143,14 +1168,22 @@ export function Trainer({
             className="trainer-input"
             aria-label="Сообщение"
             aria-describedby={draft.length >= 3600 ? 'trainer-character-count' : undefined}
+            enterKeyHint="send"
             rows={2}
             maxLength={4000}
             placeholder="Задайте вопрос или попросите помочь…"
             value={draft}
             onChange={event => onDraft(event.target.value)}
+            onKeyDown={handleComposerKeyDown}
           />
-          <IconButton icon="send" label="Отправить сообщение" type="submit"
-            disabled={busy || !valid || Boolean(draftMode && draftMode !== mode)} />
+          <IconButton
+            icon="send"
+            label="Отправить сообщение"
+            title="Отправить сообщение (Enter)"
+            aria-keyshortcuts="Enter"
+            type="submit"
+            disabled={!canSend}
+          />
         </div>
         {draft.length >= 3600 && <small id="trainer-character-count" className="trainer-character-count">{draft.length} / 4000</small>}
       </form>
