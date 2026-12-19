@@ -169,7 +169,7 @@ export function AdminPanelView({
             <AnnouncementEditor />
             <section className="admin-section" aria-labelledby="admin-accounts-heading">
               <h2 id="admin-accounts-heading">Аккаунты участников</h2>
-              <p className="admin-note">Показаны запросы и измеренные токены GigaChat. <code>0 / 0</code> — зафиксированный нулевой расход; «Нет замера (до учёта токенов)» — старые ходы без счётчиков.</p>
+              <p className="admin-note">Показаны запросы и измеренные токены реальных ИИ-провайдеров. <code>0 / 0</code> — зафиксированный нулевой расход; «Нет замера (до учёта токенов)» — старые ходы без счётчиков.</p>
               {error ? <p className="support-alert" role="alert">{error}</p> : null}
               {actionError ? <p className="support-alert" role="alert">{actionError}</p> : null}
               {selected ? (
