@@ -181,6 +181,27 @@ def test_quoted_task_title_is_not_a_target(title: str) -> None:
     assert _analyze_target_mode_request(f"Создай задачу {title}", "backlog") == (None, [])
 
 
+def test_demo_recording_backlog_stays_in_backlog_and_demo_meeting_redirects() -> None:
+    exact_repro = (
+        "Нужен бэклог для записи демо. Сохрани текущие пять задач без изменений. "
+        "Добавь две новые задачи: “Подготовить сценарий записи демо” (1 час) и "
+        "“Проверить пустую очередь без регистрации” (2 часа). Для каждой задай по одному "
+        "проверяемому критерию приёмки. Не отмечай задачи готовыми"
+    )
+    assert _analyze_target_mode_request(exact_repro, "backlog") == (None, [])
+    assert _analyze_target_mode_request("Подготовь задачи для записи демо", "backlog") == (
+        None,
+        [],
+    )
+    assert _analyze_target_mode_request(
+        "Добавь две новые задачи: “Подготовить демо” (1 час)", "backlog"
+    ) == (None, [])
+    assert _analyze_target_mode_request("Создай протокол встречи Demo", "backlog") == (
+        "team_review",
+        [],
+    )
+
+
 def test_quoted_source_preserves_the_research_plan_target() -> None:
     message = "Составь на основе «ИКР» план исследования"
     assert _analyze_target_mode_request(message, "research_plan") == (None, [])
