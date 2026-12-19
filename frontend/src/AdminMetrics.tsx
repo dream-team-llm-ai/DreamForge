@@ -67,7 +67,7 @@ export function AdminMetricsContent({ metrics }: { metrics: Metrics }) {
     </p>
     <p className="admin-note">Создано за период и сейчас доступно {metrics.retained_projects_created}. Всего сохранённых проектов {metrics.retained_projects_total}.</p>
     <p className="admin-note">Дни по {metrics.timezone}. Ошибки считаются среди завершённых попыток с вызовом модели. Среднее время включает подготовку и повторный синтез. <code>0 / 0</code> — зафиксированный нулевой расход; «Нет замера (до учёта токенов)» — старые вызовы без счётчика; «—» — запросов не было.</p>
-    <div className="admin-table-wrap" tabIndex={0} role="region" aria-label="Таблица активности GigaChat">
+    <div className="admin-table-wrap" tabIndex={0} role="region" aria-label="Таблица активности ИИ-провайдеров">
       <table className="admin-table">
         <thead><tr><th scope="col">Дата</th><th scope="col">Новые / повторы</th><th scope="col">Вызовы модели</th><th scope="col">Ошибки</th><th scope="col">Токены входа / выхода</th><th scope="col">Среднее время</th></tr></thead>
         <tbody>{metrics.days.map(day => {
@@ -112,7 +112,7 @@ export function AdminMetrics() {
 
   return <section className="admin-section" aria-labelledby="admin-metrics">
     <div className="admin-section-header">
-      <h2 id="admin-metrics">Активность и GigaChat</h2>
+      <h2 id="admin-metrics">Активность и ИИ</h2>
       <label className="admin-inline-field">Период <select className="admin-select" value={days} onChange={event => {
         setError('')
         setMetrics(null)

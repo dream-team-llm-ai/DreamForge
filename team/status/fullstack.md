@@ -92,3 +92,10 @@
 - **Контракты/решения:** без изменений OpenAPI/БД.
 - **Нужно от других:** ничего.
 - **Дальше:** PR в `main`, синхронизация `dev/*` и безопасная выкладка на VPS без сброса БД.
+
+## 2026-12-19 — Учёт токенов всех реальных ИИ-провайдеров в админке — Agent: Antigravity
+
+- **Сделано:** в [admin.py](file:///c:/Users/denis/Documents/antigravity/dream-team-llm-ai/backend/app/api/v1/admin.py) (`GET /admin/metrics` и `GET /admin/users`) фильтр `AgentRun.provider == "gigachat"` заменён на `AgentRun.provider != "mock"`, чтобы учитывать `cloudru`, `openrouter` и кастомные провайдеры. В [AdminMetrics.tsx](file:///c:/Users/denis/Documents/antigravity/dream-team-llm-ai/frontend/src/AdminMetrics.tsx) и [Admin.tsx](file:///c:/Users/denis/Documents/antigravity/dream-team-llm-ai/frontend/src/Admin.tsx) подписи обновлены на «ИИ» / «ИИ-провайдеров (без `mock`)». Добавлены регрессионные проверки в [test_pilot_features.py](file:///c:/Users/denis/Documents/antigravity/dream-team-llm-ai/backend/tests/test_pilot_features.py) и [admin-invites-notifications.test.mjs](file:///c:/Users/denis/Documents/antigravity/dream-team-llm-ai/frontend/tests/admin-invites-notifications.test.mjs).
+- **Проверки:** `pytest tests/test_pilot_features.py` (`6 passed`), `ruff check/format`, `mypy --strict admin.py`, `node --test admin-invites-notifications.test.mjs` (`4/4`), `tsc --noEmit`, `.\scripts\check-scope.ps1` (`OK`).
+- **Контракты/решения:** без изменений OpenAPI/БД.
+- **Дальше:** PR в `main`, синхронизация `dev/*` и безопасная выкладка на VPS без сброса БД.

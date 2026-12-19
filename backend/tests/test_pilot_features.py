@@ -264,6 +264,66 @@ async def test_announcements_and_daily_metrics(app: FastAPI, client: AsyncClient
     assert current["new_requests"] == 1 and current["retries"] == 1
     assert current["model_requests"] == 3 and current["avg_response_ms"] == 1500
 
+    # Не-mock провайдеры (cloudru, openrouter) учитываются, mock — исключён.
+    async with begin_immediate(app.state.session_factory) as session:
+        session.add_all(
+            [
+                AgentRun(
+                    project_id=project,
+                    dialog_id=dialog,
+                    owner_id=admin_id,
+                    client_message_id="cloudru-msg",
+                    attempt_no=1,
+                    provider="cloudru",
+                    model_id="GigaChat/GigaChat-4-708B-A41",
+                    prompt_version="test",
+                    status="succeeded",
+                    model_requests_cnt=1,
+                    prompt_tokens=100,
+                    completion_tokens=25,
+                    total_duration_ms=500,
+                ),
+                AgentRun(
+                    project_id=project,
+                    dialog_id=dialog,
+                    owner_id=admin_id,
+                    client_message_id="openrouter-msg",
+                    attempt_no=1,
+                    provider="openrouter",
+                    model_id="openrouter/free",
+                    prompt_version="test",
+                    status="succeeded",
+                    model_requests_cnt=1,
+                    prompt_tokens=50,
+                    completion_tokens=15,
+                    total_duration_ms=500,
+                ),
+                AgentRun(
+                    project_id=project,
+                    dialog_id=dialog,
+                    owner_id=admin_id,
+                    client_message_id="mock-msg",
+                    attempt_no=1,
+                    provider="mock",
+                    model_id="mock",
+                    prompt_version="test",
+                    status="succeeded",
+                    model_requests_cnt=1,
+                    prompt_tokens=999,
+                    completion_tokens=999,
+                    total_duration_ms=10,
+                ),
+            ]
+        )
+    updated = (await client.get("/api/v1/admin/metrics?days=2", headers=admin)).json()
+    updated_day = updated["days"][1]
+    assert updated_day["prompt_tokens"] == 180 and updated_day["completion_tokens"] == 50
+    assert updated_day["model_requests"] == 5 and updated_day["measured_attempts"] == 4
+    accounts = (await client.get("/api/v1/admin/users", headers=admin)).json()
+    admin_row = next(row for row in accounts if row["id"] == admin_id)
+    assert admin_row["prompt_tokens"] == 180 and admin_row["completion_tokens"] == 50
+    assert admin_row["model_requests"] == 5 and admin_row["measured_turns"] == 4
+
 
 async def test_invite_create_join_revoke_blocks_second_user_keeps_first(
     client: AsyncClient,
