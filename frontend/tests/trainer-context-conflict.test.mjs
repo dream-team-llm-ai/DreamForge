@@ -156,10 +156,25 @@ test('trainer: игнорирует действия и цели внутри н
   for (const request of [
     'Создай задачу «Подготовить демо»',
     'Создай задачу "Подготовь демо. Обнови SMARTER"',
+    'Добавь две новые задачи: “Подготовить демо” (1 час)',
   ]) {
     assert.deepEqual(detectTrainerMultiTargets(request, 'backlog'), [])
     assert.equal(detectTrainerModeConflict(request, 'backlog'), null)
   }
+})
+
+test('trainer: задачи для записи демо остаются в бэклоге, а протокол встречи Demo предлагает встречи', () => {
+  const exactRepro =
+    'Нужен бэклог для записи демо. Сохрани текущие пять задач без изменений. ' +
+    'Добавь две новые задачи: “Подготовить сценарий записи демо” (1 час) и ' +
+    '“Проверить пустую очередь без регистрации” (2 часа). Для каждой задай по одному ' +
+    'проверяемому критерию приёмки. Не отмечай задачи готовыми'
+  for (const request of [exactRepro, 'Подготовь задачи для записи демо']) {
+    assert.deepEqual(detectTrainerMultiTargets(request, 'backlog'), [])
+    assert.equal(detectTrainerModeConflict(request, 'backlog'), null)
+  }
+  assert.deepEqual(detectTrainerMultiTargets('Создай протокол встречи Demo', 'backlog'), ['team_review'])
+  assert.equal(detectTrainerModeConflict('Создай протокол встречи Demo', 'backlog'), 'team_review')
 })
 
 test('trainer: пропускает действия с отрицанием и проверяет следующие цели', () => {

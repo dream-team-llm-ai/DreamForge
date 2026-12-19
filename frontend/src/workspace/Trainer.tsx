@@ -79,7 +79,7 @@ const TRAINER_TARGET_NAMES = [
   ['research_analysis', String.raw`анализ[\p{L}\p{N}_]*\s+исследован[\p{L}\p{N}_]*`],
   ['backlog', String.raw`б[эе]клог[\p{L}\p{N}_]*`],
   ['sprint', String.raw`спринт[\p{L}\p{N}_]*`],
-  ['team_review', String.raw`встреч(?:а|у|и|е|ей|ам|ами|ах)\s+команд[\p{L}\p{N}_]*|командн[\p{L}\p{N}_]+\s+встреч[\p{L}\p{N}_]*|ретро(?:спектив[\p{L}\p{N}_]*)?|демо|дейли`],
+  ['team_review', String.raw`встреч(?:а|у|и|е|ей|ам|ами|ах)\s+(?:команд[\p{L}\p{N}_]*|демо|demo)|командн[\p{L}\p{N}_]+\s+встреч[\p{L}\p{N}_]*|ретро(?:спектив[\p{L}\p{N}_]*)?|(?<!запис[иью]\s)(?:демо|demo)|дейли`],
 ] as const
 const TRAINER_TARGETS = TRAINER_TARGET_NAMES.map(([mode, names]) => ({
   mode,
@@ -98,7 +98,7 @@ const TRAINER_SOURCE = new RegExp(
 )
 
 const TRAINER_ITEM_TITLE =
-  /(?<![\p{L}\p{N}_])((?:задач|карточк|пункт|шаг|гипотез|вопрос|элемент|названи)[\p{L}\p{N}_]*)\s*(?:«[^»]{1,160}»|„[^“]{1,160}“|“[^”]{1,160}”|"[^"]{1,160}"|'[^']{1,160}')/giu
+  /(?<![\p{L}\p{N}_])((?:задач|карточк|пункт|шаг|гипотез|вопрос|элемент|названи)[\p{L}\p{N}_]*)\s*(?::\s*)?(?:«[^»]{1,160}»|„[^“]{1,160}“|“[^”]{1,160}”|"[^"]{1,160}"|'[^']{1,160}')/giu
 const TRAINER_NEGATED_OBJECT = /^\s*(?:(?:а|но)\s+)?не(?![\p{L}\p{N}_])/iu
 const TRAINER_CHUNK_SPLIT = /\s+(?:и|или)\s+|\s*,\s*/iu
 
