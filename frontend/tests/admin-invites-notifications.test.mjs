@@ -259,7 +259,7 @@ test('Admin, AnnouncementEditor, AdminMetrics и /admin guard в App.tsx', async
   assert.match(editorHtml, /Опубликовать/)
 
   const metricsHtml = renderToStaticMarkup(createElement(AdminMetrics))
-  assert.match(metricsHtml, /Активность и GigaChat/)
+  assert.match(metricsHtml, /Активность и ИИ/)
   assert.match(metricsHtml, /14 дней/)
   assert.match(metricsHtml, /Загрузка…/)
 
@@ -312,7 +312,7 @@ test('Admin: разделяет вкладки Наблюдение/Действ
   }))
   assert.match(observeHtml, /id="admin-tab-observe"[^>]*aria-selected="true"/)
   assert.match(observeHtml, /id="admin-tab-actions"[^>]*aria-selected="false"/)
-  assert.match(observeHtml, /Активность и GigaChat/)
+  assert.match(observeHtml, /Активность и ИИ/)
   assert.doesNotMatch(observeHtml, /Объявление для всех пользователей/)
   assert.doesNotMatch(observeHtml, /Аккаунты участников/)
 
@@ -352,7 +352,7 @@ test('Admin: разделяет вкладки Наблюдение/Действ
   assert.match(actionsHtml, /Объявление для всех пользователей/)
   assert.match(actionsHtml, /0 \/ 0/)
   assert.match(actionsHtml, /Нет замера \(до учёта токенов\)/)
-  assert.doesNotMatch(actionsHtml, /Активность и GigaChat/)
+  assert.doesNotMatch(actionsHtml, /Активность и ИИ/)
 
   const metricsHtml = renderToStaticMarkup(createElement(AdminMetricsContent, {
     metrics: {
@@ -402,7 +402,7 @@ test('Admin: разделяет вкладки Наблюдение/Действ
       errors_by_code: {},
     },
   }))
-  assert.match(metricsHtml, /<div class="admin-table-wrap" tabindex="0" role="region" aria-label="Таблица активности GigaChat">/)
+  assert.match(metricsHtml, /<div class="admin-table-wrap" tabindex="0" role="region" aria-label="Таблица активности ИИ-провайдеров">/)
   assert.equal((metricsHtml.match(/<th scope="col">/g) ?? []).length, 6)
   assert.match(metricsHtml, /0 \/ 0/)
   assert.match(metricsHtml, /Нет замера \(до учёта токенов\)/)

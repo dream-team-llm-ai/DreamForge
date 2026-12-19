@@ -87,7 +87,7 @@ async def admin_metrics(
     first = today - timedelta(days=days - 1)
     start = datetime.combine(first, time.min, tzinfo=zone).astimezone(UTC)
     counted = (
-        AgentRun.provider == "gigachat",
+        AgentRun.provider != "mock",
         AgentRun.created_at >= start,
         AgentRun.model_requests_cnt > 0,
     )
@@ -161,9 +161,7 @@ async def list_accounts(
                 func.sum(AgentRun.completion_tokens),
                 func.count(AgentRun.prompt_tokens),
             )
-            .where(
-                AgentRun.owner_id.in_([user.id for user in users]), AgentRun.provider == "gigachat"
-            )
+            .where(AgentRun.owner_id.in_([user.id for user in users]), AgentRun.provider != "mock")
             .group_by(AgentRun.owner_id)
         )
     ).all()
